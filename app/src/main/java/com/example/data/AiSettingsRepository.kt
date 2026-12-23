@@ -103,7 +103,8 @@ data class ResolvedAiCredentials(
 data class AiTestResult(
     val success: Boolean,
     val message: String,
-    val latencyMs: Long = 0L
+    val latencyMs: Long = 0L,
+    val modelUsed: String = ""
 )
 
 data class AgentResponse(
@@ -160,43 +161,6 @@ class AiSettingsRepository(private val context: Context) {
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
-
-    // Lazy default Firebase AI Logic instances (never evaluated eagerly at construction time)
-    private val defaultFirebasePrimaryModel: GenerativeModel by lazy {
-        createFirebaseModel(
-            PRIMARY_MODEL,
-            ThinkingLevel.LOW,
-            buildSystemInstruction(agentEnabled = true, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL, languageMode = ScreenCopilotLanguage.AUTO),
-            temperatureValue = 0.35f
-        )
-    }
-
-    private val defaultFirebaseFallbackModel: GenerativeModel by lazy {
-        createFirebaseModel(
-            FALLBACK_MODEL,
-            ThinkingLevel.MINIMAL,
-            buildSystemInstruction(agentEnabled = true, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL, languageMode = ScreenCopilotLanguage.AUTO),
-            temperatureValue = 0.35f
-        )
-    }
-
-    private val plainFirebasePrimaryModel: GenerativeModel by lazy {
-        createFirebaseModel(
-            PRIMARY_MODEL,
-            ThinkingLevel.LOW,
-            buildSystemInstruction(agentEnabled = false, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL, languageMode = ScreenCopilotLanguage.AUTO),
-            temperatureValue = 0.35f
-        )
-    }
-
-    private val plainFirebaseFallbackModel: GenerativeModel by lazy {
-        createFirebaseModel(
-            FALLBACK_MODEL,
-            ThinkingLevel.MINIMAL,
-            buildSystemInstruction(agentEnabled = false, persona = AiPersonaVibe.FUNNY_DOST, humor = AiHumorLevel.PLAYFUL, languageMode = ScreenCopilotLanguage.AUTO),
-            temperatureValue = 0.35f
-        )
-    }
 
     val settingsFlow: Flow<AiSettingsState> = context.aiSettingsDataStore.data.map { prefs ->
         val savedModel = prefs[keyModel] ?: ErpConstants.AI_MODELS.first()
@@ -305,55 +269,9 @@ class AiSettingsRepository(private val context: Context) {
 
     fun resolveEffectiveCredentials(
         local: AiSettingsState,
-        shared: SharedAiConfig?
-    ): ResolvedAiCredentials {
-        val personalKey = local.apiKey.trim()
-        val sharedEnabled = shared?.workspaceKeyEnabled == true
-        val sharedKey = if (sharedEnabled) shared?.sharedApiKey?.trim().orEmpty() else ""
-        val fallbackModel = normalizeSupportedModel(shared?.defaultModel.orEmpty())
-        val model = if (local.selectedModel in ErpConstants.AI_MODELS) local.selectedModel else fallbackModel
-
-        return when (local.keyPreference) {
-            AiKeyPreference.FIREBASE_AI -> ResolvedAiCredentials(
-                apiKey = "",
-                model = normalizeSupportedModel(model),
-                sourceLabel = "Firebase AI Logic (Built-in)",
-                useFirebaseAi = true
-            )
-            AiKeyPreference.PERSONAL -> ResolvedAiCredentials(
-                apiKey = personalKey,
-                model = local.selectedModel.ifBlank { model },
-                sourceLabel = if (personalKey.isNotBlank()) "Personal Device Key" else "No Personal Key",
-                useFirebaseAi = false
-            )
-            AiKeyPreference.WORKSPACE -> ResolvedAiCredentials(
-                apiKey = sharedKey,
-                model = shared?.defaultModel?.takeIf { it.isNotBlank() } ?: model,
-                sourceLabel = if (sharedKey.isNotBlank()) "Workspace Shared Key" else "No Workspace Key",
-                useFirebaseAi = false
-            )
-            AiKeyPreference.AUTO -> when {
-                personalKey.isNotBlank() -> ResolvedAiCredentials(
-                    apiKey = personalKey,
-                    model = local.selectedModel.ifBlank { model },
-                    sourceLabel = "Personal Key (Auto)",
-                    useFirebaseAi = false
-                )
-                sharedKey.isNotBlank() -> ResolvedAiCredentials(
-                    apiKey = sharedKey,
-                    model = shared?.defaultModel?.takeIf { it.isNotBlank() } ?: model,
-                    sourceLabel = "Workspace Shared Key (Auto)",
-                    useFirebaseAi = false
-                )
-                else -> ResolvedAiCredentials(
-                    apiKey = "",
-                    model = normalizeSupportedModel(model),
-                    sourceLabel = "Firebase AI Logic (Built-in)",
-                    useFirebaseAi = true
-                )
-            }
-        }
-    }
+        shared: SharedAiConfig?,
+        adminSharedKey: String = ""
+    ): ResolvedAiCredentials = AiSettingsEngine.resolveCredentials(local, shared, adminSharedKey)
 
     suspend fun testConnection(
         apiKey: String,
@@ -361,36 +279,53 @@ class AiSettingsRepository(private val context: Context) {
         useFirebaseAi: Boolean = false
     ): AiTestResult {
         val cleanKey = apiKey.trim()
-        val shouldUseFirebase = useFirebaseAi || cleanKey.isBlank()
+        val shouldUseFirebase = useFirebaseAi
+        if (!shouldUseFirebase) {
+            val check = AiSettingsEngine.validateApiKeyFormat(cleanKey)
+            if (check.isBlank) {
+                return AiTestResult(false, "Enter a Gemini API key first, or switch to Auto / Firebase AI Logic.")
+            }
+            if (!check.isValid) {
+                return AiTestResult(false, check.message)
+            }
+        }
         val start = System.currentTimeMillis()
+        val probeInstruction = "You are a connectivity check for GVPL Nexus ERP. Reply briefly without emojis."
+        val probePrompt = "Reply with exact text: GVPL DOST AI READY"
         return try {
             val reply = if (shouldUseFirebase) {
-                streamViaFirebaseAi(
-                    modelName = normalizeSupportedModel(model),
-                    erpContextSummary = "Connection check for Ghanshyam Valves Pvt Ltd GVPL Nexus ERP.",
-                    userPrompt = "Reply with exact text: GVPL DOST AI READY.",
-                    agentEnabled = false,
-                    persona = AiPersonaVibe.EXECUTIVE,
-                    humor = AiHumorLevel.OFF,
-                    languageMode = ScreenCopilotLanguage.ENGLISH,
-                    onPartialText = {}
-                )
+                val candidates = buildCandidateChain(normalizeSupportedModel(model), firebaseOnly = true)
+                try {
+                    val (rawText, usedModel, attempted) = runChainWithBackoff(
+                        candidates = candidates,
+                        systemInstructionText = probeInstruction,
+                        temperatureValue = 0.0f
+                    ) { gm ->
+                        val res = gm.generateContent(probePrompt)
+                        res.text.orEmpty().trim()
+                    }
+                    if (rawText.isBlank()) {
+                        Result.failure(IllegalStateException("Gemini returned an empty probe response."))
+                    } else {
+                        Result.success(AgentResponse(rawText, emptyList(), usedModel, modelsAttempted = attempted))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
             } else {
-                generateAgentResponse(
-                    apiKey = cleanKey,
-                    model = model,
-                    erpContextSummary = "Connection check for Ghanshyam Valves Pvt Ltd GVPL Nexus ERP.",
-                    userPrompt = "Reply with exact text: GVPL DOST AI READY.",
-                    agentEnabled = false,
-                    persona = AiPersonaVibe.EXECUTIVE,
-                    humor = AiHumorLevel.OFF,
-                    languageMode = ScreenCopilotLanguage.ENGLISH
-                )
+                generateProbeViaRest(cleanKey, model, probeInstruction, probePrompt)
             }
             val elapsed = System.currentTimeMillis() - start
             reply.fold(
                 onSuccess = { res ->
-                    AiTestResult(true, "Connected (${res.modelUsed}) in ${elapsed}ms: ${res.text.take(120)}", elapsed)
+                    AiTestResult(
+                        success = true,
+                        message = "Connected (${res.modelUsed}) in ${elapsed} ms: ${res.text.take(100)}",
+                        latencyMs = elapsed,
+                        modelUsed = res.modelUsed
+                    )
                 },
                 onFailure = { err ->
                     Log.e(TAG, "Gemini connection test failed", err)
@@ -401,8 +336,76 @@ class AiSettingsRepository(private val context: Context) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Gemini connection test error", e)
-            AiTestResult(false, e.localizedMessage ?: "Error while testing Gemini AI")
+            AiTestResult(false, e.localizedMessage ?: "Error while testing Gemini AI", System.currentTimeMillis() - start)
         }
+    }
+
+    private suspend fun generateProbeViaRest(
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        prompt: String
+    ): Result<AgentResponse> = withContext(Dispatchers.IO) {
+        val requestJson = JSONObject().apply {
+            put("system_instruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.0)
+                put("maxOutputTokens", 48)
+            })
+        }
+        val candidates = buildCandidateChain(model, firebaseOnly = false)
+        var lastError: Throwable = IllegalStateException("No response from Gemini")
+        val attempted = mutableListOf<String>()
+        for (candidateId in candidates) {
+            attempted += candidateId
+            try {
+                val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$candidateId:generateContent"
+                val request = Request.Builder()
+                    .url(endpoint)
+                    .addHeader("x-goog-api-key", apiKey)
+                    .addHeader("Content-Type", "application/json")
+                    .post(requestJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val outcome = httpClient.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val errorMsg = try {
+                            JSONObject(rawBody).optJSONObject("error")?.optString("message")
+                                ?: "HTTP ${response.code}: ${response.message}"
+                        } catch (_: Exception) {
+                            "HTTP ${response.code}: ${response.message}"
+                        }
+                        Result.failure(IllegalStateException("HTTP ${response.code}: $errorMsg"))
+                    } else {
+                        val text = JSONObject(rawBody)
+                            .optJSONArray("candidates")?.optJSONObject(0)
+                            ?.optJSONObject("content")?.optJSONArray("parts")
+                            ?.optJSONObject(0)?.optString("text").orEmpty().trim()
+                        if (text.isBlank()) {
+                            Result.failure(IllegalStateException("Model returned empty probe text."))
+                        } else {
+                            Result.success(AgentResponse(text, emptyList(), candidateId, modelsAttempted = attempted))
+                        }
+                    }
+                }
+                if (outcome.isSuccess) return@withContext outcome
+                val err = outcome.exceptionOrNull() ?: IllegalStateException("REST probe error")
+                lastError = err
+                if (!isTransientAiFailure(err)) return@withContext outcome
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (!isTransientAiFailure(e)) return@withContext Result.failure(e)
+            }
+        }
+        Result.failure(lastError)
     }
 
     suspend fun generateOperationalResponse(
@@ -527,7 +530,7 @@ class AiSettingsRepository(private val context: Context) {
     }
 
     private fun normalizeSupportedModel(raw: String): String =
-        if (raw in ErpConstants.AI_MODELS) raw else PRIMARY_MODEL
+        AiSettingsEngine.normalizeSupportedModel(raw)
 
     private fun thinkingLevelFor(modelName: String): ThinkingLevel = when (modelName) {
         FALLBACK_MODEL -> ThinkingLevel.MINIMAL
@@ -557,10 +560,8 @@ class AiSettingsRepository(private val context: Context) {
         systemInstruction = content { text(systemInstructionText) }
     )
 
-    private fun buildCandidateChain(primaryModel: String, firebaseOnly: Boolean): List<String> {
-        val normalized = if (firebaseOnly) normalizeSupportedModel(primaryModel) else primaryModel.ifBlank { PRIMARY_MODEL }
-        return (listOf(normalized) + FIREBASE_MODEL_CHAIN).distinct()
-    }
+    private fun buildCandidateChain(primaryModel: String, firebaseOnly: Boolean): List<String> =
+        AiSettingsEngine.buildCandidateChain(primaryModel, firebaseOnly)
 
     private fun isTransientAiFailure(e: Throwable): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException || e is TimeoutCancellationException || e is IOException) {

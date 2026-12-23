@@ -84,8 +84,8 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          APP_VER_CODE=$((260 + GITHUB_RUN_NUMBER))
-          APP_VER_NAME="2.11.${GITHUB_RUN_NUMBER}"
+          APP_VER_CODE=$((3000 + GITHUB_RUN_NUMBER))
+          APP_VER_NAME="3.0.${GITHUB_RUN_NUMBER}"
           echo "version_code=${APP_VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${APP_VER_NAME}" >> "$GITHUB_OUTPUT"
           chmod +x gradlew

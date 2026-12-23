@@ -1361,6 +1361,15 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAiAdminKey(data) {
+      return optString(data, 'sharedApiKey', 256) &&
+        optString(data, 'updatedByName', 120) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     function isValidAiLearningMemory(data) {
       return data.recordType in ['RULE', 'FEEDBACK'] &&
         data.category in ['SOP_RULE', 'TERMINOLOGY', 'REMARK_TEMPLATE', 'WORKFLOW_SHORTCUT', 'CORRECTION', 'FEEDBACK_LOG'] &&
@@ -1787,24 +1796,39 @@ service cloud.firestore {
           (isWorkspaceAdmin(workspaceId) || (isActiveMember(workspaceId) && existing().senderUid == request.auth.uid));
       }
 
-      // --- WORKSPACE SHARED AI CONFIG & LEGACY FEATURE FLAGS ---
+      // --- WORKSPACE SHARED AI CONFIG (PUBLIC DEFAULTS & FLAGS) + ADMIN-ONLY KEY VAULT ---
       match /ai_config/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) &&
-          (isWorkspaceAdmin(workspaceId) || (isActiveMember(workspaceId) && existing().get('sharedApiKey', '') == ''));
-        allow list: if isSignedIn() &&
-          (isWorkspaceAdmin(workspaceId) || (isActiveMember(workspaceId) && resource.data.get('sharedApiKey', '') == ''));
+        allow get: if isSignedIn() && isValidId(docId) && (
+          isWorkspaceAdmin(workspaceId) ||
+          (docId != 'admin_key' && isActiveMember(workspaceId) && existing().get('sharedApiKey', '') == '')
+        );
+        allow list: if isSignedIn() && (
+          isWorkspaceAdmin(workspaceId) ||
+          (isActiveMember(workspaceId) && resource.id != 'admin_key' && resource.data.get('sharedApiKey', '') == '')
+        );
         allow create: if isSignedIn() && isValidId(docId) &&
           isWorkspaceAdmin(workspaceId) &&
-          incoming().createdBy == request.auth.uid &&
-          incoming().keys().hasAll(['defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          isValidAiConfig(incoming());
+          incoming().createdBy == request.auth.uid && (
+            (docId == 'admin_key' &&
+              incoming().keys().hasAll(['memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+              incoming().keys().hasOnly(['sharedApiKey', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+              isValidAiAdminKey(incoming())) ||
+            (docId != 'admin_key' &&
+              incoming().keys().hasAll(['defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+              incoming().keys().hasOnly(['sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+              isValidAiConfig(incoming()))
+          );
         allow update: if isSignedIn() && isValidId(docId) &&
           isWorkspaceAdmin(workspaceId) &&
-          isValidAiConfig(incoming()) &&
-          incoming().keys().hasOnly(['sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           (!('createdBy' in existing()) || existing().createdBy == '' || incoming().createdBy == existing().createdBy) &&
-          (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt);
+          (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt) && (
+            (docId == 'admin_key' &&
+              isValidAiAdminKey(incoming()) &&
+              incoming().keys().hasOnly(['sharedApiKey', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt'])) ||
+            (docId != 'admin_key' &&
+              isValidAiConfig(incoming()) &&
+              incoming().keys().hasOnly(['sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']))
+          );
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 

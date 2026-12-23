@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.auth.getInstalledApkSha1
 import com.example.data.AccentPalette
+import com.example.data.AppSettingsEngine
 import com.example.data.AppSettingsRepository
 import com.example.data.AppSettingsState
 import com.example.data.DensityMode
@@ -64,6 +65,7 @@ import com.example.data.ErpDestination
 import com.example.data.OrientationLock
 import com.example.data.Phase4Engines
 import com.example.data.ScreenCopilotLanguage
+import com.example.data.SettingsResetCategory
 import com.example.data.ThemeMode
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
@@ -80,6 +82,7 @@ import com.example.updater.GitHubUpdater
 import com.example.updater.ReleaseUpdateInfo
 import com.example.viewmodel.ErpViewModel
 import java.io.File
+import java.util.Calendar
 import kotlin.math.roundToInt
 
 @Composable
@@ -99,8 +102,18 @@ fun AppSettingsScreen(
     var activeCategory by remember { mutableStateOf("DISPLAY") }
     var showPinDialog by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var pendingPinVerify by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
+    var cacheRefreshKey by remember { mutableStateOf(0) }
     var notifPermissionGranted by remember(context) {
         mutableStateOf(GitHubUpdater.hasNotificationPermission(context))
+    }
+
+    fun requirePinThen(title: String, description: String, action: () -> Unit) {
+        if (settings.pinLockEnabled && settings.pinHash.isNotBlank()) {
+            pendingPinVerify = Triple(title, description, action)
+        } else {
+            action()
+        }
     }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -344,6 +357,13 @@ fun AppSettingsScreen(
                             onCheckedChange = { v -> onUpdateSettings { it.copy(enableAnimations = v) } },
                             testTag = "sw_animations"
                         )
+                        ResetCategoryButton(
+                            category = SettingsResetCategory.DISPLAY,
+                            onReset = {
+                                onUpdateSettings { AppSettingsEngine.resetCategory(it, SettingsResetCategory.DISPLAY) }
+                                viewModel.showMessage("Reset Display & Theme settings to default.")
+                            }
+                        )
                     }
                 }
             }
@@ -354,9 +374,42 @@ fun AppSettingsScreen(
                         title = "GitHub Push Auto-Updater",
                         subtitle = "Automatically notifies all staff phones after each GitHub push and installs updates in place without uninstalling."
                     ) {
+                        val cacheStats = remember(context, cacheRefreshKey) {
+                            GitHubUpdater.getUpdateCacheStats(context)
+                        }
                         KeyValueLine("Installed Version", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})", isMono = true)
                         KeyValueLine("Last Checked", settings.lastCheckedTimestamp, isMono = true)
                         KeyValueLine("Active APK SHA-1", installedSha1, isMono = true)
+                        KeyValueLine(
+                            "Cached Update APKs",
+                            "${cacheStats.first} file(s) • ${AppSettingsEngine.formatBytes(cacheStats.second)}",
+                            isMono = true
+                        )
+                        if (settings.skippedVersionCode > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusBadge(
+                                    label = "SKIPPED BUILD ${settings.skippedVersionCode}",
+                                    tone = BadgeTone.WARNING
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        onUpdateSettings { it.copy(skippedVersionCode = 0) }
+                                        viewModel.showMessage("Cleared skipped update version.")
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_clear_skipped_btn"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, t.warningInk)
+                                ) {
+                                    Text("Clear Skip", color = t.warningInk)
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -390,78 +443,137 @@ fun AppSettingsScreen(
                             }
                         }
 
-                        OutlinedButton(
-                            onClick = {
-                                if (!GitHubUpdater.hasNotificationPermission(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    val ok = GitHubUpdater.showUpdateAvailableNotification(
-                                        context,
-                                        ReleaseUpdateInfo(
-                                            versionCode = BuildConfig.VERSION_CODE + 1,
-                                            versionName = "${BuildConfig.VERSION_NAME}-test",
-                                            apkUrl = "https://github.com/${settings.githubRepoOwner}/${settings.githubRepoName}/releases/download/latest/GVPL-Nexus-ERP.apk",
-                                            releasePageUrl = "https://github.com/${settings.githubRepoOwner}/${settings.githubRepoName}/releases/tag/latest",
-                                            releaseNotes = "Test update alert. Tap to open the in-app updater dialog."
-                                        )
-                                    )
-                                    viewModel.showMessage(
-                                        if (ok) "Test update notification sent! Check your status bar."
-                                        else "Please allow notifications first."
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("settings_test_update_notif_btn"),
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, t.accentPrimary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(GvplIcons.BellAlert, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Send Test Update Notification", color = t.accentPrimary)
+                            OutlinedButton(
+                                onClick = {
+                                    if (!GitHubUpdater.hasNotificationPermission(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        val ok = GitHubUpdater.showUpdateAvailableNotification(
+                                            context,
+                                            ReleaseUpdateInfo(
+                                                versionCode = BuildConfig.VERSION_CODE + 1,
+                                                versionName = "${BuildConfig.VERSION_NAME}-test",
+                                                apkUrl = "https://github.com/${settings.githubRepoOwner}/${settings.githubRepoName}/releases/download/latest/GVPL-Nexus-ERP.apk",
+                                                releasePageUrl = "https://github.com/${settings.githubRepoOwner}/${settings.githubRepoName}/releases/tag/latest",
+                                                releaseNotes = "Test update alert. Tap to open the in-app updater dialog."
+                                            )
+                                        )
+                                        viewModel.showMessage(
+                                            if (ok) "Test update notification sent! Check your status bar."
+                                            else "Please allow notifications first."
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_test_update_notif_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.accentPrimary)
+                            ) {
+                                Icon(GvplIcons.BellAlert, contentDescription = null, tint = t.accentPrimary, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Test Alert", color = t.accentPrimary, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val freed = GitHubUpdater.clearUpdateCache(context)
+                                    cacheRefreshKey++
+                                    viewModel.showMessage(
+                                        if (freed > 0L) "Cleared cached APKs (${AppSettingsEngine.formatBytes(freed)} freed)."
+                                        else "No cached APK files to remove."
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_clear_apk_cache_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.warningInk)
+                            ) {
+                                Text("Clear Cached APKs", color = t.warningInk, maxLines = 1)
+                            }
                         }
 
                         HorizontalDivider(color = t.border)
 
                         var repoOwner by remember(settings.githubRepoOwner) { mutableStateOf(settings.githubRepoOwner) }
                         var repoName by remember(settings.githubRepoName) { mutableStateOf(settings.githubRepoName) }
+                        var repoError by remember { mutableStateOf<String?>(null) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ErpTextField(
                                 value = repoOwner,
-                                onValueChange = { repoOwner = it },
+                                onValueChange = { repoOwner = it; repoError = null },
                                 label = "GitHub Owner",
                                 modifier = Modifier.weight(1f)
                             )
                             ErpTextField(
                                 value = repoName,
-                                onValueChange = { repoName = it },
+                                onValueChange = { repoName = it; repoError = null },
                                 label = "Repository Name",
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        OutlinedButton(
-                            onClick = {
-                                onUpdateSettings {
-                                    it.copy(
-                                        githubRepoOwner = repoOwner.trim().ifBlank { "boomku3-svg" },
-                                        githubRepoName = repoName.trim().ifBlank { "gvpl-nexus-erp" }
-                                    )
-                                }
-                                viewModel.showMessage("Saved GitHub repository source")
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 44.dp)
-                                .testTag("settings_save_repo_btn"),
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, t.border)
+                        if (repoError != null) {
+                            Text(repoError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = t.dangerInk)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Save GitHub Repo Source", color = t.textPrimary)
+                            OutlinedButton(
+                                onClick = {
+                                    val validation = AppSettingsEngine.validateGithubRepo(repoOwner, repoName)
+                                    if (!validation.ok) {
+                                        repoError = validation.errorMessage
+                                    } else {
+                                        repoError = null
+                                        onUpdateSettings {
+                                            it.copy(
+                                                githubRepoOwner = validation.owner,
+                                                githubRepoName = validation.repo
+                                            )
+                                        }
+                                        viewModel.showMessage("Saved GitHub repository source (${validation.owner}/${validation.repo})")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_save_repo_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.border)
+                            ) {
+                                Text("Save Repo Source", color = t.textPrimary, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    repoOwner = AppSettingsEngine.DEFAULT_GITHUB_OWNER
+                                    repoName = AppSettingsEngine.DEFAULT_GITHUB_REPO
+                                    repoError = null
+                                    onUpdateSettings {
+                                        it.copy(
+                                            githubRepoOwner = AppSettingsEngine.DEFAULT_GITHUB_OWNER,
+                                            githubRepoName = AppSettingsEngine.DEFAULT_GITHUB_REPO
+                                        )
+                                    }
+                                    viewModel.showMessage("Reset GitHub repository source to default.")
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_reset_repo_btn"),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, t.border)
+                            ) {
+                                Text("Reset Default", color = t.textSecondary, maxLines = 1)
+                            }
                         }
 
                         SettingsSwitchRow(
@@ -501,6 +613,14 @@ fun AppSettingsScreen(
                             onCheckedChange = { v -> onUpdateSettings { it.copy(wifiOnlyDownload = v) } },
                             testTag = "sw_wifi_only"
                         )
+                        ResetCategoryButton(
+                            category = SettingsResetCategory.UPDATES,
+                            onReset = {
+                                onUpdateSettings { AppSettingsEngine.resetCategory(it, SettingsResetCategory.UPDATES) }
+                                GitHubUpdater.scheduleBackgroundChecks(context, AppSettingsState().backgroundCheckIntervalMinutes)
+                                viewModel.showMessage("Reset GitHub Updates settings to default.")
+                            }
+                        )
                     }
                 }
             }
@@ -524,7 +644,7 @@ fun AppSettingsScreen(
                                 Button(
                                     onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
                                     modifier = Modifier
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("settings_grant_notif_btn"),
                                     shape = RoundedCornerShape(6.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
@@ -612,12 +732,54 @@ fun AppSettingsScreen(
                             onCheckedChange = { v -> onUpdateSettings { it.copy(alertVibrateEnabled = v) } },
                             testTag = "sw_alert_vibrate"
                         )
+                        val nowMinutes = remember(settings.quietHoursEnabled, settings.quietHoursStart, settings.quietHoursEnd) {
+                            val cal = Calendar.getInstance()
+                            cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+                        }
+                        val quietNow = AppSettingsEngine.isQuietHoursActive(
+                            enabled = settings.quietHoursEnabled,
+                            startHHmm = settings.quietHoursStart,
+                            endHHmm = settings.quietHoursEnd,
+                            currentMinutesOfDay = nowMinutes
+                        )
                         SettingsSwitchRow(
                             title = "Quiet Hours Schedule",
                             subtitle = "Silence non-critical alerts between ${settings.quietHoursStart} and ${settings.quietHoursEnd}",
                             checked = settings.quietHoursEnabled,
                             onCheckedChange = { v -> onUpdateSettings { it.copy(quietHoursEnabled = v) } },
                             testTag = "sw_quiet_hours"
+                        )
+                        StatusBadge(
+                            label = if (quietNow) "QUIET ACTIVE NOW" else "ALERTS ACTIVE",
+                            tone = if (quietNow) BadgeTone.WARNING else BadgeTone.SUCCESS
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                ErpDropdownField(
+                                    label = "Quiet Start",
+                                    selectedValue = settings.quietHoursStart,
+                                    options = AppSettingsEngine.QUIET_HOUR_PRESETS,
+                                    onSelect = { v -> onUpdateSettings { it.copy(quietHoursStart = v) } }
+                                )
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                ErpDropdownField(
+                                    label = "Quiet End",
+                                    selectedValue = settings.quietHoursEnd,
+                                    options = AppSettingsEngine.QUIET_HOUR_PRESETS,
+                                    onSelect = { v -> onUpdateSettings { it.copy(quietHoursEnd = v) } }
+                                )
+                            }
+                        }
+                        ResetCategoryButton(
+                            category = SettingsResetCategory.ALERTS,
+                            onReset = {
+                                onUpdateSettings { AppSettingsEngine.resetCategory(it, SettingsResetCategory.ALERTS) }
+                                viewModel.showMessage("Reset Smart Alerts settings to default.")
+                            }
                         )
                     }
                 }
@@ -636,6 +798,14 @@ fun AppSettingsScreen(
                             onCheckedChange = { enable ->
                                 if (enable && settings.pinHash.isBlank()) {
                                     showPinDialog = true
+                                } else if (!enable && settings.pinHash.isNotBlank()) {
+                                    requirePinThen(
+                                        title = "Disable App Lock PIN",
+                                        description = "Enter your current 4-digit PIN to disable App Lock protection."
+                                    ) {
+                                        onUpdateSettings { it.copy(pinLockEnabled = false) }
+                                        viewModel.showMessage("App Lock PIN disabled.")
+                                    }
                                 } else {
                                     onUpdateSettings { it.copy(pinLockEnabled = enable) }
                                 }
@@ -647,7 +817,18 @@ fun AppSettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
-                                onClick = { showPinDialog = true },
+                                onClick = {
+                                    if (settings.pinHash.isNotBlank()) {
+                                        requirePinThen(
+                                            title = "Verify Current PIN",
+                                            description = "Enter your existing 4-digit PIN before setting a new one."
+                                        ) {
+                                            showPinDialog = true
+                                        }
+                                    } else {
+                                        showPinDialog = true
+                                    }
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -688,14 +869,36 @@ fun AppSettingsScreen(
                             title = "Require PIN Before Deleting Records",
                             subtitle = "Extra safeguard before deleting master or production records",
                             checked = settings.requirePinForDelete,
-                            onCheckedChange = { v -> onUpdateSettings { it.copy(requirePinForDelete = v) } },
+                            onCheckedChange = { v ->
+                                if (!v && settings.pinLockEnabled && settings.pinHash.isNotBlank()) {
+                                    requirePinThen(
+                                        title = "Disable Delete PIN Gate",
+                                        description = "Enter your current 4-digit PIN to turn off delete protection."
+                                    ) {
+                                        onUpdateSettings { it.copy(requirePinForDelete = false) }
+                                    }
+                                } else {
+                                    onUpdateSettings { it.copy(requirePinForDelete = v) }
+                                }
+                            },
                             testTag = "sw_pin_delete"
                         )
                         SettingsSwitchRow(
                             title = "Require PIN Before Exporting Data",
                             subtitle = "Protect CSV and full JSON backups from unauthorized sharing",
                             checked = settings.requirePinForExport,
-                            onCheckedChange = { v -> onUpdateSettings { it.copy(requirePinForExport = v) } },
+                            onCheckedChange = { v ->
+                                if (!v && settings.pinLockEnabled && settings.pinHash.isNotBlank()) {
+                                    requirePinThen(
+                                        title = "Disable Export PIN Gate",
+                                        description = "Enter your current 4-digit PIN to turn off export protection."
+                                    ) {
+                                        onUpdateSettings { it.copy(requirePinForExport = false) }
+                                    }
+                                } else {
+                                    onUpdateSettings { it.copy(requirePinForExport = v) }
+                                }
+                            },
                             testTag = "sw_pin_export"
                         )
                         SettingsSwitchRow(
@@ -770,7 +973,7 @@ fun AppSettingsScreen(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 44.dp),
+                                .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(6.dp),
                             border = BorderStroke(1.dp, t.border)
                         ) {
@@ -796,6 +999,13 @@ fun AppSettingsScreen(
                             checked = settings.includeTimestampInFilenames,
                             onCheckedChange = { v -> onUpdateSettings { it.copy(includeTimestampInFilenames = v) } },
                             testTag = "sw_filename_ts"
+                        )
+                        ResetCategoryButton(
+                            category = SettingsResetCategory.PRINT,
+                            onReset = {
+                                onUpdateSettings { AppSettingsEngine.resetCategory(it, SettingsResetCategory.PRINT) }
+                                viewModel.showMessage("Reset Print & Export settings to default.")
+                            }
                         )
                     }
                 }
@@ -885,6 +1095,13 @@ fun AppSettingsScreen(
                             onCheckedChange = { v -> onUpdateSettings { it.copy(quickQrJumpToProduction = v) } },
                             testTag = "sw_qr_jump"
                         )
+                        ResetCategoryButton(
+                            category = SettingsResetCategory.DEFAULTS,
+                            onReset = {
+                                onUpdateSettings { AppSettingsEngine.resetCategory(it, SettingsResetCategory.DEFAULTS) }
+                                viewModel.showMessage("Reset Regional & ERP Defaults to default.")
+                            }
+                        )
                     }
                 }
 
@@ -894,7 +1111,18 @@ fun AppSettingsScreen(
                         subtitle = "Export a complete JSON snapshot of your ERP data or clear local APK update cache."
                     ) {
                         Button(
-                            onClick = { viewModel.exportFullWorkspaceJsonBackup(context) },
+                            onClick = {
+                                if (settings.pinLockEnabled && settings.pinHash.isNotBlank() && settings.requirePinForExport) {
+                                    requirePinThen(
+                                        title = "Verify PIN to Export Backup",
+                                        description = "Enter your 4-digit security PIN before exporting the full workspace JSON snapshot."
+                                    ) {
+                                        viewModel.exportFullWorkspaceJsonBackup(context)
+                                    }
+                                } else {
+                                    viewModel.exportFullWorkspaceJsonBackup(context)
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -1239,38 +1467,131 @@ fun AppSettingsScreen(
 
     if (showResetConfirm) {
         ErpFormDialog(
-            title = "Reset All App Settings?",
+            title = "Reset General App Preferences?",
             confirmLabel = "Reset Defaults",
             onDismiss = { showResetConfirm = false },
             onConfirm = {
                 onResetSettings()
                 showResetConfirm = false
-                viewModel.showMessage("Restored all app preferences to factory defaults.")
+                viewModel.showMessage("Reset general preferences while keeping Cloud profile, Drive link, and PIN lock.")
             }
         ) {
             Text(
-                text = "This resets local Display, PC Mode, Theme, Alert preferences, and PIN lock on this phone. Your Cloud Firestore ERP records remain 100% safe.",
+                text = "This resets Display, PC Mode, Theme, Update preferences, Alert filters, Print, and ERP defaults back to factory values. Your custom cloud backup profile, Google Drive link, active 4-digit PIN lock, and Cloud Firestore ERP records stay completely preserved.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = t.textSecondary
             )
         }
     }
 
+    pendingPinVerify?.let { (title, desc, action) ->
+        VerifyPinDialog(
+            title = title,
+            description = desc,
+            expectedPinHash = settings.pinHash,
+            confirmLabel = "Verify",
+            onDismiss = { pendingPinVerify = null },
+            onVerified = {
+                pendingPinVerify = null
+                action()
+            }
+        )
+    }
+
     pendingRestoreJson?.let { json ->
+        val preview = remember(json) { AppSettingsEngine.parseBackupPreview(json) }
         ErpFormDialog(
-            title = "Restore Workspace JSON Backup?",
-            confirmLabel = "Restore Now",
+            title = if (preview.ok) "Restore Workspace JSON Backup?" else "Invalid Backup File",
+            confirmLabel = if (preview.ok) "Restore Now" else "Cannot Restore",
+            confirmEnabled = preview.ok,
             onDismiss = { pendingRestoreJson = null },
             onConfirm = {
-                viewModel.restoreWorkspaceBackupJson(json)
-                pendingRestoreJson = null
+                if (preview.ok) {
+                    viewModel.restoreWorkspaceBackupJson(json)
+                    pendingRestoreJson = null
+                }
             }
         ) {
-            Text(
-                text = "This Admin action will upsert records from the selected JSON snapshot (${json.length} chars) into your live Cloud Firestore workspace. Export a fresh JSON backup first if needed.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = t.textSecondary
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!preview.ok) {
+                    StatusBadge(label = "VALIDATION FAILED", tone = BadgeTone.DANGER)
+                    Text(
+                        text = preview.errorMessage.ifBlank { "Selected JSON file does not match the GVPL Nexus ERP backup schema." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.dangerInk
+                    )
+                } else {
+                    StatusBadge(label = "SCHEMA VALIDATED", tone = BadgeTone.SUCCESS)
+                    KeyValueLine("Schema Version", preview.schemaVersion.ifBlank { "Legacy" }, isMono = true)
+                    if (preview.exportedAt.isNotBlank()) {
+                        KeyValueLine("Exported At", preview.exportedAt, isMono = true)
+                    }
+                    KeyValueLine("Total Restorable Docs", "${preview.totalDocuments}", isMono = true)
+                    if (preview.warnings.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = t.warningBg,
+                            border = BorderStroke(1.dp, t.warningBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                preview.warnings.take(4).forEach { w ->
+                                    Text(w, style = MaterialTheme.typography.labelSmall, color = t.warningInk)
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Collection Breakdown",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = t.textPrimary
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = t.pageBackground,
+                        border = BorderStroke(1.dp, t.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            preview.collections.take(12).forEach { c ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (c.recognized) c.name else "${c.name} (ignored)",
+                                        style = MonoCodeStyle,
+                                        color = if (c.recognized) t.textPrimary else t.textMeta,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "${c.count}",
+                                        style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
+                                        color = if (c.recognized) t.accentPrimary else t.textMeta
+                                    )
+                                }
+                            }
+                            if (preview.collections.size > 12) {
+                                Text(
+                                    text = "+${preview.collections.size - 12} more collection(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = t.textMeta
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "This Admin action upserts the recognized collections above into your live Cloud Firestore workspace.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textSecondary
+                    )
+                }
+            }
         }
     }
 
@@ -1495,7 +1816,7 @@ private fun SettingsOptionChips(
                 val selected = key == selectedKey
                 Surface(
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
                         .clickable { onSelect(key) }
                         .testTag("${testTagPrefix}_${key.lowercase()}"),
                     shape = RoundedCornerShape(6.dp),
@@ -1519,5 +1840,25 @@ private fun SettingsOptionChips(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ResetCategoryButton(
+    category: SettingsResetCategory,
+    onReset: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    HorizontalDivider(color = t.border)
+    OutlinedButton(
+        onClick = onReset,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("settings_reset_cat_${category.name.lowercase()}"),
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, t.border)
+    ) {
+        Text("Reset ${category.label} to Default", color = t.textSecondary)
     }
 }

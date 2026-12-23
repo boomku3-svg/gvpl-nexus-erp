@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,7 +52,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AiKnowledgeCatalog
 import com.example.data.AiLearningCategory
 import com.example.data.AiLearningRuleRecord
+import com.example.data.AiSettingsEngine
 import com.example.data.ErpDestination
 import com.example.data.OfflineErpBrain
 import com.example.ui.components.BadgeTone
@@ -67,6 +75,9 @@ import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val TRAINABLE_CATEGORIES = AiLearningCategory.entries.filter { it != AiLearningCategory.FEEDBACK_LOG }
 
@@ -82,6 +93,17 @@ private val MODULE_SCOPE_OPTIONS = listOf(
     ErpDestination.ACCOUNTS_BILLING.name to "Accounts & GST"
 )
 
+private enum class TrainAiTab(val label: String) {
+    RULES("Rules"),
+    FEEDBACK("Feedback Logs")
+}
+
+private enum class FeedbackFilter(val label: String) {
+    ALL("All"),
+    POSITIVE("Positive"),
+    CORRECTIONS("Needs Improvement")
+}
+
 @Composable
 fun TrainMyAiDialog(
     viewModel: ErpViewModel,
@@ -89,33 +111,78 @@ fun TrainMyAiDialog(
 ) {
     BackHandler(onBack = onDismiss)
     val t = LocalGvplTheme.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val allRecords by viewModel.aiLearningRules.collectAsStateWithLifecycle()
 
-    val rules = remember(allRecords) {
-        allRecords.filter { it.recordType == "RULE" }
-    }
-    val positiveCount = remember(allRecords) {
-        allRecords.count { it.recordType == "FEEDBACK" && it.helpfulCount > 0L }
-    }
-    val correctionCount = remember(allRecords) {
-        allRecords.count { it.recordType == "FEEDBACK" && it.unhelpfulCount > 0L }
-    }
+    val rules = remember(allRecords) { allRecords.filter { it.recordType == "RULE" } }
+    val feedbackLogs = remember(allRecords) { allRecords.filter { it.recordType == "FEEDBACK" } }
+    val positiveCount = remember(feedbackLogs) { feedbackLogs.count { it.helpfulCount > 0L } }
+    val correctionCount = remember(feedbackLogs) { feedbackLogs.count { it.unhelpfulCount > 0L } }
 
+    var activeTab by remember { mutableStateOf(TrainAiTab.RULES) }
     var searchQuery by remember { mutableStateOf("") }
+    var categoryFilter by remember { mutableStateOf<String>("ALL") }
+    var moduleFilter by remember { mutableStateOf("ALL") }
+    var feedbackFilter by remember { mutableStateOf(FeedbackFilter.ALL) }
+
     var editingId by remember { mutableStateOf("") }
     var titleInput by remember { mutableStateOf("") }
     var instructionInput by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(AiLearningCategory.SOP_RULE) }
     var selectedScope by remember { mutableStateOf("ALL") }
 
-    val filteredRules = remember(rules, searchQuery) {
+    // Import / Export state
+    var showImportPanel by remember { mutableStateOf(false) }
+    var importJsonInput by remember { mutableStateOf("") }
+    var overwriteDuplicates by remember { mutableStateOf(false) }
+
+    val importPreview = remember(importJsonInput, rules) {
+        if (importJsonInput.isBlank()) null else AiSettingsEngine.parseRulesImportJson(importJsonInput, rules)
+    }
+
+    val jsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.onSuccess { content ->
+                importJsonInput = content
+                showImportPanel = true
+            }.onFailure { err ->
+                viewModel.showMessage("Could not read JSON file: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    val duplicateMatch = remember(rules, titleInput, selectedScope, editingId) {
+        AiSettingsEngine.findDuplicateRule(rules, titleInput, selectedScope, excludeId = editingId)
+    }
+
+    val filteredRules = remember(rules, searchQuery, categoryFilter, moduleFilter) {
         val q = searchQuery.trim().lowercase()
-        if (q.isBlank()) rules
-        else rules.filter {
-            it.title.lowercase().contains(q) ||
-                it.instruction.lowercase().contains(q) ||
-                it.category.lowercase().contains(q) ||
-                it.moduleScope.lowercase().contains(q)
+        rules.filter { rule ->
+            (categoryFilter == "ALL" || rule.category.equals(categoryFilter, ignoreCase = true)) &&
+                (moduleFilter == "ALL" || rule.moduleScope.equals(moduleFilter, ignoreCase = true)) &&
+                (q.isBlank() ||
+                    rule.title.lowercase().contains(q) ||
+                    rule.instruction.lowercase().contains(q) ||
+                    rule.category.lowercase().contains(q) ||
+                    rule.moduleScope.lowercase().contains(q))
+        }
+    }
+
+    val filteredFeedback = remember(feedbackLogs, searchQuery, feedbackFilter) {
+        val q = searchQuery.trim().lowercase()
+        feedbackLogs.filter { item ->
+            val sentimentOk = when (feedbackFilter) {
+                FeedbackFilter.ALL -> true
+                FeedbackFilter.POSITIVE -> item.helpfulCount > 0L
+                FeedbackFilter.CORRECTIONS -> item.unhelpfulCount > 0L
+            }
+            sentimentOk && (q.isBlank() ||
+                item.title.lowercase().contains(q) ||
+                item.instruction.lowercase().contains(q) ||
+                item.moduleScope.lowercase().contains(q))
         }
     }
 
@@ -125,6 +192,27 @@ fun TrainMyAiDialog(
         instructionInput = ""
         selectedCategory = AiLearningCategory.SOP_RULE
         selectedScope = "ALL"
+    }
+
+    fun exportRules(shareIntent: Boolean) {
+        val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+        val json = AiSettingsEngine.buildRulesExportJson(rules, iso)
+        if (shareIntent) {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_SUBJECT, "GVPL Nexus AI Rules Backup")
+                putExtra(Intent.EXTRA_TEXT, json)
+            }
+            runCatching {
+                context.startActivity(Intent.createChooser(intent, "Share AI Rules Backup (JSON)"))
+            }.onFailure {
+                clipboard.setText(AnnotatedString(json))
+                viewModel.showMessage("Copied JSON backup to clipboard.")
+            }
+        } else {
+            clipboard.setText(AnnotatedString(json))
+            viewModel.showMessage("Copied ${rules.size} rule(s) as JSON backup.")
+        }
     }
 
     Dialog(
@@ -137,7 +225,7 @@ fun TrainMyAiDialog(
                 .safeDrawingPadding()
                 .imePadding()
                 .padding(12.dp)
-                .widthIn(max = 740.dp),
+                .widthIn(max = 760.dp),
             shape = RoundedCornerShape(12.dp),
             color = t.cardSurface,
             border = BorderStroke(1.dp, t.border)
@@ -182,6 +270,71 @@ fun TrainMyAiDialog(
                         Icon(GvplIcons.CloseX, contentDescription = "Close Train My AI", tint = t.textPrimary, modifier = Modifier.size(20.dp))
                     }
                 }
+
+                // Tabs + Export/Import action bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(t.cardSurface)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TrainAiTab.entries.forEach { tab ->
+                        val selected = activeTab == tab
+                        val countLabel = if (tab == TrainAiTab.RULES) rules.size else feedbackLogs.size
+                        Surface(
+                            onClick = { activeTab = tab },
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (selected) t.accentPrimary else t.pageBackground,
+                            border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("train_ai_tab_${tab.name.lowercase()}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = "${tab.label} ($countLabel)",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (selected) Color.White else t.textPrimary
+                                )
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { exportRules(shareIntent = false) },
+                        enabled = rules.isNotEmpty(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("train_ai_export_copy_btn"),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, t.border)
+                    ) {
+                        Text("Copy JSON", style = MaterialTheme.typography.labelSmall, color = t.textPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = { exportRules(shareIntent = true) },
+                        enabled = rules.isNotEmpty(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("train_ai_export_share_btn"),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, t.border)
+                    ) {
+                        Text("Share JSON", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = { showImportPanel = !showImportPanel },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("train_ai_import_toggle_btn"),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, if (showImportPanel) t.accentPrimary else t.border)
+                    ) {
+                        Text("Import JSON", style = MaterialTheme.typography.labelSmall, color = t.accentPrimary)
+                    }
+                }
                 HorizontalDivider(color = t.border)
 
                 LazyColumn(
@@ -192,275 +345,604 @@ fun TrainMyAiDialog(
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = t.cardSurface,
-                            border = BorderStroke(1.dp, t.accentBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = if (editingId.isBlank()) "Add Company Rule, SOP, or Terminology" else "Edit Learned Rule",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = t.accentPrimary
-                                )
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    TRAINABLE_CATEGORIES.forEach { cat ->
-                                        val selected = selectedCategory == cat
-                                        Surface(
-                                            onClick = { selectedCategory = cat },
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = if (selected) t.accentPrimary else t.pageBackground,
-                                            border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-                                                Text(
-                                                    text = cat.label,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = if (selected) Color.White else t.textPrimary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    MODULE_SCOPE_OPTIONS.forEach { (scopeId, scopeLabel) ->
-                                        val selected = selectedScope == scopeId
-                                        Surface(
-                                            onClick = { selectedScope = scopeId },
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = if (selected) t.accentContainer else t.pageBackground,
-                                            border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-                                                Text(
-                                                    text = scopeLabel,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = if (selected) t.accentPrimary else t.textSecondary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                OutlinedTextField(
-                                    value = titleInput,
-                                    onValueChange = { titleInput = it },
-                                    label = { Text("Rule / SOP Title") },
-                                    placeholder = { Text("e.g., IBR Class 300 Hydro Hold Rule") },
-                                    singleLine = true,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("train_ai_title_input"),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = t.accentPrimary,
-                                        unfocusedBorderColor = t.border
-                                    )
-                                )
-
-                                OutlinedTextField(
-                                    value = instructionInput,
-                                    onValueChange = { instructionInput = it },
-                                    label = { Text("Instruction for GVPL Dost (applied on every reply)") },
-                                    placeholder = { Text("e.g., Always verify Heat No. & IBR Form III-C before releasing PDI lot.") },
-                                    minLines = 2,
-                                    maxLines = 4,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("train_ai_instruction_input"),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = t.accentPrimary,
-                                        unfocusedBorderColor = t.border
-                                    )
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = {
-                                            val existing = rules.firstOrNull { it.id == editingId }
-                                            viewModel.saveAiLearningRule(
-                                                AiLearningRuleRecord(
-                                                    id = editingId,
-                                                    recordType = "RULE",
-                                                    category = selectedCategory.id,
-                                                    title = titleInput,
-                                                    instruction = instructionInput,
-                                                    moduleScope = selectedScope,
-                                                    languageHint = existing?.languageHint ?: "AUTO",
-                                                    enabled = existing?.enabled ?: true,
-                                                    helpfulCount = existing?.helpfulCount ?: 0L,
-                                                    unhelpfulCount = existing?.unhelpfulCount ?: 0L,
-                                                    createdByName = existing?.createdByName ?: ""
-                                                )
-                                            ) { ok ->
-                                                if (ok) resetForm()
-                                            }
-                                        },
-                                        enabled = titleInput.isNotBlank() && instructionInput.isNotBlank(),
-                                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("train_ai_save_btn")
-                                    ) {
-                                        Text(
-                                            text = if (editingId.isBlank()) "Save & Train Dost" else "Update Learned Rule",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    if (editingId.isNotBlank()) {
-                                        OutlinedButton(
-                                            onClick = { resetForm() },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            Text("Cancel Edit")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            label = { Text("Search Learned Rules & SOPs") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("train_ai_search_input"),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = t.accentPrimary,
-                                unfocusedBorderColor = t.border,
-                                focusedContainerColor = t.cardSurface,
-                                unfocusedContainerColor = t.cardSurface
-                            )
-                        )
-                    }
-
-                    if (filteredRules.isEmpty()) {
+                    if (showImportPanel) {
                         item {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = t.cardSurface,
-                                border = BorderStroke(1.dp, t.border),
+                                border = BorderStroke(1.dp, t.accentBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = "No Trained Rules Yet",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = t.textPrimary
-                                    )
-                                    Text(
-                                        text = "Add plant SOPs, custom valve remarks, or grade rules above. Both Cloud Gemini and Offline ERP Brain apply enabled rules automatically.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = t.textSecondary
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        items(filteredRules, key = { it.id }) { rule ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = t.cardSurface,
-                                border = BorderStroke(1.dp, if (rule.enabled) t.accentBorder else t.border),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = rule.title,
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = t.textPrimary
-                                            )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 3.dp)) {
-                                                StatusBadge(
-                                                    label = AiLearningCategory.fromId(rule.category).id,
-                                                    tone = if (rule.enabled) BadgeTone.INFO else BadgeTone.NEUTRAL
-                                                )
-                                                StatusBadge(
-                                                    label = rule.moduleScope.ifBlank { "ALL" },
-                                                    tone = BadgeTone.NEUTRAL
-                                                )
-                                            }
-                                        }
-                                        Switch(
-                                            checked = rule.enabled,
-                                            onCheckedChange = { checked ->
-                                                viewModel.saveAiLearningRule(rule.copy(enabled = checked))
-                                            }
-                                        )
-                                    }
-                                    Text(
-                                        text = rule.instruction,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = t.textSecondary
-                                    )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "By ${rule.updatedByName.ifBlank { rule.createdByName.ifBlank { "Team" } }}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = t.textMeta
+                                            "Import Rules Backup (JSON)",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = t.accentPrimary
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            TextButton(
-                                                onClick = {
-                                                    editingId = rule.id
-                                                    titleInput = rule.title
-                                                    instructionInput = rule.instruction
-                                                    selectedCategory = AiLearningCategory.fromId(rule.category)
-                                                    selectedScope = rule.moduleScope.ifBlank { "ALL" }
+                                        OutlinedButton(
+                                            onClick = { jsonPicker.launch(arrayOf("application/json", "text/*")) },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, t.border)
+                                        ) {
+                                            Text("Pick File", style = MaterialTheme.typography.labelSmall, color = t.textPrimary)
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = importJsonInput,
+                                        onValueChange = { importJsonInput = it },
+                                        label = { Text("Paste exported GVPL rules JSON") },
+                                        minLines = 3,
+                                        maxLines = 6,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("train_ai_import_json_input"),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = t.accentPrimary,
+                                            unfocusedBorderColor = t.border
+                                        )
+                                    )
+                                    if (importPreview != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (importPreview.ok) t.successBg else t.dangerBg,
+                                            border = BorderStroke(1.dp, if (importPreview.ok) t.successBorder else t.dangerBorder),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = if (importPreview.ok) {
+                                                    "Ready: ${importPreview.newCount} new rule(s), ${importPreview.duplicateCount} duplicate(s), ${importPreview.invalidCount} skipped."
+                                                } else {
+                                                    importPreview.errorMessage
                                                 },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (importPreview.ok) t.successInk else t.dangerInk,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { overwriteDuplicates = !overwriteDuplicates },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = overwriteDuplicates,
+                                            onCheckedChange = { overwriteDuplicates = it }
+                                        )
+                                        Text(
+                                            "Overwrite existing rules with matching title & module",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = t.textSecondary
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                val preview = importPreview ?: return@Button
+                                                viewModel.importAiLearningRules(preview.candidates, overwriteDuplicates) { _, _ ->
+                                                    importJsonInput = ""
+                                                    showImportPanel = false
+                                                }
+                                            },
+                                            enabled = importPreview?.ok == true,
+                                            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("train_ai_import_commit_btn")
+                                        ) {
+                                            Text("Import Valid Rules", color = Color.White)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                importJsonInput = ""
+                                                showImportPanel = false
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Text("Close")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (activeTab == TrainAiTab.RULES) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = t.cardSurface,
+                                border = BorderStroke(1.dp, t.accentBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = if (editingId.isBlank()) "Add Company Rule, SOP, or Terminology" else "Edit Learned Rule",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = t.accentPrimary
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        TRAINABLE_CATEGORIES.forEach { cat ->
+                                            val selected = selectedCategory == cat
+                                            Surface(
+                                                onClick = { selectedCategory = cat },
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (selected) t.accentPrimary else t.pageBackground,
+                                                border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
-                                                Text("Edit", color = t.accentPrimary)
+                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                                    Text(
+                                                        text = cat.label,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = if (selected) Color.White else t.textPrimary
+                                                    )
+                                                }
                                             }
-                                            TextButton(
-                                                onClick = { viewModel.deleteAiLearningRule(rule.id) },
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        MODULE_SCOPE_OPTIONS.forEach { (scopeId, scopeLabel) ->
+                                            val selected = selectedScope == scopeId
+                                            Surface(
+                                                onClick = { selectedScope = scopeId },
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (selected) t.accentContainer else t.pageBackground,
+                                                border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
-                                                Text("Delete", color = t.dangerInk)
+                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                                    Text(
+                                                        text = scopeLabel,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = if (selected) t.accentPrimary else t.textSecondary
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    OutlinedTextField(
+                                        value = titleInput,
+                                        onValueChange = { titleInput = it },
+                                        label = { Text("Rule / SOP Title") },
+                                        placeholder = { Text("e.g., IBR Class 300 Hydro Hold Rule") },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("train_ai_title_input"),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = t.accentPrimary,
+                                            unfocusedBorderColor = t.border
+                                        )
+                                    )
+
+                                    if (duplicateMatch != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = t.warningBg,
+                                            border = BorderStroke(1.dp, t.warningBorder),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "A rule titled \"${duplicateMatch.title}\" already exists in ${duplicateMatch.moduleScope.ifBlank { "ALL" }}. Saving will add a duplicate; tap Edit below to update it instead.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = t.warningInk,
+                                                modifier = Modifier.padding(10.dp)
+                                            )
+                                        }
+                                    }
+
+                                    OutlinedTextField(
+                                        value = instructionInput,
+                                        onValueChange = { instructionInput = it },
+                                        label = { Text("Instruction for GVPL Dost (applied on every reply)") },
+                                        placeholder = { Text("e.g., Always verify Heat No. & IBR Form III-C before releasing PDI lot.") },
+                                        minLines = 2,
+                                        maxLines = 4,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("train_ai_instruction_input"),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = t.accentPrimary,
+                                            unfocusedBorderColor = t.border
+                                        )
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                val existing = rules.firstOrNull { it.id == editingId }
+                                                viewModel.saveAiLearningRule(
+                                                    AiLearningRuleRecord(
+                                                        id = editingId,
+                                                        recordType = "RULE",
+                                                        category = selectedCategory.id,
+                                                        title = titleInput,
+                                                        instruction = instructionInput,
+                                                        moduleScope = selectedScope,
+                                                        languageHint = existing?.languageHint ?: "AUTO",
+                                                        enabled = existing?.enabled ?: true,
+                                                        helpfulCount = existing?.helpfulCount ?: 0L,
+                                                        unhelpfulCount = existing?.unhelpfulCount ?: 0L,
+                                                        createdByName = existing?.createdByName ?: ""
+                                                    )
+                                                ) { ok ->
+                                                    if (ok) resetForm()
+                                                }
+                                            },
+                                            enabled = titleInput.isNotBlank() && instructionInput.isNotBlank(),
+                                            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("train_ai_save_btn")
+                                        ) {
+                                            Text(
+                                                text = if (editingId.isBlank()) "Save & Train Dost" else "Update Learned Rule",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        if (editingId.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = { resetForm() },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Cancel Edit")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Search + Category/Module filters
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    label = { Text("Search Learned Rules & SOPs") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("train_ai_search_input"),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = t.accentPrimary,
+                                        unfocusedBorderColor = t.border,
+                                        focusedContainerColor = t.cardSurface,
+                                        unfocusedContainerColor = t.cardSurface
+                                    )
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    (listOf("ALL" to "All Categories") + TRAINABLE_CATEGORIES.map { it.id to it.id }).forEach { (id, lbl) ->
+                                        val selected = categoryFilter == id
+                                        Surface(
+                                            onClick = { categoryFilter = id },
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (selected) t.accentContainer else t.cardSurface,
+                                            border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                                Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (selected) t.accentPrimary else t.textSecondary)
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    MODULE_SCOPE_OPTIONS.forEach { (id, lbl) ->
+                                        val selected = moduleFilter == id
+                                        Surface(
+                                            onClick = { moduleFilter = id },
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (selected) t.accentContainer else t.cardSurface,
+                                            border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                                Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (selected) t.accentPrimary else t.textSecondary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (filteredRules.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = t.cardSurface,
+                                    border = BorderStroke(1.dp, t.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (rules.isEmpty()) "No Trained Rules Yet" else "No Rules Match Active Filters",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = t.textPrimary
+                                        )
+                                        Text(
+                                            text = "Add plant SOPs, custom valve remarks, or grade rules above. Both Cloud Gemini and Offline ERP Brain apply enabled rules automatically.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = t.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(filteredRules, key = { it.id }) { rule ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = t.cardSurface,
+                                    border = BorderStroke(1.dp, if (rule.enabled) t.accentBorder else t.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = rule.title,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = t.textPrimary
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 3.dp)) {
+                                                    StatusBadge(
+                                                        label = AiLearningCategory.fromId(rule.category).id,
+                                                        tone = if (rule.enabled) BadgeTone.INFO else BadgeTone.NEUTRAL
+                                                    )
+                                                    StatusBadge(
+                                                        label = rule.moduleScope.ifBlank { "ALL" },
+                                                        tone = BadgeTone.NEUTRAL
+                                                    )
+                                                }
+                                            }
+                                            Switch(
+                                                checked = rule.enabled,
+                                                onCheckedChange = { checked ->
+                                                    viewModel.saveAiLearningRule(rule.copy(enabled = checked))
+                                                },
+                                                modifier = Modifier.testTag("train_ai_toggle_${rule.id}")
+                                            )
+                                        }
+                                        Text(
+                                            text = rule.instruction,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = t.textSecondary
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "By ${rule.updatedByName.ifBlank { rule.createdByName.ifBlank { "Team" } }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = t.textMeta
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                TextButton(
+                                                    onClick = {
+                                                        editingId = rule.id
+                                                        titleInput = rule.title
+                                                        instructionInput = rule.instruction
+                                                        selectedCategory = AiLearningCategory.fromId(rule.category)
+                                                        selectedScope = rule.moduleScope.ifBlank { "ALL" }
+                                                    },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Text("Edit", color = t.accentPrimary)
+                                                }
+                                                TextButton(
+                                                    onClick = { viewModel.deleteAiLearningRule(rule.id) },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Text("Delete", color = t.dangerInk)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // FEEDBACK LOGS TAB
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    label = { Text("Search Feedback Logs") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = t.accentPrimary,
+                                        unfocusedBorderColor = t.border,
+                                        focusedContainerColor = t.cardSurface,
+                                        unfocusedContainerColor = t.cardSurface
+                                    )
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FeedbackFilter.entries.forEach { flt ->
+                                            val selected = feedbackFilter == flt
+                                            Surface(
+                                                onClick = { feedbackFilter = flt },
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (selected) t.accentContainer else t.cardSurface,
+                                                border = BorderStroke(1.dp, if (selected) t.accentPrimary else t.border),
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                                    Text(flt.label, style = MaterialTheme.typography.labelSmall, color = if (selected) t.accentPrimary else t.textSecondary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.clearAiFeedbackLogs() },
+                                        enabled = feedbackLogs.isNotEmpty(),
+                                        modifier = Modifier
+                                            .padding(start = 8.dp)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("train_ai_clear_feedback_btn"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, if (feedbackLogs.isNotEmpty()) t.dangerInk else t.border)
+                                    ) {
+                                        Text(
+                                            "Clear All",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (feedbackLogs.isNotEmpty()) t.dangerInk else t.textMeta
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (filteredFeedback.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = t.cardSurface,
+                                    border = BorderStroke(1.dp, t.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text("No Feedback Signals Yet", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = t.textPrimary)
+                                        Text(
+                                            "Use Thumbs Up or Thumbs Down on GVPL Dost replies to track helpfulness and turn corrections into permanent SOP rules.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = t.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            items(filteredFeedback, key = { it.id }) { fb ->
+                                val isPositive = fb.helpfulCount > 0L
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = t.cardSurface,
+                                    border = BorderStroke(1.dp, if (isPositive) t.successBorder else t.warningBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            StatusBadge(
+                                                label = if (isPositive) "HELPFUL" else "NEEDS WORK",
+                                                tone = if (isPositive) BadgeTone.SUCCESS else BadgeTone.WARNING
+                                            )
+                                            StatusBadge(label = fb.moduleScope.ifBlank { "ALL" }, tone = BadgeTone.NEUTRAL)
+                                        }
+                                        Text(
+                                            text = fb.title,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = t.textPrimary
+                                        )
+                                        Text(
+                                            text = fb.instruction,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = t.textSecondary
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "By ${fb.createdByName.ifBlank { "Team" }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = t.textMeta
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                TextButton(
+                                                    onClick = {
+                                                        editingId = ""
+                                                        selectedCategory = AiLearningCategory.CORRECTION
+                                                        selectedScope = fb.moduleScope.ifBlank { "ALL" }
+                                                        titleInput = fb.title.replace(Regex("^(Helpful|Needs Improvement):\\s*"), "").take(100)
+                                                        instructionInput = fb.instruction
+                                                        activeTab = TrainAiTab.RULES
+                                                    },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Text("Convert to Rule", color = t.accentPrimary)
+                                                }
+                                                TextButton(
+                                                    onClick = { viewModel.deleteAiLearningRule(fb.id, fb.title) },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Text("Delete", color = t.dangerInk)
+                                                }
                                             }
                                         }
                                     }

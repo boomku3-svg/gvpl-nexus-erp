@@ -811,10 +811,10 @@ class ErpRepository(
         if (currentDb == null) return@flatMapLatest emptyFlow()
         flow {
             val uid = requireUserId()
-            val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/main"
+            val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/${AiSettingsEngine.PUBLIC_CONFIG_DOC_ID}"
             emitAll(
                 currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
-                    .collection("ai_config").document("main").snapshots()
+                    .collection("ai_config").document(AiSettingsEngine.PUBLIC_CONFIG_DOC_ID).snapshots()
                     .map { snap -> snap.toObject(SharedAiConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
                     .catch { error ->
                         val fsError = generateSequence(error) { it.cause }
@@ -831,17 +831,94 @@ class ErpRepository(
         }
     }
 
-    suspend fun saveSharedAiConfig(config: SharedAiConfig, updatedByName: String): Result<String> {
-        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/main"
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeAdminAiKey(): Flow<String> = activeDbFlow.flatMapLatest { currentDb ->
+        if (currentDb == null) return@flatMapLatest emptyFlow()
+        flow {
+            val uid = requireUserId()
+            val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/${AiSettingsEngine.ADMIN_KEY_DOC_ID}"
+            emitAll(
+                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                    .collection("ai_config").document(AiSettingsEngine.ADMIN_KEY_DOC_ID).snapshots()
+                    .map { snap -> snap.getString("sharedApiKey").orEmpty().trim() }
+                    .catch { error ->
+                        val fsError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsError == null && error is CancellationException) throw error
+                        val toLog = fsError ?: (error as? Exception)
+                        if (toLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(toLog, OperationType.GET, path)
+                        }
+                        emit("")
+                    }
+            )
+        }
+    }
+
+    suspend fun saveAdminAiKey(sharedApiKey: String, updatedByName: String): Result<String> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/${AiSettingsEngine.ADMIN_KEY_DOC_ID}"
         return try {
             val uid = requireUserId()
             val members = getActiveMemberUids().ifEmpty { listOf(uid) }
-            val merged = config.copy(
-                sharedApiKey = config.sharedApiKey.trim().take(256),
+            val cleanKey = sharedApiKey.trim().take(256)
+            val cleanActor = updatedByName.trim().ifBlank { "Admin" }.take(120)
+            val keyRef = workspaceRef.collection("ai_config").document(AiSettingsEngine.ADMIN_KEY_DOC_ID)
+            val existingSnap = keyRef.get().await()
+            val hasAudit = existingSnap.exists() &&
+                !existingSnap.getString("createdBy").isNullOrBlank() &&
+                existingSnap.getTimestamp("createdAt") != null
+            if (hasAudit) {
+                keyRef.update(
+                    mapOf(
+                        "sharedApiKey" to cleanKey,
+                        "updatedByName" to cleanActor,
+                        "memberUids" to members,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                keyRef.set(
+                    mapOf(
+                        "sharedApiKey" to cleanKey,
+                        "updatedByName" to cleanActor,
+                        "memberUids" to members,
+                        "createdBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(AiSettingsEngine.ADMIN_KEY_DOC_ID)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveSharedAiConfig(
+        config: SharedAiConfig,
+        updatedByName: String,
+        saveSecretToAdminVault: Boolean = false
+    ): Result<String> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/${AiSettingsEngine.PUBLIC_CONFIG_DOC_ID}"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids().ifEmpty { listOf(uid) }
+            val cleanActor = updatedByName.trim().ifBlank { "Admin" }.take(120)
+            if (saveSecretToAdminVault) {
+                val secretRes = saveAdminAiKey(config.sharedApiKey, cleanActor)
+                if (secretRes.isFailure) return secretRes
+            }
+            // Keep public doc strictly free of secret API keys so all active members can read defaults & flags.
+            val publicMerged = config.copy(
+                sharedApiKey = "",
                 defaultModel = config.defaultModel.trim().ifBlank { ErpConstants.AI_MODELS.first() }.take(80),
-                updatedByName = updatedByName.trim().ifBlank { "Admin" }.take(120)
+                updatedByName = cleanActor
             )
-            val docRef = workspaceRef.collection("ai_config").document("main")
+            val docRef = workspaceRef.collection("ai_config").document(AiSettingsEngine.PUBLIC_CONFIG_DOC_ID)
             val existingSnap = docRef.get().await()
             val hasAudit = existingSnap.exists() &&
                 !existingSnap.getString("createdBy").isNullOrBlank() &&
@@ -849,20 +926,20 @@ class ErpRepository(
             if (hasAudit) {
                 docRef.update(
                     mapOf(
-                        "sharedApiKey" to merged.sharedApiKey,
-                        "defaultModel" to merged.defaultModel,
-                        "workspaceKeyEnabled" to merged.workspaceKeyEnabled,
-                        "aiAgentEnabled" to merged.aiAgentEnabled,
-                        "legacyFeatureFlags" to merged.legacyFeatureFlags.toMap(),
-                        "updatedByName" to merged.updatedByName,
+                        "sharedApiKey" to "",
+                        "defaultModel" to publicMerged.defaultModel,
+                        "workspaceKeyEnabled" to publicMerged.workspaceKeyEnabled,
+                        "aiAgentEnabled" to publicMerged.aiAgentEnabled,
+                        "legacyFeatureFlags" to publicMerged.legacyFeatureFlags.toMap(),
+                        "updatedByName" to publicMerged.updatedByName,
                         "memberUids" to members,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
             } else {
-                docRef.set(merged.toCreateMap(uid, members)).await()
+                docRef.set(publicMerged.toCreateMap(uid, members)).await()
             }
-            Result.success("main")
+            Result.success(AiSettingsEngine.PUBLIC_CONFIG_DOC_ID)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

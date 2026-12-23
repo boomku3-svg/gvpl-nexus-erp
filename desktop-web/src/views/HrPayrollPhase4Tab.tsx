@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, CheckCircle2, Download, Plus, Printer, Trash2, Users } from 'lucide-react';
+import { Calendar, CheckCircle2, Download, Edit3, Plus, Printer, Trash2, Users } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { computeOperatorEfficiency, nextVoucherNo } from '../lib/enterpriseEngines';
+import { nextPayrollDocNo } from '../lib/operationsLogEngine';
 import {
   buildMiracleSalaryJournalCsv,
   buildPayslipHtml,
@@ -29,12 +30,28 @@ export const HrPayrollPhase4Tab: React.FC = () => {
     companyInfo,
     isAdmin,
     canWrite,
-    canDeleteModule,
+    canWriteModule,
+    canModifyModule,
+    canAccess,
     saveRecord,
     deleteRecord,
     notify,
   } = useErp();
-  const canDelete = isAdmin || canDeleteModule('Shift Attendance') || canDeleteModule('HR & Payroll');
+  const canWriteHr =
+    isAdmin ||
+    (canWrite &&
+      (canWriteModule('User Master') ||
+        canWriteModule('Account Master') ||
+        canWriteModule('Configuration') ||
+        canAccess('gen:hr:payroll', 'W')));
+  const canModifyHr =
+    isAdmin ||
+    (canWrite &&
+      (canModifyModule('User Master') ||
+        canModifyModule('Account Master') ||
+        canModifyModule('Configuration') ||
+        canAccess('gen:hr:payroll', 'M')));
+  const canDelete = isAdmin;
 
   const [subTab, setSubTab] = useState<SubTab>('SLIPS');
   const [monthKey, setMonthKey] = useState<string>(currentMonthKey());
@@ -186,7 +203,7 @@ export const HrPayrollPhase4Tab: React.FC = () => {
     try {
       const pref = modalMode === 'ADVANCE_UPAD' ? 'UPD' : modalMode === 'LEAVE_ENTRY' ? 'LV' : modalMode === 'HOLIDAY' ? 'HOL' : 'SAL';
       const mk = recMonth.trim() || currentMonthKey();
-      const docNo = editing?.docNo || `${pref}/${mk}/${String(payrollRecords.length + 1).padStart(3, '0')}`;
+      const docNo = editing?.docNo || nextPayrollDocNo(pref, mk, payrollRecords);
       const basic = Number(basicSalary) || 0;
       const ot = Number(otAmount) || 0;
       const allow = Number(allowances) || 0;
@@ -318,7 +335,7 @@ export const HrPayrollPhase4Tab: React.FC = () => {
                   placeholder="YYYY-MM or ALL"
                   className="px-2.5 py-1.5 text-xs font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] w-28"
                 />
-                {canWrite && (
+                {canWriteHr && (
                   <>
                     <button
                       type="button"
@@ -405,7 +422,16 @@ export const HrPayrollPhase4Tab: React.FC = () => {
                             >
                               <Printer className="w-3 h-3" /> PDF
                             </button>
-                            {canWrite && s.status !== 'PAID' && (
+                            {canModifyHr && s.status !== 'PAID' && (
+                              <button
+                                type="button"
+                                onClick={() => openModal('PAYROLL_SLIP', s)}
+                                className="px-2 py-1 rounded border border-[var(--gvpl-border)] text-[11px] font-semibold inline-flex items-center gap-1"
+                              >
+                                <Edit3 className="w-3 h-3" /> Edit
+                              </button>
+                            )}
+                            {canModifyHr && s.status !== 'PAID' && (
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -482,7 +508,7 @@ export const HrPayrollPhase4Tab: React.FC = () => {
               <h3 className="text-sm font-bold text-[var(--gvpl-text)]">Employee Upad / Advance Ledger</h3>
               <p className="text-xs text-[var(--gvpl-text-meta)]">Open Upad balance: INR {fmtInr(totalOpenUpad)} (auto-recovered in Monthly Payroll).</p>
             </div>
-            {canWrite && (
+            {canWriteHr && (
               <button
                 type="button"
                 onClick={() => openModal('ADVANCE_UPAD')}
@@ -552,7 +578,7 @@ export const HrPayrollPhase4Tab: React.FC = () => {
               <h3 className="text-sm font-bold text-[var(--gvpl-text)]">Leave Requests &amp; Admin Approvals</h3>
               <p className="text-xs text-[var(--gvpl-text-meta)]">Approved CL/SL/EL days are synchronized with Monthly Payroll calculation.</p>
             </div>
-            {canWrite && (
+            {canWriteHr && (
               <button
                 type="button"
                 onClick={() => openModal('LEAVE_ENTRY')}
@@ -604,6 +630,16 @@ export const HrPayrollPhase4Tab: React.FC = () => {
                             </button>
                           </>
                         )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.PAYROLL_RECORDS, l.id, 'HR & Payroll', l.docNo)}
+                            className="p-1 text-rose-600"
+                            aria-label={`Delete leave ${l.docNo}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -621,7 +657,7 @@ export const HrPayrollPhase4Tab: React.FC = () => {
               <Calendar className="w-4 h-4 text-[var(--gvpl-accent)]" />
               <h3 className="text-sm font-bold text-[var(--gvpl-text)]">GVPL Plant Holiday Calendar</h3>
             </div>
-            {(isAdmin || canWrite) && (
+            {(isAdmin || canWriteHr) && (
               <button
                 type="button"
                 onClick={() => openModal('HOLIDAY')}

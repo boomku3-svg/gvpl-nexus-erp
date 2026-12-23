@@ -1,6 +1,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type Auth, type User } from 'firebase/auth';
 import { ConfirmDialog, type ConfirmRequestOptions } from '../components/ConfirmDialog';
+import { VerifyPinModalWeb } from '../components/PinLockWebModal';
+import {
+  applyWebDisplaySettingsToDom,
+  loadWebAppSettings,
+  resetWebSettingsCategory,
+  saveWebAppSettings,
+  shouldAutoLockOnResume,
+  type SettingsResetCategory,
+  type WebAppSettings,
+} from '../lib/appSettingsEngine';
 import {
   collection,
   deleteDoc,
@@ -56,6 +66,15 @@ import {
   isStockVerificationPosted,
   roundStoreQty,
 } from '../lib/storeValidation';
+import {
+  AI_ADMIN_KEY_DOC_ID,
+  AI_PUBLIC_CONFIG_DOC_ID,
+  evaluateAiSettingsStatus,
+  maskApiKey,
+  resolveEffectiveAiCredentials,
+  type AiSettingsStatus,
+  type RuleImportCandidate,
+} from '../lib/aiSettingsEngine';
 import {
   normalizeIsoDate,
   validateEInvoiceIrn,
@@ -196,6 +215,7 @@ import {
   mergeLearningRules,
   saveCachedLearningRules,
 } from '../lib/aiLearningMemory';
+import { sortAuditLogsNewestFirst } from '../lib/operationsLogEngine';
 
 export type AccessStatus = 'CONFIG_REQUIRED' | 'SIGNED_OUT' | 'LOADING' | 'PENDING_APPROVAL' | 'ACTIVE';
 
@@ -283,6 +303,15 @@ interface ErpContextValue {
   setAccentPalette: (p: AccentPalette) => void;
   showSampleAndDefaultLoaders: boolean;
   setShowSampleAndDefaultLoaders: (enabled: boolean) => void;
+  webAppSettings: WebAppSettings;
+  updateWebAppSettings: (
+    patchOrUpdater: Partial<WebAppSettings> | ((prev: WebAppSettings) => WebAppSettings)
+  ) => void;
+  resetWebAppSettingsCategory: (category: SettingsResetCategory) => void;
+  isPinLocked: boolean;
+  lockAppNow: () => void;
+  unlockApp: () => void;
+  verifyPinOrRun: (title: string, description: string, action: () => void) => void;
   pendingDeletes: PendingDeleteNotice[];
   undoPendingDelete: (token: string) => void;
   toasts: ToastMessage[];
@@ -290,18 +319,22 @@ interface ErpContextValue {
 
   // AI Configuration, Legacy Feature Flags & Agent State
   sharedAiConfig: SharedAiConfig | null;
+  adminSharedAiKey: string;
   legacyFlags: LegacyFeatureFlags;
   personalAiKey: string;
   personalAiModel: string;
   aiKeyPreference: AiKeyPreference;
-  resolvedAiKey: { apiKey: string; source: 'PERSONAL' | 'WORKSPACE' | 'NONE'; model: string };
+  resolvedAiKey: { apiKey: string; source: 'PERSONAL' | 'WORKSPACE' | 'NONE'; model: string; sourceLabel?: string };
+  aiSettingsStatus: AiSettingsStatus;
   setPersonalAiSettings: (patch: { apiKey?: string; model?: string; preference?: AiKeyPreference }) => void;
+  clearPersonalAiKey: () => Promise<boolean>;
   saveSharedAiConfig: (patch: {
     sharedApiKey?: string;
     defaultModel?: string;
     workspaceKeyEnabled?: boolean;
     aiAgentEnabled?: boolean;
     legacyFeatureFlags?: LegacyFeatureFlags;
+    saveSecretToAdminVault?: boolean;
   }) => Promise<void>;
   autoFixOpen: boolean;
   setAutoFixOpen: (open: boolean) => void;
@@ -315,7 +348,9 @@ interface ErpContextValue {
   askDostOnScreen: (promptText: string) => void;
   aiLearningRules: AiLearningRuleRecord[];
   saveAiLearningRule: (input: Partial<AiLearningRuleRecord> & { title: string; instruction: string; id?: string }) => Promise<void>;
+  importAiLearningRules: (candidates: RuleImportCandidate[], overwriteDuplicates: boolean) => Promise<{ imported: number; skipped: number }>;
   deleteAiLearningRule: (rule: AiLearningRuleRecord) => Promise<void>;
+  clearAiFeedbackLogs: () => Promise<number>;
   recordAiMessageFeedback: (params: {
     prompt: string;
     responseSnippet: string;
@@ -936,6 +971,60 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [showSampleAndDefaultLoaders, setShowSampleAndDefaultLoaders] = useState<boolean>(
     initialPrefs.showSampleAndDefaultLoaders
   );
+  const [webAppSettings, setWebAppSettings] = useState<WebAppSettings>(() => loadWebAppSettings());
+  const [isPinLocked, setIsPinLocked] = useState<boolean>(() => {
+    const s = loadWebAppSettings();
+    return Boolean(s.pinLockEnabled && s.pinHash);
+  });
+  const hiddenAtRef = useRef<number>(0);
+  const [pinVerifyState, setPinVerifyState] = useState<{
+    title: string;
+    description: string;
+    action: () => void;
+  } | null>(null);
+
+  const updateWebAppSettings = useCallback(
+    (patchOrUpdater: Partial<WebAppSettings> | ((prev: WebAppSettings) => WebAppSettings)) => {
+      setWebAppSettings((prev) => {
+        const next =
+          typeof patchOrUpdater === 'function' ? patchOrUpdater(prev) : { ...prev, ...patchOrUpdater };
+        saveWebAppSettings(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const resetWebAppSettingsCategory = useCallback((category: SettingsResetCategory) => {
+    setWebAppSettings((prev) => {
+      const next = resetWebSettingsCategory(prev, category);
+      saveWebAppSettings(next);
+      return next;
+    });
+  }, []);
+
+  const lockAppNow = useCallback(() => {
+    if (webAppSettings.pinLockEnabled && webAppSettings.pinHash) {
+      setIsPinLocked(true);
+    }
+  }, [webAppSettings.pinLockEnabled, webAppSettings.pinHash]);
+
+  const unlockApp = useCallback(() => {
+    hiddenAtRef.current = 0;
+    setIsPinLocked(false);
+  }, []);
+
+  const verifyPinOrRun = useCallback(
+    (title: string, description: string, action: () => void) => {
+      if (webAppSettings.pinLockEnabled && webAppSettings.pinHash) {
+        setPinVerifyState({ title, description, action });
+      } else {
+        action();
+      }
+    },
+    [webAppSettings.pinLockEnabled, webAppSettings.pinHash]
+  );
+
   const [pendingDeletes, setPendingDeletes] = useState<PendingDeleteNotice[]>([]);
   const pendingDeleteTimersRef = useRef<Map<string, { timerId: number; label: string; commitFn: () => Promise<void> }>>(new Map());
   const [confirmState, setConfirmState] = useState<ConfirmRequestOptions | null>(null);
@@ -962,6 +1051,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [personalAiModel, setPersonalAiModel] = useState<string>(initialAiPrefs.model);
   const [aiKeyPreference, setAiKeyPreference] = useState<AiKeyPreference>(initialAiPrefs.preference);
   const [sharedAiConfig, setSharedAiConfig] = useState<SharedAiConfig | null>(null);
+  const [adminSharedAiKey, setAdminSharedAiKey] = useState<string>('');
   const [autoFixOpen, setAutoFixOpen] = useState(false);
   const [screenCopilotOpen, setScreenCopilotOpen] = useState(false);
   const toggleScreenCopilot = useCallback(() => setScreenCopilotOpen((prev) => !prev), []);
@@ -1108,7 +1198,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [flushPendingDeletes]);
 
-  // Persist & apply theme/palette/FY/prefs to root HTML element
+  // Persist & apply theme/palette/FY/display settings to root HTML element
   useEffect(() => {
     localStorage.setItem(
       PREFS_KEY,
@@ -1120,12 +1210,38 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showSampleAndDefaultLoaders,
       })
     );
-    const root = document.documentElement;
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const isDark = themeMode === 'DARK' || (themeMode === 'SYSTEM' && prefersDark);
-    root.classList.toggle('dark', isDark);
-    root.setAttribute('data-palette', accentPalette);
-  }, [themeMode, accentPalette, financialYear, currentIndianFy, showSampleAndDefaultLoaders]);
+    applyWebDisplaySettingsToDom(webAppSettings, themeMode, accentPalette);
+    if (themeMode !== 'SYSTEM' || typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSchemeChange = () => applyWebDisplaySettingsToDom(webAppSettings, themeMode, accentPalette);
+    mq.addEventListener?.('change', onSchemeChange);
+    return () => mq.removeEventListener?.('change', onSchemeChange);
+  }, [themeMode, accentPalette, financialYear, currentIndianFy, showSampleAndDefaultLoaders, webAppSettings]);
+
+  // Auto-lock App Lock PIN when browser tab returns from background after timeout
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVis = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+      } else if (hiddenAtRef.current > 0) {
+        const elapsed = Date.now() - hiddenAtRef.current;
+        if (
+          shouldAutoLockOnResume(
+            webAppSettings.pinLockEnabled,
+            webAppSettings.pinHash,
+            webAppSettings.autoLockMinutes,
+            elapsed
+          )
+        ) {
+          setIsPinLocked(true);
+        }
+        hiddenAtRef.current = 0;
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [webAppSettings.pinLockEnabled, webAppSettings.pinHash, webAppSettings.autoLockMinutes]);
 
   useEffect(() => {
     try {
@@ -1691,6 +1807,30 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearListeners();
     };
   }, [handles]);
+
+  // Admin-only listener for ai_config/admin_key so non-admin staff never trigger PERMISSION_DENIED
+  useEffect(() => {
+    if (!handles || !user || accessStatus !== 'ACTIVE' || !isAdmin) {
+      setAdminSharedAiKey('');
+      return;
+    }
+    const keyRef = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, AI_ADMIN_KEY_DOC_ID);
+    const unsub = onSnapshot(
+      keyRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Record<string, unknown>;
+          setAdminSharedAiKey(typeof data.sharedApiKey === 'string' ? data.sharedApiKey.trim() : '');
+        } else {
+          setAdminSharedAiKey('');
+        }
+      },
+      () => {
+        setAdminSharedAiKey('');
+      }
+    );
+    return () => unsub();
+  }, [handles, user, accessStatus, isAdmin]);
 
   // Periodic & lifecycle online presence heartbeat (throttled to avoid Alt+Tab write storms)
   useEffect(() => {
@@ -2288,6 +2428,17 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           canPerformModuleAction(currentMember, isAdmin, 'Store', reqAction) ||
           canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction) ||
           canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', reqAction)
+        : collectionName === FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE
+        ? canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'User Master', reqAction)
+        : collectionName === FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME
+        ? canPerformModuleAction(currentMember, isAdmin, 'Maintenance', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction)
+        : collectionName === FIRESTORE_COLLECTIONS.PAYROLL_RECORDS
+        ? canPerformModuleAction(currentMember, isAdmin, 'User Master', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Account Master', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Configuration', reqAction) ||
+          hasPermission(currentMember, isAdmin, 'gen:hr:payroll', reqAction)
         : canPerformModuleAction(currentMember, isAdmin, targetMod, reqAction);
 
     if ((!canWrite && !(isAdmin && isAdminOnlyStoreAdjustment)) || !moduleAllowed) {
@@ -2654,7 +2805,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [visibleRawMachineDowntime, financialYear, legacyAll]
   );
   const auditLogs = useMemo(
-    () => rawAuditLogs.filter((a) => belongsToFy(financialYear, a.docRef, a.logTime, legacyAll)),
+    () => sortAuditLogsNewestFirst(rawAuditLogs.filter((a) => belongsToFy(financialYear, a.docRef, a.logTime, legacyAll))),
     [rawAuditLogs, financialYear, legacyAll]
   );
   const financeVouchers = useMemo(
@@ -2707,24 +2858,47 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resolvedAiKey = useMemo(() => {
-    const pKey = personalAiKey.trim();
-    const wKey = sharedAiConfig?.workspaceKeyEnabled ? (sharedAiConfig.sharedApiKey || '').trim() : '';
-    const model = personalAiModel || sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0];
-    if (aiKeyPreference === 'PERSONAL') {
-      return pKey ? { apiKey: pKey, source: 'PERSONAL' as const, model } : { apiKey: '', source: 'NONE' as const, model };
-    }
-    if (aiKeyPreference === 'WORKSPACE') {
-      return wKey ? { apiKey: wKey, source: 'WORKSPACE' as const, model } : { apiKey: '', source: 'NONE' as const, model };
-    }
-    if (pKey) return { apiKey: pKey, source: 'PERSONAL' as const, model };
-    if (wKey) return { apiKey: wKey, source: 'WORKSPACE' as const, model };
-    return { apiKey: '', source: 'NONE' as const, model };
-  }, [personalAiKey, personalAiModel, aiKeyPreference, sharedAiConfig]);
+    const out = resolveEffectiveAiCredentials({
+      personalKey: personalAiKey,
+      personalModel: personalAiModel,
+      preference: aiKeyPreference,
+      sharedPublic: sharedAiConfig,
+      adminSharedKey: adminSharedAiKey,
+    });
+    return out;
+  }, [personalAiKey, personalAiModel, aiKeyPreference, sharedAiConfig, adminSharedAiKey]);
+
+  const aiSettingsStatus = useMemo(
+    () =>
+      evaluateAiSettingsStatus({
+        personalKey: personalAiKey,
+        personalModel: personalAiModel,
+        preference: aiKeyPreference,
+        sharedPublic: sharedAiConfig,
+        adminSharedKey: adminSharedAiKey,
+        isAdmin,
+      }),
+    [personalAiKey, personalAiModel, aiKeyPreference, sharedAiConfig, adminSharedAiKey, isAdmin]
+  );
 
   const setPersonalAiSettings = (patch: { apiKey?: string; model?: string; preference?: AiKeyPreference }) => {
     if (patch.apiKey !== undefined) setPersonalAiKey(patch.apiKey);
     if (patch.model !== undefined) setPersonalAiModel(patch.model);
     if (patch.preference !== undefined) setAiKeyPreference(patch.preference);
+  };
+
+  const clearPersonalAiKey = async (): Promise<boolean> => {
+    const ok = await confirmAction({
+      title: 'Clear Personal Gemini Key?',
+      message: 'This removes your personal API key from this browser/PC only. Offline ERP Brain remains available if no cloud key is active.',
+      confirmLabel: 'Yes, Clear Key',
+      cancelLabel: 'No, Keep Key',
+      tone: 'danger',
+    });
+    if (!ok) return false;
+    setPersonalAiKey('');
+    notify('Cleared personal Gemini API key on this browser/PC.', 'info');
+    return true;
   };
 
   const saveSharedAiConfig = async (patch: {
@@ -2733,6 +2907,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     workspaceKeyEnabled?: boolean;
     aiAgentEnabled?: boolean;
     legacyFeatureFlags?: LegacyFeatureFlags;
+    saveSecretToAdminVault?: boolean;
   }) => {
     if (!handles || !user || !isAdmin) {
       const msg = 'Only GVPL Administrators can update Workspace Shared AI & Legacy Flags.';
@@ -2740,9 +2915,40 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       throw new Error(msg);
     }
     try {
-      const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, 'main');
-      const snap = await getDoc(ref);
+      const actorName = (currentMember?.displayName || user.displayName || 'Admin').trim().slice(0, 120);
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+
+      const shouldWriteSecret = patch.saveSecretToAdminVault !== false && patch.sharedApiKey !== undefined;
+      let maskedKeyLog = '';
+      if (shouldWriteSecret) {
+        const cleanSecret = (patch.sharedApiKey || '').trim().slice(0, 256);
+        maskedKeyLog = maskApiKey(cleanSecret);
+        const keyRef = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, AI_ADMIN_KEY_DOC_ID);
+        const keySnap = await getDoc(keyRef);
+        const existingKeyData = keySnap.exists() ? keySnap.data() : null;
+        const keyHasAudit = Boolean(
+          existingKeyData &&
+            typeof existingKeyData.createdBy === 'string' &&
+            existingKeyData.createdBy.trim().length >= 2 &&
+            existingKeyData.createdAt
+        );
+        const secretPayload = {
+          sharedApiKey: cleanSecret,
+          updatedByName: actorName,
+          memberUids: membersList,
+          updatedAt: serverTimestamp(),
+        };
+        if (keyHasAudit) {
+          await updateDoc(keyRef, secretPayload);
+        } else {
+          await setDoc(keyRef, { ...secretPayload, createdBy: user.uid, createdAt: serverTimestamp() });
+        }
+        setAdminSharedAiKey(cleanSecret);
+      }
+
+      // Public document always stores sharedApiKey: '' so all active members can read defaults & flags with zero permission errors.
+      const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, AI_PUBLIC_CONFIG_DOC_ID);
+      const snap = await getDoc(ref);
       const existingData = snap.exists() ? snap.data() : null;
       const hasValidAudit = Boolean(
         existingData &&
@@ -2751,7 +2957,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           existingData.createdAt
       );
       const nextPayload = {
-        sharedApiKey: (patch.sharedApiKey !== undefined ? patch.sharedApiKey.trim() : (sharedAiConfig?.sharedApiKey || '').trim()).slice(0, 256),
+        sharedApiKey: '',
         defaultModel: (patch.defaultModel || sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0]).trim().slice(0, 80),
         workspaceKeyEnabled:
           patch.workspaceKeyEnabled !== undefined
@@ -2762,7 +2968,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? patch.aiAgentEnabled
             : (sharedAiConfig?.aiAgentEnabled ?? true),
         legacyFeatureFlags: patch.legacyFeatureFlags ?? legacyFlags,
-        updatedByName: (currentMember?.displayName || user.displayName || 'Admin').trim().slice(0, 120),
+        updatedByName: actorName,
         memberUids: membersList,
         updatedAt: serverTimestamp(),
       };
@@ -2771,7 +2977,14 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         await setDoc(ref, { ...nextPayload, createdBy: user.uid, createdAt: serverTimestamp() });
       }
-      await writeAudit(handles.db, user, 'AI & System', 'SETTINGS', 'ai_config/main', 'Updated workspace shared AI key & legacy feature flags');
+      await writeAudit(
+        handles.db,
+        user,
+        'AI & System',
+        'SETTINGS',
+        'ai_config/main',
+        `Updated workspace AI defaults & flags (sharedKeyEnabled=${nextPayload.workspaceKeyEnabled}${maskedKeyLog ? `, key=${maskedKeyLog}` : ''}, model=${nextPayload.defaultModel})`
+      );
       notify('Workspace AI Settings & Feature Flags saved.', 'success');
     } catch (err) {
       const msg = formatCloudError(err, 'Failed to save Workspace AI settings.');
@@ -2960,9 +3173,32 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify(`GVPL Dost learned "${cleanPayload.title}".`, 'success');
   };
 
+  const importAiLearningRules = async (
+    candidates: RuleImportCandidate[],
+    overwriteDuplicates: boolean
+  ): Promise<{ imported: number; skipped: number }> => {
+    let imported = 0;
+    let skipped = 0;
+    for (const c of candidates) {
+      if (c.isDuplicate && !overwriteDuplicates) {
+        skipped += 1;
+        continue;
+      }
+      await saveAiLearningRule({
+        ...c.record,
+        id: c.isDuplicate ? c.existingId : undefined,
+        recordType: 'RULE',
+      });
+      imported += 1;
+    }
+    notify(`Imported ${imported} rule(s)${skipped > 0 ? ` (${skipped} duplicate(s) skipped)` : ''}.`, 'success');
+    return { imported, skipped };
+  };
+
   const deleteAiLearningRule = async (rule: AiLearningRuleRecord): Promise<void> => {
+    const isFeedback = rule.recordType === 'FEEDBACK';
     const ok = await confirmAction({
-      title: 'Delete AI Rule?',
+      title: isFeedback ? 'Delete Feedback Log?' : 'Delete AI Rule?',
       message: `Are you sure you want to delete "${rule.title}"?`,
       confirmLabel: 'Yes, Delete',
       cancelLabel: 'No, Cancel',
@@ -2981,7 +3217,42 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Keep deleted locally
       }
     }
-    notify(`Removed learned rule "${rule.title}".`, 'info');
+    notify(`Removed ${isFeedback ? 'feedback log' : 'learned rule'} "${rule.title}".`, 'info');
+  };
+
+  const clearAiFeedbackLogs = async (): Promise<number> => {
+    const logs = aiLearningRules.filter((r) => r.recordType === 'FEEDBACK');
+    if (logs.length === 0) {
+      notify('No feedback logs to clear.', 'info');
+      return 0;
+    }
+    const ok = await confirmAction({
+      title: 'Clear All Feedback Logs?',
+      message: `Remove ${logs.length} feedback signal(s)? Your active SOP rules will not be affected.`,
+      confirmLabel: 'Yes, Clear Logs',
+      cancelLabel: 'No, Cancel',
+      tone: 'danger',
+    });
+    if (!ok) return 0;
+    const ids = new Set(logs.map((r) => r.id));
+    setRawAiLearningRules((prev) => {
+      const next = prev.filter((r) => !ids.has(r.id));
+      saveCachedLearningRules(next);
+      return next;
+    });
+    if (handles && user) {
+      for (const rec of logs) {
+        if (!rec.id.startsWith('local_')) {
+          try {
+            await deleteDoc(doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.AI_LEARNING_MEMORY), rec.id));
+          } catch {
+            // Keep cleared locally
+          }
+        }
+      }
+    }
+    notify(`Cleared ${logs.length} feedback log(s).`, 'success');
+    return logs.length;
   };
 
   const recordAiMessageFeedback = async (params: {
@@ -3188,6 +3459,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : isProdMasterDelete
         ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'D') ||
           canPerformModuleAction(currentMember, isAdmin, 'Configuration', 'D')
+        : collectionName === FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE ||
+          collectionName === FIRESTORE_COLLECTIONS.PAYROLL_RECORDS
+        ? isAdmin
+        : collectionName === FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME
+        ? isAdmin || canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'D')
         : canPerformModuleAction(currentMember, isAdmin, targetMod, 'D');
     if (!deleteAllowed) {
       notify(`Read-Only / Access Denied: You do not have permission to delete records in ${targetMod}.`, 'error');
@@ -5388,17 +5664,27 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setAccentPalette,
     showSampleAndDefaultLoaders,
     setShowSampleAndDefaultLoaders,
+    webAppSettings,
+    updateWebAppSettings,
+    resetWebAppSettingsCategory,
+    isPinLocked,
+    lockAppNow,
+    unlockApp,
+    verifyPinOrRun,
     pendingDeletes,
     undoPendingDelete,
     toasts: EMPTY_TOASTS,
     notify,
     sharedAiConfig,
+    adminSharedAiKey,
     legacyFlags,
     personalAiKey,
     personalAiModel,
     aiKeyPreference,
     resolvedAiKey,
+    aiSettingsStatus,
     setPersonalAiSettings,
+    clearPersonalAiKey,
     saveSharedAiConfig,
     autoFixOpen,
     setAutoFixOpen,
@@ -5412,7 +5698,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     askDostOnScreen,
     aiLearningRules,
     saveAiLearningRule,
+    importAiLearningRules,
     deleteAiLearningRule,
+    clearAiFeedbackLogs,
     recordAiMessageFeedback,
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -5558,8 +5846,48 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       <ConfirmDialog
         open={confirmState !== null}
         options={confirmState}
-        onConfirm={() => resolveConfirmDialog(true)}
+        onConfirm={() => {
+          const active = confirmState;
+          const needsPin =
+            active?.tone === 'danger' &&
+            webAppSettings.pinLockEnabled &&
+            Boolean(webAppSettings.pinHash) &&
+            webAppSettings.requirePinForDelete;
+          if (needsPin && active) {
+            setConfirmState(null);
+            setPinVerifyState({
+              title: 'Verify PIN to Proceed',
+              description: `Enter your 4-digit security PIN to confirm '${active.title}'.`,
+              action: () => {
+                const resolver = confirmResolverRef.current;
+                confirmResolverRef.current = null;
+                if (resolver) resolver(true);
+              },
+            });
+          } else {
+            resolveConfirmDialog(true);
+          }
+        }}
         onCancel={() => resolveConfirmDialog(false)}
+      />
+      <VerifyPinModalWeb
+        open={pinVerifyState !== null}
+        title={pinVerifyState?.title || 'Verify Security PIN'}
+        description={pinVerifyState?.description || 'Enter your current 4-digit PIN to continue.'}
+        expectedPinHash={webAppSettings.pinHash}
+        onCancel={() => {
+          setPinVerifyState(null);
+          if (confirmResolverRef.current) {
+            const resolver = confirmResolverRef.current;
+            confirmResolverRef.current = null;
+            resolver(false);
+          }
+        }}
+        onVerified={() => {
+          const act = pinVerifyState?.action;
+          setPinVerifyState(null);
+          if (act) act();
+        }}
       />
     </ErpContext.Provider>
   );

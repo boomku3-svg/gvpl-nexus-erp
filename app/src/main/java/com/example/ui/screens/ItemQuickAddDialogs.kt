@@ -838,14 +838,14 @@ fun GroupKitEditorDialog(
                                     color = t.accentPrimary,
                                     modifier = Modifier.width(58.dp)
                                 )
-                                Row(modifier = Modifier.width(80.dp), horizontalArrangement = Arrangement.End) {
+                                Row(modifier = Modifier.width(96.dp), horizontalArrangement = Arrangement.End) {
                                     IconButton(
                                         onClick = {
                                             editingIdx = idx
                                             editingItemName = line.itemName
                                             editingQty = ErpFormatters.qty(line.qty)
                                         },
-                                        modifier = Modifier.size(40.dp).testTag("kit_line_edit_$idx")
+                                        modifier = Modifier.size(48.dp).testTag("kit_line_edit_$idx")
                                     ) {
                                         Icon(GvplIcons.EditPen, contentDescription = "Edit BOM row", tint = t.warningInk, modifier = Modifier.size(16.dp))
                                     }
@@ -854,7 +854,7 @@ fun GroupKitEditorDialog(
                                             if (editingIdx == idx) editingIdx = null
                                             bomLines = bomLines.filterIndexed { i, _ -> i != idx }
                                         },
-                                        modifier = Modifier.size(40.dp).testTag("kit_line_del_$idx")
+                                        modifier = Modifier.size(48.dp).testTag("kit_line_del_$idx")
                                     ) {
                                         Icon(GvplIcons.TrashDelete, contentDescription = "Remove part", tint = t.dangerInk, modifier = Modifier.size(16.dp))
                                     }

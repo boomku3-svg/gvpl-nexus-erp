@@ -393,14 +393,10 @@ object Phase4Engines {
         val activeEmps = employees.filter { it.active }
         val today = todayStr()
 
-        // Filter attendance belonging to normMonth (YYYY-MM)
+        // Filter attendance belonging to normMonth (YYYY-MM) across dd-MM-yyyy, dd/MM/yyyy, and yyyy-MM-dd
         val monthAtt = attendance.filter { rec ->
-            val d = rec.attendanceDate.trim()
-            if (d.startsWith(normMonth)) true
-            else if (d.length >= 10 && d[2] == '-' && d[5] == '-') {
-                val yyyyMm = "${d.substring(6, 10)}-${d.substring(3, 5)}"
-                yyyyMm == normMonth
-            } else false
+            val iso = OperationsLogEngine.normalizeErpDateToIso(rec.attendanceDate)
+            iso.startsWith(normMonth)
         }
 
         // Open advances/upads per employee (deduct only unpaid balances)
@@ -414,6 +410,7 @@ object Phase4Engines {
             it.recordType == "LEAVE_ENTRY" && it.status == "APPROVED" && normalizeMonthKey(it.monthKey) == normMonth
         }
 
+        val workingPayroll = existingPayroll.toMutableList()
         val baseTagRegex = Regex("Base INR\\s*([0-9]+(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE)
 
         return activeEmps.mapIndexed { idx, emp ->
@@ -475,9 +472,10 @@ object Phase4Engines {
                 "Auto-generated for $normMonth | Present:$presentDays PaidLeave:$paidLeaveDays (Base INR ${monthlyBase.toInt()})"
             }
 
-            PayrollRecord(
+            val nextDocNo = OperationsLogEngine.nextPayrollDocNo("SAL", normMonth, workingPayroll)
+            val slip = PayrollRecord(
                 recordType = "PAYROLL_SLIP",
-                docNo = "SAL/$normMonth/${(idx + 1).toString().padStart(3, '0')}",
+                docNo = nextDocNo,
                 monthKey = normMonth,
                 recordDate = today,
                 empCode = emp.empCode.ifBlank { "EMP-${idx + 1}" },
@@ -502,6 +500,8 @@ object Phase4Engines {
                 status = "GENERATED",
                 remark = note
             )
+            workingPayroll += slip
+            slip
         }
     }
 

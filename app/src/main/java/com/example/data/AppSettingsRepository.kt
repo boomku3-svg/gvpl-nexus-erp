@@ -405,6 +405,14 @@ class AppSettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun resetCategory(category: SettingsResetCategory) {
+        update { AppSettingsEngine.resetCategory(it, category) }
+    }
+
+    suspend fun resetGeneralPreservingSafeState() {
+        update { AppSettingsEngine.resetGeneralPreservingSafeState(it) }
+    }
+
     suspend fun resetToDefaults() {
         context.applicationContext.appSettingsDataStore.edit { it.clear() }
     }

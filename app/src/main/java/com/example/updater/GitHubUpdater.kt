@@ -22,10 +22,14 @@ import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
+import com.example.data.AppSettingsEngine
+import com.example.data.ChecksumVerifyResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import java.io.FileInputStream
+import java.security.MessageDigest
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -72,7 +76,8 @@ sealed interface UpdateUiState {
     data class ReadyToInstall(
         val release: ReleaseUpdateInfo,
         val apkFile: File,
-        val needsPermissionPrompt: Boolean = false
+        val needsPermissionPrompt: Boolean = false,
+        val checksumStatus: ChecksumVerifyResult = ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH
     ) : UpdateUiState
     data class Error(
         val message: String,
@@ -83,6 +88,7 @@ sealed interface UpdateUiState {
 enum class ApkInstallResult {
     LAUNCHED,
     NEEDS_UNKNOWN_SOURCES_PERMISSION,
+    CHECKSUM_MISMATCH,
     FAILED
 }
 
@@ -130,7 +136,7 @@ object GitHubUpdater {
                     if (body.trimStart().startsWith("{")) {
                         val json = JSONObject(body)
                         val verCode = json.optInt("versionCode", 0)
-                        val verName = json.optString("versionName", "2.0.0")
+                        val verName = json.optString("versionName", "3.0.0")
                         val apkUrl = json.optString(
                             "apkUrl",
                             "https://github.com/$owner/$repo/releases/download/latest/GVPL-Nexus-ERP.apk"
@@ -291,8 +297,55 @@ object GitHubUpdater {
         }
     }
 
+    fun computeFileSha1(file: File): String {
+        if (!file.exists() || !file.isFile) return ""
+        return try {
+            val md = MessageDigest.getInstance("SHA-1")
+            FileInputStream(file).use { input ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    md.update(buf, 0, read)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            Log.e("Updater", "Failed to compute APK SHA-1", e)
+            ""
+        }
+    }
+
+    fun verifyDownloadedApkChecksum(apkFile: File, expectedSha1: String): ChecksumVerifyResult {
+        if (AppSettingsEngine.normalizeSha1(expectedSha1).isEmpty()) {
+            return ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH
+        }
+        val actual = computeFileSha1(apkFile)
+        return AppSettingsEngine.verifyChecksum(expectedSha1, actual)
+    }
+
+    fun getUpdateCacheStats(context: Context): Pair<Int, Long> {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.exists()) return 0 to 0L
+        val files = updatesDir.listFiles()?.filter { it.isFile && (it.name.endsWith(".apk") || it.name.endsWith(".tmp")) }.orEmpty()
+        return files.size to files.sumOf { it.length() }
+    }
+
+    fun clearUpdateCache(context: Context): Long {
+        val updatesDir = File(context.cacheDir, "updates")
+        if (!updatesDir.exists()) return 0L
+        var freed = 0L
+        updatesDir.listFiles()?.forEach { f ->
+            if (f.isFile && (f.name.endsWith(".apk") || f.name.endsWith(".tmp"))) {
+                val len = f.length()
+                if (f.delete()) freed += len
+            }
+        }
+        return freed
+    }
+
     private fun certSha256Hex(bytes: ByteArray): String {
-        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val md = MessageDigest.getInstance("SHA-256")
         return md.digest(bytes).joinToString("") { "%02X".format(it) }
     }
 
@@ -354,9 +407,18 @@ object GitHubUpdater {
         }
     }
 
-    fun installDownloadedApk(context: Context, apkFile: File): ApkInstallResult {
+    fun installDownloadedApk(
+        context: Context,
+        apkFile: File,
+        expectedSha1: String = ""
+    ): ApkInstallResult {
         return try {
             if (!apkFile.exists() || apkFile.length() <= 0L) return ApkInstallResult.FAILED
+            if (verifyDownloadedApkChecksum(apkFile, expectedSha1) == ChecksumVerifyResult.MISMATCH) {
+                Log.e("Updater", "APK SHA-1 checksum mismatch against manifest — refusing install")
+                apkFile.delete()
+                return ApkInstallResult.CHECKSUM_MISMATCH
+            }
             if (!verifyApkSignatureMatchesInstalled(context, apkFile)) {
                 return ApkInstallResult.FAILED
             }
@@ -478,11 +540,6 @@ object GitHubUpdater {
 
     fun formatBytes(bytes: Long): String {
         if (bytes <= 0L) return "Unknown size"
-        val mb = bytes / (1024.0 * 1024.0)
-        return if (mb >= 1.0) {
-            String.format(Locale.US, "%.1f MB", mb)
-        } else {
-            String.format(Locale.US, "%.0f KB", bytes / 1024.0)
-        }
+        return AppSettingsEngine.formatBytes(bytes)
     }
 }

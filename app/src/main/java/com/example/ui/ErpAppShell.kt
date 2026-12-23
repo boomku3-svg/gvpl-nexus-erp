@@ -107,7 +107,9 @@ import com.example.auth.saveAndInitializeFirebaseJson
 import com.example.auth.signOutFromErp
 import com.example.data.AccessStatus
 import com.example.data.AiSettingsRepository
+import com.example.data.AppSettingsEngine
 import com.example.data.AppSettingsState
+import com.example.data.ChecksumVerifyResult
 import com.example.data.DisplayMode
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
@@ -128,6 +130,7 @@ import com.example.ui.screens.AccountsBillingScreen
 import com.example.ui.screens.AiAssistantDialog
 import com.example.ui.screens.AiSettingsScreen
 import com.example.ui.screens.AppLockPinGate
+import com.example.ui.screens.VerifyPinDialog
 import com.example.ui.screens.AppSettingsScreen
 import com.example.ui.screens.AuthSignInScreen
 import com.example.ui.screens.ConfigurationScreen
@@ -176,6 +179,7 @@ import kotlin.math.ceil
 @Composable
 fun ErpRootApp(
     appSettings: AppSettingsState = AppSettingsState(),
+    settingsLoaded: Boolean = true,
     onUpdateSettings: ((AppSettingsState) -> AppSettingsState) -> Unit = {},
     onResetSettings: () -> Unit = {},
     updateNotificationTrigger: Int = 0,
@@ -208,8 +212,13 @@ fun ErpRootApp(
                 onSuccess = { release ->
                     val isNewer = release.versionCode > BuildConfig.VERSION_CODE
                     if (isNewer) {
-                        val isSkipped = !manualOrNotification && release.versionCode == appSettings.skippedVersionCode
-                        if (!isSkipped) {
+                        if (AppSettingsEngine.shouldShowUpdate(
+                                remoteVersionCode = release.versionCode,
+                                currentVersionCode = BuildConfig.VERSION_CODE,
+                                skippedVersionCode = appSettings.skippedVersionCode,
+                                manualOrNotification = manualOrNotification
+                            )
+                        ) {
                             updateState = UpdateUiState.UpdateAvailable(release)
                             showUpdateDialog = true
                         }
@@ -250,7 +259,21 @@ fun ErpRootApp(
             }
             res.fold(
                 onSuccess = { file ->
-                    updateState = UpdateUiState.ReadyToInstall(release, file, needsPermissionPrompt = false)
+                    val checksumStatus = GitHubUpdater.verifyDownloadedApkChecksum(file, release.sha1)
+                    if (checksumStatus == ChecksumVerifyResult.MISMATCH) {
+                        file.delete()
+                        updateState = UpdateUiState.Error(
+                            message = "Security check failed: downloaded APK SHA-1 checksum did not match the release manifest. The cached file was removed.",
+                            release = release
+                        )
+                    } else {
+                        updateState = UpdateUiState.ReadyToInstall(
+                            release = release,
+                            apkFile = file,
+                            needsPermissionPrompt = false,
+                            checksumStatus = checksumStatus
+                        )
+                    }
                 },
                 onFailure = { err ->
                     if (err !is CancellationException) {
@@ -271,8 +294,9 @@ fun ErpRootApp(
         }
     }
 
-    // Auto-check on launch when enabled
-    LaunchedEffect(appSettings.autoCheckUpdates) {
+    // Auto-check on launch only after DataStore settings finish loading
+    LaunchedEffect(settingsLoaded, appSettings.autoCheckUpdates) {
+        if (!settingsLoaded) return@LaunchedEffect
         if (appSettings.autoCheckUpdates && updateNotificationTrigger == 0) {
             triggerUpdateCheck(manualOrNotification = false)
         }
@@ -329,9 +353,39 @@ fun ErpRootApp(
                 }
             )
         } else {
-            // App Lock 4-Digit Security PIN Gate
+            // App Lock 4-Digit Security PIN Gate with inactivity auto-lock timeout
             var isPinUnlocked by remember(uid, appSettings.pinLockEnabled) {
                 mutableStateOf(!(appSettings.pinLockEnabled && appSettings.pinHash.isNotBlank()))
+            }
+            var lastBackgroundedAtMs by remember(uid) { mutableLongStateOf(0L) }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, appSettings.pinLockEnabled, appSettings.pinHash, appSettings.autoLockMinutes) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> {
+                            lastBackgroundedAtMs = System.currentTimeMillis()
+                        }
+                        Lifecycle.Event.ON_RESUME -> {
+                            val stoppedAt = lastBackgroundedAtMs
+                            if (stoppedAt > 0L) {
+                                val elapsed = System.currentTimeMillis() - stoppedAt
+                                if (AppSettingsEngine.shouldAutoLockOnResume(
+                                        pinLockEnabled = appSettings.pinLockEnabled,
+                                        pinHash = appSettings.pinHash,
+                                        autoLockMinutes = appSettings.autoLockMinutes,
+                                        backgroundedDurationMs = elapsed
+                                    )
+                                ) {
+                                    isPinUnlocked = false
+                                }
+                                lastBackgroundedAtMs = 0L
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
             if (appSettings.pinLockEnabled && appSettings.pinHash.isNotBlank() && !isPinUnlocked) {
@@ -396,12 +450,18 @@ fun ErpRootApp(
             },
             onInstallNow = {
                 val ready = updateState as? UpdateUiState.ReadyToInstall ?: return@InAppUpdateModalDialog
-                when (GitHubUpdater.installDownloadedApk(context, ready.apkFile)) {
+                when (GitHubUpdater.installDownloadedApk(context, ready.apkFile, ready.release.sha1)) {
                     ApkInstallResult.LAUNCHED -> {
                         // System package installer launched cleanly over current app
                     }
                     ApkInstallResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
                         updateState = ready.copy(needsPermissionPrompt = true)
+                    }
+                    ApkInstallResult.CHECKSUM_MISMATCH -> {
+                        updateState = UpdateUiState.Error(
+                            message = "APK SHA-1 checksum mismatch detected. The downloaded file was deleted for safety.",
+                            release = ready.release
+                        )
                     }
                     ApkInstallResult.FAILED -> {
                         updateState = UpdateUiState.Error(
@@ -412,10 +472,16 @@ fun ErpRootApp(
                 }
             },
             onLater = {
-                val avail = updateState as? UpdateUiState.UpdateAvailable
-                if (avail != null) {
-                    onUpdateSettings { it.copy(skippedVersionCode = avail.release.versionCode) }
-                }
+                showUpdateDialog = false
+                updateState = UpdateUiState.Idle
+            },
+            onSkipVersion = { rel ->
+                onUpdateSettings { it.copy(skippedVersionCode = rel.versionCode) }
+                showUpdateDialog = false
+                updateState = UpdateUiState.Idle
+            },
+            onClearCachedApk = {
+                GitHubUpdater.clearUpdateCache(context)
                 showUpdateDialog = false
                 updateState = UpdateUiState.Idle
             },
@@ -1485,7 +1551,7 @@ private fun AdaptiveErpShell(
                                 appSettings = appSettings,
                                 isPcLayout = isPcLayout
                             )
-                            ErpDestination.ENGINEERING_TOOLS -> EngineeringToolsScreen()
+                            ErpDestination.ENGINEERING_TOOLS -> EngineeringToolsScreen(viewModel)
                             ErpDestination.AI_SETTINGS -> AiSettingsScreen(
                                 viewModel = viewModel,
                                 onOpenAiAssistant = { showAiAssistant = true }
@@ -1715,13 +1781,44 @@ private fun AdaptiveErpShell(
         )
     }
 
+    var pendingPinConfirmAction by remember { mutableStateOf(false) }
     val activeConfirm = confirmationRequest
     if (activeConfirm != null) {
-        ErpConfirmDialog(
-            request = activeConfirm,
-            onConfirm = { viewModel.confirmPendingAction() },
-            onDismiss = { viewModel.dismissPendingAction() }
-        )
+        if (pendingPinConfirmAction && appSettings.pinLockEnabled && appSettings.pinHash.isNotBlank()) {
+            VerifyPinDialog(
+                title = "Verify PIN to Delete",
+                description = "Enter your 4-digit security PIN to confirm '${activeConfirm.title}'.",
+                expectedPinHash = appSettings.pinHash,
+                confirmLabel = "Verify & Proceed",
+                onDismiss = {
+                    pendingPinConfirmAction = false
+                    viewModel.dismissPendingAction()
+                },
+                onVerified = {
+                    pendingPinConfirmAction = false
+                    viewModel.confirmPendingAction()
+                }
+            )
+        } else {
+            ErpConfirmDialog(
+                request = activeConfirm,
+                onConfirm = {
+                    val needsPin = activeConfirm.tone == ConfirmTone.DANGER &&
+                        appSettings.pinLockEnabled &&
+                        appSettings.pinHash.isNotBlank() &&
+                        appSettings.requirePinForDelete
+                    if (needsPin) {
+                        pendingPinConfirmAction = true
+                    } else {
+                        viewModel.confirmPendingAction()
+                    }
+                },
+                onDismiss = {
+                    pendingPinConfirmAction = false
+                    viewModel.dismissPendingAction()
+                }
+            )
+        }
     }
     }
 }

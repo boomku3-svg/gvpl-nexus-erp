@@ -780,7 +780,7 @@ export const DashboardView: React.FC = () => {
             </button>
           </div>
           <div className="space-y-2">
-            {auditLogs.slice(-5).reverse().map((log) => (
+            {auditLogs.slice(0, 5).map((log) => (
               <div key={log.id} className="p-2 rounded-md border border-[var(--gvpl-border)] text-xs space-y-0.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--gvpl-text)] truncate">{log.module} — {log.docRef}</span>

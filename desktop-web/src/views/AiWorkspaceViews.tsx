@@ -21,8 +21,10 @@ import {
   ShieldCheck,
   Sliders,
   Sparkles,
+  Square,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   Volume2,
   VolumeX,
   Wrench,
@@ -42,6 +44,11 @@ import {
   type ScreenCopilotLanguage,
 } from '../lib/geminiAi';
 import { LEGACY_FLAG_DESCRIPTIONS } from '../lib/legacyFlags';
+import {
+  maskApiKey,
+  sampleVoicePhrase,
+  validateApiKeyFormat,
+} from '../lib/aiSettingsEngine';
 import { GvplDostEmblem } from '../components/GvplDostEmblem';
 import { AiActionPreviewCard } from '../components/AiActionPreviewCard';
 import { AiCommandDrawer } from '../components/AiCommandDrawer';
@@ -1273,9 +1280,11 @@ export const AiSettingsPanel: React.FC = () => {
     personalAiKey,
     personalAiModel,
     aiKeyPreference,
-    resolvedAiKey,
+    aiSettingsStatus,
     setPersonalAiSettings,
+    clearPersonalAiKey,
     sharedAiConfig,
+    adminSharedAiKey,
     legacyFlags,
     saveSharedAiConfig,
     aiLearningRules,
@@ -1287,24 +1296,79 @@ export const AiSettingsPanel: React.FC = () => {
   const [trainModalOpen, setTrainModalOpen] = useState(false);
 
   const [prefs, setPrefs] = useState<DostUserPrefs>(() => loadDostPrefs());
+  const [voiceTesting, setVoiceTesting] = useState(false);
+  const [voiceStatusMsg, setVoiceStatusMsg] = useState<string | null>(null);
+
   const [localKey, setLocalKey] = useState(personalAiKey);
   const [localModel, setLocalModel] = useState(personalAiModel);
   const [localPref, setLocalPref] = useState<AiKeyPreference>(aiKeyPreference);
+  const [personalDirty, setPersonalDirty] = useState(false);
   const [showPersonalKey, setShowPersonalKey] = useState(false);
 
-  const [wsKey, setWsKey] = useState(sharedAiConfig?.sharedApiKey || '');
+  const [wsKey, setWsKey] = useState(adminSharedAiKey || '');
   const [wsEnabled, setWsEnabled] = useState(Boolean(sharedAiConfig?.workspaceKeyEnabled));
   const [wsAgentEnabled, setWsAgentEnabled] = useState(sharedAiConfig?.aiAgentEnabled ?? true);
   const [wsModel, setWsModel] = useState(sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0]);
+  const [wsDirty, setWsDirty] = useState(false);
   const [showWsKey, setShowWsKey] = useState(false);
+
   const [flags, setFlags] = useState<LegacyFeatureFlags>(legacyFlags);
+  const [flagsDirty, setFlagsDirty] = useState(false);
+
   const [savingWs, setSavingWs] = useState(false);
+  const [savingFlags, setSavingFlags] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    latencyMs?: number;
+    modelUsed?: string;
+  } | null>(null);
+
+  const [wsTesting, setWsTesting] = useState(false);
+  const [wsTestResult, setWsTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    latencyMs?: number;
+    modelUsed?: string;
+  } | null>(null);
 
   useEffect(() => {
-    return subscribeDostPrefs((next) => setPrefs(next));
+    const unsub = subscribeDostPrefs((next) => setPrefs(next));
+    return () => {
+      unsub();
+      stopSpeaking();
+    };
   }, []);
+
+  // Keep Personal fields in sync if updated externally while user has no unsaved draft
+  useEffect(() => {
+    if (!personalDirty) {
+      setLocalKey(personalAiKey);
+      setLocalModel(personalAiModel);
+      setLocalPref(aiKeyPreference);
+    }
+  }, [personalAiKey, personalAiModel, aiKeyPreference, personalDirty]);
+
+  // Keep Workspace fields in sync with async Firestore updates unless user is actively editing
+  useEffect(() => {
+    if (!wsDirty) {
+      setWsKey(adminSharedAiKey || '');
+      setWsEnabled(Boolean(sharedAiConfig?.workspaceKeyEnabled));
+      setWsAgentEnabled(sharedAiConfig?.aiAgentEnabled ?? true);
+      setWsModel(sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0]);
+    }
+  }, [adminSharedAiKey, sharedAiConfig, wsDirty]);
+
+  // Keep Legacy Flags in sync with async Firestore updates unless user is actively editing
+  useEffect(() => {
+    if (!flagsDirty) {
+      setFlags(legacyFlags);
+    }
+  }, [legacyFlags, flagsDirty]);
+
+  const personalValidation = useMemo(() => validateApiKeyFormat(localKey), [localKey]);
+  const wsValidation = useMemo(() => validateApiKeyFormat(wsKey), [wsKey]);
 
   const updatePrefs = (patch: Partial<DostUserPrefs>) => {
     setPrefs((prev) => {
@@ -1314,27 +1378,134 @@ export const AiSettingsPanel: React.FC = () => {
     });
   };
 
-  const handleSavePersonal = () => {
-    setPersonalAiSettings({ apiKey: localKey.trim(), model: localModel, preference: localPref });
-    notify('Personal device Gemini AI & GVPL Dost preferences saved to this browser/PC.', 'success');
+  const handleTestVoice = () => {
+    if (voiceTesting) {
+      stopSpeaking();
+      setVoiceTesting(false);
+      setVoiceStatusMsg('Voice preview stopped.');
+      return;
+    }
+    if (!isTtsSupported()) {
+      setVoiceStatusMsg('Voice synthesis (TTS) is not supported in this browser.');
+      notify('Text-to-Speech is not supported in this browser.', 'error');
+      return;
+    }
+    const langMode = prefs.language || 'AUTO';
+    const phrase = sampleVoicePhrase(langMode);
+    const locale = resolveSpeechLocale(langMode, phrase);
+    const rate = prefs.playbackRate || 1.0;
+    setVoiceTesting(true);
+    setVoiceStatusMsg(`Speaking sample (${locale} at ${rate}x)...`);
+    const started = speakText(phrase, {
+      lang: locale,
+      rate,
+      onEnd: () => {
+        setVoiceTesting(false);
+        setVoiceStatusMsg(`Finished voice preview (${locale} at ${rate}x).`);
+      },
+    });
+    if (!started) {
+      setVoiceTesting(false);
+      setVoiceStatusMsg('Unable to start browser voice synthesis.');
+    }
   };
 
-  const handleTest = async () => {
-    const keyToTest =
-      localPref === 'WORKSPACE'
-        ? sharedAiConfig?.sharedApiKey || ''
-        : localKey.trim() || resolvedAiKey.apiKey;
+  const handleSavePersonal = () => {
+    if (!personalValidation.isBlank && !personalValidation.isValid) {
+      notify(personalValidation.message || 'Fix Personal API key format before saving.', 'error');
+      return;
+    }
+    setPersonalAiSettings({ apiKey: localKey.trim(), model: localModel, preference: localPref });
+    setPersonalDirty(false);
+    notify('Personal device Gemini AI preferences saved to this browser/PC.', 'success');
+  };
+
+  const handleResetPersonalDraft = () => {
+    setLocalKey(personalAiKey);
+    setLocalModel(personalAiModel);
+    setLocalPref(aiKeyPreference);
+    setPersonalDirty(false);
+    setTestResult(null);
+  };
+
+  const handleClearPersonal = async () => {
+    if (!personalAiKey.trim() && !localKey.trim()) return;
+    if (personalAiKey.trim()) {
+      const cleared = await clearPersonalAiKey();
+      if (cleared) {
+        setLocalKey('');
+        setPersonalDirty(false);
+        setTestResult(null);
+      }
+    } else {
+      setLocalKey('');
+      setPersonalDirty(false);
+      setTestResult(null);
+    }
+  };
+
+  // Non-destructive draft test: never saves and never silently substitutes the Workspace key
+  const handleTestPersonalDraft = async () => {
+    const keyToTest = localKey.trim();
     if (!keyToTest) {
-      setTestResult({ ok: false, message: 'Enter a Personal key or enable Workspace key first.' });
+      setTestResult({
+        ok: false,
+        message: 'Enter a Personal Gemini API key above to test this draft. Use Test Workspace Key for the Admin shared key.',
+      });
+      return;
+    }
+    if (!personalValidation.isValid) {
+      setTestResult({
+        ok: false,
+        message: personalValidation.message || 'Invalid Personal API key format.',
+      });
       return;
     }
     setTesting(true);
-    const res = await testGeminiConnection(keyToTest, localModel || wsModel);
-    setTesting(false);
-    setTestResult(res);
+    setTestResult(null);
+    try {
+      const res = await testGeminiConnection(keyToTest, localModel || wsModel);
+      setTestResult(res);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleTestWorkspaceKey = async () => {
+    const keyToTest = wsKey.trim();
+    if (!keyToTest) {
+      setWsTestResult({
+        ok: false,
+        message: 'Enter a Shared Workspace Gemini API key first.',
+      });
+      return;
+    }
+    if (!wsValidation.isValid) {
+      setWsTestResult({
+        ok: false,
+        message: wsValidation.message || 'Invalid Workspace API key format.',
+      });
+      return;
+    }
+    setWsTesting(true);
+    setWsTestResult(null);
+    try {
+      const res = await testGeminiConnection(keyToTest, wsModel);
+      setWsTestResult(res);
+    } finally {
+      setWsTesting(false);
+    }
   };
 
   const handleSaveWorkspace = async () => {
+    if (!wsValidation.isBlank && !wsValidation.isValid) {
+      notify(wsValidation.message || 'Fix Workspace API key format before saving.', 'error');
+      return;
+    }
+    if (wsEnabled && !wsKey.trim()) {
+      notify('Enter a Workspace key before enabling sharing, or uncheck sharing.', 'error');
+      return;
+    }
     setSavingWs(true);
     try {
       await saveSharedAiConfig({
@@ -1342,49 +1513,145 @@ export const AiSettingsPanel: React.FC = () => {
         defaultModel: wsModel,
         workspaceKeyEnabled: wsEnabled,
         aiAgentEnabled: wsAgentEnabled,
-        legacyFeatureFlags: flags,
+        saveSecretToAdminVault: true,
       });
+      setWsDirty(false);
     } finally {
       setSavingWs(false);
     }
   };
 
+  const handleResetWorkspace = () => {
+    setWsKey(adminSharedAiKey || '');
+    setWsEnabled(Boolean(sharedAiConfig?.workspaceKeyEnabled));
+    setWsAgentEnabled(sharedAiConfig?.aiAgentEnabled ?? true);
+    setWsModel(sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0]);
+    setWsDirty(false);
+    setWsTestResult(null);
+  };
+
+  const handleSaveFlagsOnly = async () => {
+    setSavingFlags(true);
+    try {
+      await saveSharedAiConfig({
+        legacyFeatureFlags: flags,
+        saveSecretToAdminVault: false,
+      });
+      setFlagsDirty(false);
+    } finally {
+      setSavingFlags(false);
+    }
+  };
+
+  const handleResetFlags = () => {
+    setFlags(legacyFlags);
+    setFlagsDirty(false);
+  };
+
+  const readinessBadge =
+    aiSettingsStatus.readiness === 'READY'
+      ? {
+          label: 'READY',
+          className: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+        }
+      : aiSettingsStatus.readiness === 'WARNING'
+        ? {
+            label: 'CHECK KEY',
+            className: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+          }
+        : {
+            label: 'NEEDS KEY',
+            className: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+          };
+
+  const activeRuleCount = useMemo(
+    () => aiLearningRules.filter((r) => r.recordType === 'RULE' && r.enabled).length,
+    [aiLearningRules]
+  );
+  const feedbackLogCount = useMemo(
+    () => aiLearningRules.filter((r) => r.recordType === 'FEEDBACK').length,
+    [aiLearningRules]
+  );
+
+  const wsBadge = sharedAiConfig?.workspaceKeyEnabled
+    ? isAdmin
+      ? adminSharedAiKey.trim()
+        ? {
+            label: 'SHARED ACTIVE',
+            className: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+          }
+        : {
+            label: 'KEY EMPTY',
+            className: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
+          }
+      : {
+          label: 'ENABLED BY ADMIN',
+          className: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+        }
+    : {
+        label: 'NOT SHARED',
+        className: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+      };
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
-            <GvplDostEmblem size={30} state="IDLE" />
+      {/* Status & Readiness Header */}
+      <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+              <GvplDostEmblem size={30} state={aiSettingsStatus.readiness === 'READY' ? 'IDLE' : 'THINKING'} />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-[var(--gvpl-text)]">
+                  GVPL Dost Persona, Shared Workspace Key &amp; Compatibility Controls
+                </h2>
+                <span className={`rounded px-2 py-0.5 text-[10px] font-bold ${readinessBadge.className}`}>
+                  {readinessBadge.label}
+                </span>
+              </div>
+              <p className="text-xs text-[var(--gvpl-text-sec)]">
+                Active Source:{' '}
+                <strong className="text-[var(--gvpl-text)]">{aiSettingsStatus.resolved.sourceLabel}</strong> • Model:{' '}
+                <span className="font-mono">{aiSettingsStatus.resolved.model}</span> • Saved Personal Key:{' '}
+                <span className="font-mono">{maskApiKey(personalAiKey)}</span>
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-sm font-bold text-[var(--gvpl-text)]">
-              GVPL Dost Persona, Shared Workspace Key &amp; Compatibility Controls
-            </h2>
-            <p className="text-xs text-[var(--gvpl-text-sec)]">
-              Active Key Source:{' '}
-              <strong className="text-[var(--gvpl-text)]">{resolvedAiKey.source}</strong> • Model:{' '}
-              <span className="font-mono">{resolvedAiKey.model}</span>
-            </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setAutoFixOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <Wrench className="h-3.5 w-3.5" />
+              Open ERP Auto-Fix
+            </button>
+            <button
+              type="button"
+              onClick={() => setDestination('AI_ASSISTANT')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-2 text-xs font-bold text-white"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Open GVPL Dost
+            </button>
           </div>
         </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => setAutoFixOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
-          >
-            <Wrench className="h-3.5 w-3.5" />
-            Open ERP Auto-Fix
-          </button>
-          <button
-            type="button"
-            onClick={() => setDestination('AI_ASSISTANT')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-2 text-xs font-bold text-white"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            Open GVPL Dost
-          </button>
-        </div>
+
+        {aiSettingsStatus.warnings.length > 0 && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 space-y-1">
+            <div className="flex items-center gap-1.5 font-bold">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              Configuration Notice
+            </div>
+            <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+              {aiSettingsStatus.warnings.map((w, idx) => (
+                <li key={idx}>{w}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
       {/* GVPL Dost Persona, Humor & Language Defaults */}
@@ -1395,9 +1662,26 @@ export const AiSettingsPanel: React.FC = () => {
               GVPL Dost Personality, Output Language &amp; Voice Preferences
             </h3>
             <p className="text-xs text-[var(--gvpl-text-sec)]">
-              Customize conversation style, strictness, output language, and voice across GVPL Dost and Screen Copilot.
+              Customize conversation style, strictness, output language, and voice readout across GVPL Dost and Screen Copilot.
             </p>
           </div>
+          <button
+            type="button"
+            onClick={handleTestVoice}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+          >
+            {voiceTesting ? (
+              <>
+                <Square className="h-3.5 w-3.5 text-rose-500" />
+                Stop Preview
+              </>
+            ) : (
+              <>
+                <Volume2 className="h-3.5 w-3.5 text-[var(--gvpl-accent)]" />
+                Test Voice
+              </>
+            )}
+          </button>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
@@ -1466,6 +1750,10 @@ export const AiSettingsPanel: React.FC = () => {
           </div>
         </div>
 
+        {voiceStatusMsg && (
+          <div className="text-[11px] font-medium text-[var(--gvpl-text-sec)]">{voiceStatusMsg}</div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-4 py-3 text-xs">
           <div className="flex items-center gap-2.5">
             <GraduationCap className="h-4 w-4 text-[var(--gvpl-accent)]" />
@@ -1474,8 +1762,7 @@ export const AiSettingsPanel: React.FC = () => {
                 Train My AI — Plant SOP Rules &amp; Learning Memory
               </div>
               <div className="text-[11px] text-[var(--gvpl-text-sec)]">
-                {aiLearningRules.filter((r) => r.recordType === 'RULE' && r.enabled).length} active rule(s) &amp;{' '}
-                {aiLearningRules.filter((r) => r.recordType === 'FEEDBACK').length} feedback log(s) applied automatically across Cloud &amp; Offline Brain.
+                {activeRuleCount} active rule(s) &amp; {feedbackLogCount} feedback log(s) applied automatically across Cloud &amp; Offline Brain.
               </div>
             </div>
           </div>
@@ -1493,7 +1780,7 @@ export const AiSettingsPanel: React.FC = () => {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Card 1: Personal Device Key */}
         <div className="space-y-4 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-[var(--gvpl-text)] flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-[var(--gvpl-accent)]" />
               Personal Device Gemini API Key
@@ -1504,12 +1791,21 @@ export const AiSettingsPanel: React.FC = () => {
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-medium text-[var(--gvpl-text-sec)]">Gemini API Key (AIza...)</label>
+            <div className="flex items-center justify-between text-xs">
+              <label className="font-medium text-[var(--gvpl-text-sec)]">Gemini API Key (AIza...)</label>
+              <span className="font-mono text-[10px] text-[var(--gvpl-text-meta)]">
+                Saved: {maskApiKey(personalAiKey)}
+              </span>
+            </div>
             <div className="flex gap-2">
               <input
                 type={showPersonalKey ? 'text' : 'password'}
                 value={localKey}
-                onChange={(e) => setLocalKey(e.target.value)}
+                onChange={(e) => {
+                  setLocalKey(e.target.value);
+                  setPersonalDirty(true);
+                  setTestResult(null);
+                }}
                 placeholder="Paste your Gemini API key..."
                 className="flex-1 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 font-mono text-xs text-[var(--gvpl-text)]"
               />
@@ -1522,6 +1818,15 @@ export const AiSettingsPanel: React.FC = () => {
                 {showPersonalKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
+            {!personalValidation.isBlank && personalValidation.message && (
+              <div
+                className={`text-[11px] font-medium ${
+                  personalValidation.isValid ? 'text-amber-700 dark:text-amber-300' : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {personalValidation.message}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1529,7 +1834,11 @@ export const AiSettingsPanel: React.FC = () => {
               <label className="text-xs font-medium text-[var(--gvpl-text-sec)]">Preferred Gemini Model</label>
               <select
                 value={localModel}
-                onChange={(e) => setLocalModel(e.target.value)}
+                onChange={(e) => {
+                  setLocalModel(e.target.value);
+                  setPersonalDirty(true);
+                  setTestResult(null);
+                }}
                 className="w-full rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)]"
               >
                 {ERP_CONSTANTS.AI_MODELS.map((m) => (
@@ -1543,7 +1852,11 @@ export const AiSettingsPanel: React.FC = () => {
               <label className="text-xs font-medium text-[var(--gvpl-text-sec)]">Key Priority Mode</label>
               <select
                 value={localPref}
-                onChange={(e) => setLocalPref(e.target.value as AiKeyPreference)}
+                onChange={(e) => {
+                  setLocalPref(e.target.value as AiKeyPreference);
+                  setPersonalDirty(true);
+                  setTestResult(null);
+                }}
                 className="w-full rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)]"
               >
                 <option value="AUTO">Auto (Personal first, fallback Workspace)</option>
@@ -1555,13 +1868,20 @@ export const AiSettingsPanel: React.FC = () => {
 
           {testResult && (
             <div
-              className={`rounded-lg border px-3 py-2 text-xs ${
+              className={`rounded-lg border px-3 py-2 text-xs space-y-0.5 ${
                 testResult.ok
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
                   : 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
               }`}
             >
-              {testResult.message}
+              <div>{testResult.message}</div>
+              {(testResult.latencyMs !== undefined && testResult.latencyMs > 0) || testResult.modelUsed ? (
+                <div className="font-mono text-[10px] opacity-80">
+                  {testResult.modelUsed ? `Model: ${testResult.modelUsed}` : ''}
+                  {testResult.modelUsed && testResult.latencyMs ? ' • ' : ''}
+                  {testResult.latencyMs ? `Latency: ${testResult.latencyMs} ms` : ''}
+                </div>
+              ) : null}
             </div>
           )}
 
@@ -1576,43 +1896,69 @@ export const AiSettingsPanel: React.FC = () => {
             <button
               type="button"
               disabled={testing}
-              onClick={() => void handleTest()}
-              className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--gvpl-text)]"
+              onClick={() => void handleTestPersonalDraft()}
+              className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--gvpl-text)] disabled:opacity-50"
             >
-              {testing ? 'Testing...' : 'Test Gemini Connection'}
+              {testing ? 'Testing...' : 'Test Draft'}
             </button>
+            {personalDirty && (
+              <button
+                type="button"
+                onClick={handleResetPersonalDraft}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--gvpl-border)] px-3 py-2 text-xs font-semibold text-[var(--gvpl-text-sec)]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset
+              </button>
+            )}
+            {(personalAiKey.trim() || localKey.trim()) && (
+              <button
+                type="button"
+                onClick={() => void handleClearPersonal()}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear Key
+              </button>
+            )}
           </div>
+          <p className="text-[10px] text-[var(--gvpl-text-meta)]">
+            Test Draft verifies the key currently typed above without overwriting your saved settings.
+          </p>
         </div>
 
         {/* Card 2: Admin Workspace Shared Key */}
         <div className="space-y-4 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-[var(--gvpl-text)] flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-[var(--gvpl-accent)]" />
               Admin-Managed Workspace Shared AI Key
             </h3>
-            <span
-              className={`rounded px-2 py-0.5 text-[10px] font-bold ${
-                sharedAiConfig?.workspaceKeyEnabled && sharedAiConfig.sharedApiKey
-                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-              }`}
-            >
-              {sharedAiConfig?.workspaceKeyEnabled && sharedAiConfig.sharedApiKey ? 'SHARED ACTIVE' : 'NOT SHARED'}
+            <span className={`rounded px-2 py-0.5 text-[10px] font-bold ${wsBadge.className}`}>
+              {wsBadge.label}
             </span>
           </div>
 
           {isAdmin ? (
             <>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-[var(--gvpl-text-sec)]">
-                  Shared Workspace Gemini Key (Synced to PC/Web &amp; Android Staff)
-                </label>
+                <div className="flex items-center justify-between text-xs">
+                  <label className="font-medium text-[var(--gvpl-text-sec)]">
+                    Admin Vault Gemini Key (Stored in ai_config/admin_key)
+                  </label>
+                  <span className="font-mono text-[10px] text-[var(--gvpl-text-meta)]">
+                    Vault: {maskApiKey(adminSharedAiKey)}
+                  </span>
+                </div>
                 <div className="flex gap-2">
                   <input
                     type={showWsKey ? 'text' : 'password'}
                     value={wsKey}
-                    onChange={(e) => setWsKey(e.target.value)}
+                    onChange={(e) => {
+                      setWsKey(e.target.value);
+                      setWsDirty(true);
+                      setWsTestResult(null);
+                    }}
                     placeholder="Admin shared Gemini API key..."
                     className="flex-1 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 font-mono text-xs text-[var(--gvpl-text)]"
                   />
@@ -1625,13 +1971,26 @@ export const AiSettingsPanel: React.FC = () => {
                     {showWsKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
+                {!wsValidation.isBlank && wsValidation.message && (
+                  <div
+                    className={`text-[11px] font-medium ${
+                      wsValidation.isValid ? 'text-amber-700 dark:text-amber-300' : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {wsValidation.message}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1">
                 <label className="text-xs font-medium text-[var(--gvpl-text-sec)]">Default Workspace Model</label>
                 <select
                   value={wsModel}
-                  onChange={(e) => setWsModel(e.target.value)}
+                  onChange={(e) => {
+                    setWsModel(e.target.value);
+                    setWsDirty(true);
+                    setWsTestResult(null);
+                  }}
                   className="w-full rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)]"
                 >
                   {ERP_CONSTANTS.AI_MODELS.map((m) => (
@@ -1644,37 +2003,106 @@ export const AiSettingsPanel: React.FC = () => {
 
               <div className="space-y-2 text-xs">
                 <label className="flex items-center gap-2 font-medium text-[var(--gvpl-text)]">
-                  <input type="checkbox" checked={wsEnabled} onChange={(e) => setWsEnabled(e.target.checked)} />
-                  Enable Shared Workspace Key for all Active GVPL Members
+                  <input
+                    type="checkbox"
+                    checked={wsEnabled}
+                    onChange={(e) => {
+                      setWsEnabled(e.target.checked);
+                      setWsDirty(true);
+                    }}
+                  />
+                  Enable Shared Workspace Key status flag for active GVPL members
                 </label>
                 <label className="flex items-center gap-2 font-medium text-[var(--gvpl-text)]">
-                  <input type="checkbox" checked={wsAgentEnabled} onChange={(e) => setWsAgentEnabled(e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    checked={wsAgentEnabled}
+                    onChange={(e) => {
+                      setWsAgentEnabled(e.target.checked);
+                      setWsDirty(true);
+                    }}
+                  />
                   Enable Interactive AI Agent Actions (Navigation, 1-Click Records &amp; Auto-Fix)
                 </label>
               </div>
 
-              <button
-                type="button"
-                disabled={savingWs}
-                onClick={() => void handleSaveWorkspace()}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 disabled:opacity-50"
-              >
-                {savingWs ? 'Saving to Cloud...' : 'Save Workspace AI & Flags to Cloud'}
-              </button>
+              {wsTestResult && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-xs space-y-0.5 ${
+                    wsTestResult.ok
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      : 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                  }`}
+                >
+                  <div>{wsTestResult.message}</div>
+                  {(wsTestResult.latencyMs !== undefined && wsTestResult.latencyMs > 0) || wsTestResult.modelUsed ? (
+                    <div className="font-mono text-[10px] opacity-80">
+                      {wsTestResult.modelUsed ? `Model: ${wsTestResult.modelUsed}` : ''}
+                      {wsTestResult.modelUsed && wsTestResult.latencyMs ? ' • ' : ''}
+                      {wsTestResult.latencyMs ? `Latency: ${wsTestResult.latencyMs} ms` : ''}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={savingWs}
+                  onClick={() => void handleSaveWorkspace()}
+                  className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {savingWs ? 'Saving to Cloud...' : 'Save Workspace Config'}
+                </button>
+                <button
+                  type="button"
+                  disabled={wsTesting}
+                  onClick={() => void handleTestWorkspaceKey()}
+                  className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--gvpl-text)] disabled:opacity-50"
+                >
+                  {wsTesting ? 'Testing...' : 'Test Workspace Key'}
+                </button>
+                {wsDirty && (
+                  <button
+                    type="button"
+                    onClick={handleResetWorkspace}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--gvpl-border)] px-3 py-2 text-xs font-semibold text-[var(--gvpl-text-sec)]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset
+                  </button>
+                )}
+              </div>
+              <p className="text-[10px] text-[var(--gvpl-text-meta)]">
+                Public defaults sync to ai_config/main. The raw API key is restricted strictly to the Admin-only vault (ai_config/admin_key).
+              </p>
             </>
           ) : (
-            <div className="space-y-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3.5 text-xs text-[var(--gvpl-text-sec)]">
+            <div className="space-y-2.5 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-4 text-xs text-[var(--gvpl-text-sec)]">
               <div className="flex items-center gap-2 font-semibold text-[var(--gvpl-text)]">
-                <AlertTriangle className="h-4 w-4 text-amber-500" />
-                Workspace key value is hidden for non-admin staff.
+                <Lock className="h-4 w-4 text-[var(--gvpl-accent)]" />
+                Workspace key secret is protected in the Admin-only vault.
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 pt-1">
+                <div className="rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-[var(--gvpl-text-meta)]">Default Model</div>
+                  <div className="font-mono text-xs font-semibold text-[var(--gvpl-text)]">
+                    {sharedAiConfig?.defaultModel || ERP_CONSTANTS.AI_MODELS[0]}
+                  </div>
+                </div>
+                <div className="rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-[var(--gvpl-text-meta)]">AI Agent Actions</div>
+                  <div className="text-xs font-semibold text-[var(--gvpl-text)]">
+                    {(sharedAiConfig?.aiAgentEnabled ?? true) ? 'Enabled by Admin' : 'Disabled by Admin'}
+                  </div>
+                </div>
               </div>
               <p>
-                Status:{' '}
-                <strong>
-                  {sharedAiConfig?.workspaceKeyEnabled && sharedAiConfig.sharedApiKey
-                    ? 'Enabled by Admin — available automatically for AI Agent queries.'
-                    : 'Disabled or not yet configured by Admin. Add your Personal Key on the left.'}
+                Workspace Key Flag:{' '}
+                <strong className="text-[var(--gvpl-text)]">
+                  {sharedAiConfig?.workspaceKeyEnabled ? 'Enabled by Admin' : 'Disabled by Admin'}
                 </strong>
+                . Non-admin browsers cannot read the raw secret key; add your own Personal Key on the left for direct web Gemini access.
               </p>
             </div>
           )}
@@ -1683,7 +2111,7 @@ export const AiSettingsPanel: React.FC = () => {
 
       {/* Legacy Compatibility Switchboard (Non-destructive behavior preservation) */}
       <div className="space-y-3 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-bold text-[var(--gvpl-text)]">
               Legacy Compatibility Modes (Disabled by Default)
@@ -1693,14 +2121,26 @@ export const AiSettingsPanel: React.FC = () => {
             </p>
           </div>
           {isAdmin && (
-            <button
-              type="button"
-              disabled={savingWs}
-              onClick={() => void handleSaveWorkspace()}
-              className="rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-1.5 text-xs font-bold text-white disabled:opacity-50"
-            >
-              Save Flag Changes
-            </button>
+            <div className="flex items-center gap-2">
+              {flagsDirty && (
+                <button
+                  type="button"
+                  onClick={handleResetFlags}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--gvpl-border)] px-3 py-1.5 text-xs font-semibold text-[var(--gvpl-text-sec)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingFlags}
+                onClick={() => void handleSaveFlagsOnly()}
+                className="rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {savingFlags ? 'Saving Flags...' : 'Save Flag Changes'}
+              </button>
+            </div>
           )}
         </div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -1709,13 +2149,18 @@ export const AiSettingsPanel: React.FC = () => {
             return (
               <label
                 key={item.key}
-                className="flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3 text-xs"
+                className={`flex items-start gap-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3 text-xs ${
+                  isAdmin ? 'cursor-pointer' : 'cursor-default opacity-80'
+                }`}
               >
                 <input
                   type="checkbox"
                   disabled={!isAdmin}
                   checked={active}
-                  onChange={(e) => setFlags((prev) => ({ ...prev, [item.key]: e.target.checked }))}
+                  onChange={(e) => {
+                    setFlags((prev) => ({ ...prev, [item.key]: e.target.checked }));
+                    setFlagsDirty(true);
+                  }}
                   className="mt-0.5"
                 />
                 <div className="space-y-0.5">

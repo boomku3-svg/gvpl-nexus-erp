@@ -86,6 +86,8 @@ object ErpFormatters {
     @Volatile var showDecimals: Boolean = true
     @Volatile var showCompact: Boolean = true
     @Volatile var maskFinancial: Boolean = false
+    @Volatile var datePattern: String = "dd-MM-yyyy"
+    @Volatile var csvDelimiter: String = ","
 
     fun inr(value: Double): String {
         if (maskFinancial) return "$activeCurrency ****"

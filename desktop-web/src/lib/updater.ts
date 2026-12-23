@@ -16,8 +16,8 @@ export interface DesktopReleaseManifest {
 
 export type DesktopPlatform = 'windows' | 'mac' | 'linux' | 'web';
 
-export const APP_VERSION = (import.meta.env.VITE_APP_VERSION || '2.11.0').trim();
-export const APP_BUILD_CODE = Number(import.meta.env.VITE_APP_BUILD || '2110') || 2110;
+export const APP_VERSION = (import.meta.env.VITE_APP_VERSION || '3.0.0').trim();
+export const APP_BUILD_CODE = Number(import.meta.env.VITE_APP_BUILD || '3000') || 3000;
 export const GITHUB_OWNER = (import.meta.env.VITE_GITHUB_REPO_OWNER || 'boomku3-svg').trim();
 export const GITHUB_REPO = (import.meta.env.VITE_GITHUB_REPO_NAME || 'gvpl-nexus-erp').trim();
 export const DESKTOP_RELEASE_TAG = 'desktop-latest';
@@ -100,6 +100,18 @@ export function isDesktopUpdateSkipped(version: string, buildCode: number): bool
     return saved === `${version.trim()}::${buildCode}`;
   } catch {
     return false;
+  }
+}
+
+export function getSkippedDesktopUpdate(): { version: string; buildCode: number } | null {
+  try {
+    const saved = localStorage.getItem(SKIPPED_UPDATE_STORAGE_KEY);
+    if (!saved) return null;
+    const [ver, code] = saved.split('::');
+    if (!ver) return null;
+    return { version: ver, buildCode: parseInt(code || '0', 10) || 0 };
+  } catch {
+    return null;
   }
 }
 

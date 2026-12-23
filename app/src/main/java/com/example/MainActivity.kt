@@ -26,6 +26,7 @@ import com.example.ui.components.ErpFormatters
 import com.example.ui.theme.GvplNexusTheme
 import com.example.updater.EXTRA_OPEN_UPDATE_DIALOG
 import com.example.updater.GitHubUpdater
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -46,7 +47,11 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settingsRepo = remember { AppSettingsRepository(applicationContext) }
-            val appSettings by settingsRepo.settingsFlow.collectAsStateWithLifecycle(initialValue = AppSettingsState())
+            val loadedPair by remember(settingsRepo) {
+                settingsRepo.settingsFlow.map { it to true }
+            }.collectAsStateWithLifecycle(initialValue = AppSettingsState() to false)
+            val appSettings = loadedPair.first
+            val settingsLoaded = loadedPair.second
             val scope = rememberCoroutineScope()
             val systemDark = isSystemInDarkTheme()
             val isDark = when (appSettings.themeMode) {
@@ -83,22 +88,31 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Sync global currency & privacy formatters
+            // Sync global currency, date, CSV & privacy formatters
             LaunchedEffect(
                 appSettings.currencySymbol,
                 appSettings.showCurrencyDecimals,
                 appSettings.showCompactNumbers,
-                appSettings.maskFinancialValues
+                appSettings.maskFinancialValues,
+                appSettings.dateFormatPattern,
+                appSettings.csvDelimiter
             ) {
                 ErpFormatters.activeCurrency = appSettings.currencySymbol
                 ErpFormatters.showDecimals = appSettings.showCurrencyDecimals
                 ErpFormatters.showCompact = appSettings.showCompactNumbers
                 ErpFormatters.maskFinancial = appSettings.maskFinancialValues
+                ErpFormatters.datePattern = appSettings.dateFormatPattern
+                ErpFormatters.csvDelimiter = appSettings.csvDelimiter
             }
 
-            // Schedule / update background GitHub Release check job
-            LaunchedEffect(appSettings.notifyOnNewRelease, appSettings.backgroundCheckIntervalMinutes) {
-                val mins = if (appSettings.notifyOnNewRelease) appSettings.backgroundCheckIntervalMinutes else 0
+            // Schedule / update background GitHub Release check job only AFTER DataStore loads
+            LaunchedEffect(settingsLoaded, appSettings.autoCheckUpdates, appSettings.notifyOnNewRelease, appSettings.backgroundCheckIntervalMinutes) {
+                if (!settingsLoaded) return@LaunchedEffect
+                val mins = if (appSettings.autoCheckUpdates && appSettings.notifyOnNewRelease) {
+                    appSettings.backgroundCheckIntervalMinutes
+                } else {
+                    0
+                }
                 GitHubUpdater.scheduleBackgroundChecks(applicationContext, mins)
             }
 
@@ -113,11 +127,12 @@ class MainActivity : ComponentActivity() {
             ) {
                 ErpRootApp(
                     appSettings = appSettings,
+                    settingsLoaded = settingsLoaded,
                     onUpdateSettings = { transform ->
                         scope.launch { settingsRepo.update(transform) }
                     },
                     onResetSettings = {
-                        scope.launch { settingsRepo.resetToDefaults() }
+                        scope.launch { settingsRepo.resetGeneralPreservingSafeState() }
                     },
                     updateNotificationTrigger = updateNotificationTrigger.intValue,
                     onQuitApp = { finishAffinity() }

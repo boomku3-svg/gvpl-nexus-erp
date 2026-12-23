@@ -192,3 +192,57 @@ fun AppLockPinGate(
         }
     }
 }
+
+@Composable
+fun VerifyPinDialog(
+    title: String = "Verify Security PIN",
+    description: String = "Enter your current 4-digit PIN to continue.",
+    expectedPinHash: String,
+    confirmLabel: String = "Verify",
+    onDismiss: () -> Unit,
+    onVerified: () -> Unit
+) {
+    val t = LocalGvplTheme.current
+    var pin by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    com.example.ui.components.ErpFormDialog(
+        title = title,
+        confirmLabel = confirmLabel,
+        onDismiss = onDismiss,
+        onConfirm = {
+            val digits = pin.filter { it.isDigit() }
+            when {
+                digits.length != 4 -> err = "Enter your 4-digit PIN."
+                AppSettingsRepository.hashPin(digits) != expectedPinHash -> {
+                    err = "Incorrect PIN. Try again."
+                    pin = ""
+                }
+                else -> onVerified()
+            }
+        }
+    ) {
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodySmall,
+            color = t.textSecondary
+        )
+        androidx.compose.material3.OutlinedTextField(
+            value = pin,
+            onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) { pin = it; err = null } },
+            label = { Text("Current 4-Digit PIN") },
+            placeholder = { Text("****") },
+            singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("verify_pin_input")
+        )
+        if (err != null) {
+            Text(err.orEmpty(), style = MaterialTheme.typography.bodySmall, color = t.dangerInk)
+        }
+    }
+}

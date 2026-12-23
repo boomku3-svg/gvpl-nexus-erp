@@ -47,6 +47,7 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
+import com.example.data.ChecksumVerifyResult
 import com.example.updater.GitHubUpdater
 import com.example.updater.ReleaseUpdateInfo
 import com.example.updater.UpdateUiState
@@ -58,6 +59,8 @@ fun InAppUpdateModalDialog(
     onCancelDownload: () -> Unit,
     onInstallNow: () -> Unit,
     onLater: () -> Unit,
+    onSkipVersion: (ReleaseUpdateInfo) -> Unit = { onLater() },
+    onClearCachedApk: () -> Unit = {},
     onQuitApp: () -> Unit,
     onRetryCheck: () -> Unit
 ) {
@@ -225,7 +228,20 @@ fun InAppUpdateModalDialog(
 
                         is UpdateUiState.ReadyToInstall -> {
                             val rel = state.release
-                            StatusBadge(label = "DOWNLOAD COMPLETE", tone = BadgeTone.SUCCESS)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusBadge(label = "DOWNLOAD COMPLETE", tone = BadgeTone.SUCCESS)
+                                when (state.checksumStatus) {
+                                    ChecksumVerifyResult.MATCH ->
+                                        StatusBadge(label = "CHECKSUM OK", tone = BadgeTone.SUCCESS)
+                                    ChecksumVerifyResult.MISMATCH ->
+                                        StatusBadge(label = "CHECKSUM MISMATCH", tone = BadgeTone.DANGER)
+                                    ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH ->
+                                        StatusBadge(label = "NO MANIFEST HASH", tone = BadgeTone.NEUTRAL)
+                                }
+                            }
                             Text(
                                 text = "GVPL Nexus ERP v${rel.versionName} is downloaded and ready to install.",
                                 style = MaterialTheme.typography.titleSmall,
@@ -311,6 +327,17 @@ fun InAppUpdateModalDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
+                                    onClick = { onSkipVersion(state.release) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_skip_version_btn"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, t.border)
+                                ) {
+                                    Text("Skip Version", color = t.textSecondary, maxLines = 1)
+                                }
+                                OutlinedButton(
                                     onClick = onLater,
                                     modifier = Modifier
                                         .weight(1f)
@@ -330,7 +357,7 @@ fun InAppUpdateModalDialog(
                                     shape = RoundedCornerShape(6.dp),
                                     border = BorderStroke(1.dp, t.dangerBorder)
                                 ) {
-                                    Text("Quit App", color = t.dangerInk)
+                                    Text("Quit", color = t.dangerInk)
                                 }
                             }
                         }
@@ -366,12 +393,21 @@ fun InAppUpdateModalDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 TextButton(
+                                    onClick = onClearCachedApk,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_clear_cache_btn")
+                                ) {
+                                    Text("Clear APK", color = t.dangerInk, maxLines = 1)
+                                }
+                                TextButton(
                                     onClick = onLater,
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                 ) {
-                                    Text("Install Later", color = t.textSecondary)
+                                    Text("Later", color = t.textSecondary)
                                 }
                                 TextButton(
                                     onClick = onQuitApp,
@@ -379,7 +415,7 @@ fun InAppUpdateModalDialog(
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                 ) {
-                                    Text("Quit App", color = t.dangerInk)
+                                    Text("Quit", color = t.dangerInk)
                                 }
                             }
                         }

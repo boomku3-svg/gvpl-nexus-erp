@@ -31,8 +31,8 @@ jobs:
       - name: Compute release version
         id: ver
         run: |
-          VER="2.11.${GITHUB_RUN_NUMBER}"
-          CODE=$((260 + GITHUB_RUN_NUMBER))
+          VER="3.0.${GITHUB_RUN_NUMBER}"
+          CODE=$((3000 + GITHUB_RUN_NUMBER))
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "build_code=${CODE}" >> "$GITHUB_OUTPUT"
 

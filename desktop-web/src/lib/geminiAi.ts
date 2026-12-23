@@ -9,6 +9,7 @@ import {
   buildLearningMemoryPromptBlock,
   generateOfflineBrainReply,
 } from './aiLearningMemory';
+import { buildModelFallbackChain, validateApiKeyFormat } from './aiSettingsEngine';
 
 export type AgentActionType =
   | 'NAVIGATE'
@@ -486,14 +487,7 @@ function sleepMs(ms: number): Promise<void> {
 }
 
 function buildFallbackModelChain(primaryModel: string): string[] {
-  const ordered = [
-    primaryModel || ERP_CONSTANTS.AI_MODELS[0],
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-4-argon',
-  ];
-  return Array.from(new Set(ordered.filter((m) => m && m.trim())));
+  return buildModelFallbackChain(primaryModel);
 }
 
 function isRetryableGeminiError(err: unknown): boolean {
@@ -677,20 +671,42 @@ export async function callGeminiErpAgent(params: {
   }
 }
 
-export async function testGeminiConnection(apiKey: string, model: string): Promise<{ ok: boolean; message: string }> {
+export async function testGeminiConnection(
+  apiKey: string,
+  model: string
+): Promise<{ ok: boolean; message: string; latencyMs: number; modelUsed?: string }> {
+  const cleanKey = apiKey.trim();
+  const check = validateApiKeyFormat(cleanKey);
+  if (check.isBlank) {
+    return { ok: false, message: 'Enter a Gemini API key first.', latencyMs: 0 };
+  }
+  if (!check.isValid) {
+    return { ok: false, message: check.message || 'Invalid API key format.', latencyMs: 0 };
+  }
+  const start = performance.now();
   try {
-    const res = await callGeminiErpAgent({
-      apiKey,
+    const { rawText, modelUsed } = await callWithFallback({
+      apiKey: cleanKey,
       model,
-      prompt: 'Reply with exact text: GVPL DOST AI READY',
-      erpContext: 'Connection check',
-      agentEnabled: false,
-      persona: { vibe: 'EXECUTIVE', humorLevel: 'OFF', languageMode: 'ENGLISH' },
-      allowOfflineFallback: false,
+      systemInstruction: 'You are a connectivity check for GVPL Nexus ERP. Reply briefly without emojis.',
+      contents: [{ role: 'user', parts: [{ text: 'Reply with exact text: GVPL DOST AI READY' }] }],
+      temperature: 0,
+      maxOutputTokens: 48,
     });
-    return { ok: true, message: `Connected (${res.modelUsed}): ${res.text.slice(0, 80)}` };
+    const latencyMs = Math.max(1, Math.round(performance.now() - start));
+    return {
+      ok: true,
+      message: `Connected (${modelUsed}) in ${latencyMs} ms: ${rawText.slice(0, 80)}`,
+      latencyMs,
+      modelUsed,
+    };
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : 'Connection failed.' };
+    const latencyMs = Math.max(0, Math.round(performance.now() - start));
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Connection failed.',
+      latencyMs,
+    };
   }
 }
 

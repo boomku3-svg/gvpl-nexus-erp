@@ -65,6 +65,7 @@ fun HrPayrollPhase4Section(
     company: CompanyInfo?,
     isAdmin: Boolean,
     canWrite: Boolean,
+    canModify: Boolean = canWrite,
     canDelete: Boolean,
     onAutoGenerateMonth: (String) -> Unit,
     onSavePayroll: (PayrollRecord) -> Unit,
@@ -287,7 +288,7 @@ fun HrPayrollPhase4Section(
                                 ) {
                                     Text("Print Payslip PDF")
                                 }
-                                if (canWrite && slip.status != "PAID") {
+                                if (canModify && slip.status != "PAID") {
                                     Button(
                                         onClick = { onSavePayroll(slip.copy(status = "PAID", paymentRef = "NEFT-${Phase4Engines.todayStr()}")) },
                                         colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
@@ -298,13 +299,15 @@ fun HrPayrollPhase4Section(
                                         Text("Mark Paid")
                                     }
                                 }
-                                if (canWrite) {
+                                if (canModify) {
                                     OutlinedButton(
                                         onClick = {
                                             editingRec = slip
                                             dialogMode = "PAYROLL_SLIP"
                                         },
-                                        modifier = Modifier.heightIn(min = 48.dp)
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("hr_edit_slip_${slip.id}")
                                     ) {
                                         Text("Edit")
                                     }
@@ -312,7 +315,9 @@ fun HrPayrollPhase4Section(
                                 if (canDelete) {
                                     OutlinedButton(
                                         onClick = { onDeletePayroll(slip) },
-                                        modifier = Modifier.heightIn(min = 48.dp)
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("hr_delete_slip_${slip.id}")
                                     ) {
                                         Text("Delete", color = t.dangerInk)
                                     }
@@ -360,17 +365,26 @@ fun HrPayrollPhase4Section(
                             Spacer(Modifier.height(6.dp))
                             KeyValueLine("Advance / Deducted / Balance", "INR ${Phase4Engines.fmtInr(rec.advanceAmount)} / INR ${Phase4Engines.fmtInr(rec.advanceDeducted)} / Bal INR ${Phase4Engines.fmtInr(remaining)}", isMono = true)
                             if (rec.remark.isNotBlank()) KeyValueLine("Remark", rec.remark)
-                            if (canWrite && rec.status != "SETTLED") {
+                            if ((canModify && rec.status != "SETTLED") || canDelete) {
                                 Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = { onSavePayroll(rec.copy(status = "SETTLED", advanceDeducted = rec.advanceAmount)) },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Text("Mark Settled")
+                                    if (canModify && rec.status != "SETTLED") {
+                                        OutlinedButton(
+                                            onClick = { onSavePayroll(rec.copy(status = "SETTLED", advanceDeducted = rec.advanceAmount)) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("hr_settle_upad_${rec.id}")
+                                        ) {
+                                            Text("Mark Settled")
+                                        }
                                     }
                                     if (canDelete) {
-                                        OutlinedButton(onClick = { onDeletePayroll(rec) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                        OutlinedButton(
+                                            onClick = { onDeletePayroll(rec) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("hr_delete_upad_${rec.id}")
+                                        ) {
                                             Text("Delete", color = t.dangerInk)
                                         }
                                     }
@@ -423,21 +437,34 @@ fun HrPayrollPhase4Section(
                             Spacer(Modifier.height(6.dp))
                             KeyValueLine("Leave Dates", "${rec.fromDate} to ${rec.toDate} (Month: ${rec.monthKey})", isMono = true)
                             if (rec.remark.isNotBlank()) KeyValueLine("Reason", rec.remark)
-                            if (isAdmin && rec.status == "PENDING") {
+                            if ((isAdmin && rec.status == "PENDING") || canDelete) {
                                 Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { onSavePayroll(rec.copy(status = "APPROVED")) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                        modifier = Modifier.heightIn(min = 48.dp).testTag("hr_approve_leave_${rec.id}")
-                                    ) {
-                                        Text("Approve Leave")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isAdmin && rec.status == "PENDING") {
+                                        Button(
+                                            onClick = { onSavePayroll(rec.copy(status = "APPROVED")) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("hr_approve_leave_${rec.id}")
+                                        ) {
+                                            Text("Approve Leave")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onSavePayroll(rec.copy(status = "REJECTED")) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("hr_reject_leave_${rec.id}")
+                                        ) {
+                                            Text("Reject", color = t.dangerInk)
+                                        }
                                     }
-                                    OutlinedButton(
-                                        onClick = { onSavePayroll(rec.copy(status = "REJECTED")) },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Text("Reject", color = t.dangerInk)
+                                    if (canDelete) {
+                                        OutlinedButton(
+                                            onClick = { onDeletePayroll(rec) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("hr_delete_leave_${rec.id}")
+                                        ) {
+                                            Text("Delete", color = t.dangerInk)
+                                        }
                                     }
                                 }
                             }

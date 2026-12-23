@@ -20,6 +20,7 @@ import type {
 } from '../types/erp';
 import { parseVoucherLines } from './enterpriseEngines';
 import { buildSignatureAndSealHtml } from './phase3Engines';
+import { nextPayrollDocNo, normalizeErpDateToIso } from './operationsLogEngine';
 
 export interface OrderJobCostRow {
   refNo: string;
@@ -410,10 +411,8 @@ export function calculateMonthlyPayrollBatch(
   const today = todayDisplayDate();
 
   const monthAtt = attendance.filter((a) => {
-    const d = (a.attendanceDate || '').trim();
-    if (d.startsWith(normMonth)) return true;
-    const m = d.match(/^(\d{2})-(\d{2})-(\d{4})$/);
-    return m ? `${m[3]}-${m[2]}` === normMonth : false;
+    const iso = normalizeErpDateToIso(a.attendanceDate);
+    return iso ? iso.slice(0, 7) === normMonth : false;
   });
 
   const openUpadMap = new Map<string, number>();
@@ -430,6 +429,8 @@ export function calculateMonthlyPayrollBatch(
   );
 
   const baseRegex = /Base INR\s*([0-9]+(?:\.[0-9]+)?)/i;
+
+  const workingPayroll = [...existingPayroll];
 
   return activeEmps.map((emp, idx) => {
     const empKey = (emp.empCode || emp.name).trim().toLowerCase();
@@ -496,9 +497,10 @@ export function calculateMonthlyPayrollBatch(
         ? `No attendance/paid leave logged for ${normMonth} — enter explicit payable days (Base INR ${monthlyBase})`
         : `Auto-generated for ${normMonth} | Present:${presentDays} PaidLeave:${paidLeaveDays} (Base INR ${monthlyBase})`;
 
-    return {
+    const docNo = nextPayrollDocNo('SAL', normMonth, workingPayroll);
+    const generated: Omit<PayrollRecord, 'id' | 'memberUids' | 'createdBy'> = {
       recordType: 'PAYROLL_SLIP',
-      docNo: `SAL/${normMonth}/${String(idx + 1).padStart(3, '0')}`,
+      docNo,
       monthKey: normMonth,
       recordDate: today,
       empCode: emp.empCode || `EMP-${idx + 1}`,
@@ -527,6 +529,8 @@ export function calculateMonthlyPayrollBatch(
       status: 'GENERATED',
       remark,
     };
+    workingPayroll.push({ ...generated, id: `tmp_${idx}`, memberUids: [], createdBy: '' });
+    return generated;
   });
 }
 

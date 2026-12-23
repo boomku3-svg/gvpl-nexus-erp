@@ -624,7 +624,7 @@ object GvplUserCatalog {
         "machine_downtime" -> "Maintenance"
         "qc_records", "qa_compliance_records", "valve_serials", "capa_records", "ibr_mtcs", "ibr_logs", "ibr_moves", "ibr_orders" -> "Quality & NDT"
         "dispatches", "sales_docs", "crm_and_service_records" -> "Packing & Dispatch"
-        "finance_vouchers", "factory_expenses", "banking_compliance_records" -> "Account Master"
+        "finance_vouchers", "factory_expenses", "banking_compliance_records", "payroll_records" -> "Account Master"
         else -> "Configuration"
     }
 

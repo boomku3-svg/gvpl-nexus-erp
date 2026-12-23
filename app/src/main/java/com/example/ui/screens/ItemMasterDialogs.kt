@@ -1142,14 +1142,14 @@ private fun BomLineEditorSection(
                                 color = t.accentPrimary,
                                 modifier = Modifier.width(58.dp)
                             )
-                            Row(modifier = Modifier.width(80.dp), horizontalArrangement = Arrangement.End) {
+                            Row(modifier = Modifier.width(96.dp), horizontalArrangement = Arrangement.End) {
                                 IconButton(
                                     onClick = {
                                         editingIdx = idx
                                         editingItemName = line.itemName
                                         editingQty = ErpFormatters.qty(line.qty)
                                     },
-                                    modifier = Modifier.size(40.dp).testTag("${testTagPrefix}_edit_$idx")
+                                    modifier = Modifier.size(48.dp).testTag("${testTagPrefix}_edit_$idx")
                                 ) {
                                     Icon(GvplIcons.EditPen, contentDescription = "Edit BOM row", tint = t.warningInk, modifier = Modifier.size(16.dp))
                                 }
@@ -1158,7 +1158,7 @@ private fun BomLineEditorSection(
                                         if (editingIdx == idx) editingIdx = null
                                         onUpdateLines(bomLines.filterIndexed { i, _ -> i != idx })
                                     },
-                                    modifier = Modifier.size(40.dp).testTag("${testTagPrefix}_del_$idx")
+                                    modifier = Modifier.size(48.dp).testTag("${testTagPrefix}_del_$idx")
                                 ) {
                                     Icon(GvplIcons.TrashDelete, contentDescription = "Remove BOM item", tint = t.dangerInk, modifier = Modifier.size(16.dp))
                                 }

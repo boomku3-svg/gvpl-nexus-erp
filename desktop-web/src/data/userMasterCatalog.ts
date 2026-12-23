@@ -557,6 +557,7 @@ export function collectionToModuleKey(collectionName: string): string {
     case 'finance_vouchers':
     case 'factory_expenses':
     case 'banking_compliance_records':
+    case 'payroll_records':
       return 'Account Master';
     case 'bom_definitions':
       return 'Item Master';

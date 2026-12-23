@@ -21,9 +21,12 @@ import com.example.data.AiLearningCategory
 import com.example.data.AiLearningLocalCache
 import com.example.data.AiLearningRuleRecord
 import com.example.data.AiPersonaVibe
+import com.example.data.AiSettingsEngine
 import com.example.data.AiSettingsRepository
 import com.example.data.AiSettingsState
 import com.example.data.AiTestResult
+import com.example.data.ResolvedAiStatus
+import com.example.data.RuleImportCandidate
 import com.example.data.OfflineBrainInput
 import com.example.data.OfflineErpBrain
 import com.example.data.AlertSeverity
@@ -79,6 +82,7 @@ import com.example.data.ItemCountersSync
 import com.example.data.ItemRecord
 import com.example.data.LegacyFeatureFlags
 import com.example.data.MachineDowntimeRecord
+import com.example.data.OperationsLogEngine
 import com.example.data.OutsourceChallanRecord
 import com.example.data.BankingComplianceRecord
 import com.example.data.CrmServiceRecord
@@ -448,6 +452,15 @@ class ErpViewModel(
     val sharedAiConfig: StateFlow<SharedAiConfig?> = repository.observeSharedAiConfig()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
+    // Admin-only shared API key vault (never observed for non-admin staff to avoid PERMISSION_DENIED)
+    val adminSharedAiKey: StateFlow<String> = _session
+        .map { it.isAdmin }
+        .distinctUntilChanged()
+        .flatMapLatest { isAdmin ->
+            if (isAdmin) repository.observeAdminAiKey() else flowOf("")
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "")
+
     val legacyFlags: StateFlow<LegacyFeatureFlags> = sharedAiConfig
         .let { flow ->
             combine(flow, _session) { cfg, _ -> cfg?.legacyFeatureFlags ?: LegacyFeatureFlags() }
@@ -607,7 +620,9 @@ class ErpViewModel(
     val allDispatches: StateFlow<List<DispatchRecord>> = repository.observeDispatches().safeListState().filterNotPending("dispatches") { it.id }
     val allShiftAttendance: StateFlow<List<ShiftAttendanceRecord>> = repository.observeShiftAttendance().safeListState().filterNotPending("shift_attendance") { it.id }
     val allMachineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState().filterNotPending("machine_downtime") { it.id }
-    val auditLogs: StateFlow<List<AuditLogRecord>> = repository.observeAuditLogs().safeListState()
+    val auditLogs: StateFlow<List<AuditLogRecord>> = repository.observeAuditLogs()
+        .map { OperationsLogEngine.sortAuditLogsNewestFirst(it) }
+        .safeListState()
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val teamMessages: StateFlow<List<TeamMessageRecord>> = _session
         .map { s ->
@@ -1058,12 +1073,29 @@ class ErpViewModel(
     val aiSettings: StateFlow<AiSettingsState> = aiRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AiSettingsState())
 
-    val effectiveAiCredentials: StateFlow<ResolvedAiCredentials> = combine(aiSettings, sharedAiConfig) { local, shared ->
-        aiRepository.resolveEffectiveCredentials(local, shared)
+    val effectiveAiCredentials: StateFlow<ResolvedAiCredentials> = combine(
+        aiSettings,
+        sharedAiConfig,
+        adminSharedAiKey
+    ) { local, shared, adminKey ->
+        aiRepository.resolveEffectiveCredentials(local, shared, adminKey)
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000L),
         ResolvedAiCredentials("", ErpConstants.AI_MODELS.first(), "Firebase AI Logic (Built-in)", useFirebaseAi = true)
+    )
+
+    val aiSettingsStatus: StateFlow<ResolvedAiStatus> = combine(
+        aiSettings,
+        sharedAiConfig,
+        adminSharedAiKey,
+        _session
+    ) { local, shared, adminKey, sess ->
+        AiSettingsEngine.evaluateStatus(local, shared, adminKey, sess.isAdmin)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        AiSettingsEngine.evaluateStatus(AiSettingsState(), null, "", false)
     )
 
     private val _aiTestResult = MutableStateFlow<AiTestResult?>(null)
@@ -1071,6 +1103,12 @@ class ErpViewModel(
 
     private val _aiTesting = MutableStateFlow(false)
     val aiTesting: StateFlow<Boolean> = _aiTesting.asStateFlow()
+
+    private val _aiWorkspaceTestResult = MutableStateFlow<AiTestResult?>(null)
+    val aiWorkspaceTestResult: StateFlow<AiTestResult?> = _aiWorkspaceTestResult.asStateFlow()
+
+    private val _aiWorkspaceTesting = MutableStateFlow(false)
+    val aiWorkspaceTesting: StateFlow<Boolean> = _aiWorkspaceTesting.asStateFlow()
 
     private val _aiMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
     val aiMessages: StateFlow<List<AiChatMessage>> = _aiMessages.asStateFlow()
@@ -1437,6 +1475,12 @@ class ErpViewModel(
         return v
     }
 
+    fun requestSalesQuotationFromDraft(draft: SalesDocRecord) {
+        _pendingSalesPrefill.value = draft
+        _activeDestination.value = ErpDestination.SALES
+        showMessage("Draft quotation opened in Sales Quotations.")
+    }
+
     fun requestSamplePrcFromEnquiry(
         enquiry: SalesDocRecord,
         itemName: String,
@@ -1555,6 +1599,53 @@ class ErpViewModel(
         val s = _session.value
         return GvplUserCatalog.canPerformModuleAction(s.member, s.isAdmin, module, 'A')
     }
+
+    fun canCurrentUserWriteAttendance(): Boolean {
+        val s = _session.value
+        return s.isAdmin || canCurrentUserWrite("Production") || canCurrentUserWrite("User Master")
+    }
+
+    fun canCurrentUserModifyAttendance(): Boolean {
+        val s = _session.value
+        return s.isAdmin || canCurrentUserModify("Production") || canCurrentUserModify("User Master")
+    }
+
+    fun canCurrentUserDeleteAttendance(): Boolean = _session.value.isAdmin
+
+    fun canCurrentUserWriteDowntime(): Boolean {
+        val s = _session.value
+        return s.isAdmin || canCurrentUserWrite("Maintenance") || canCurrentUserWrite("Production")
+    }
+
+    fun canCurrentUserModifyDowntime(): Boolean {
+        val s = _session.value
+        return s.isAdmin || canCurrentUserModify("Maintenance") || canCurrentUserModify("Production")
+    }
+
+    fun canCurrentUserDeleteDowntime(): Boolean {
+        val s = _session.value
+        return s.isAdmin || canCurrentUserDelete("Maintenance")
+    }
+
+    fun canCurrentUserWriteHrPayroll(): Boolean {
+        val s = _session.value
+        return s.isAdmin ||
+            canCurrentUserWrite("User Master") ||
+            canCurrentUserWrite("Account Master") ||
+            canCurrentUserWrite("Configuration") ||
+            GvplUserCatalog.hasPermission(s.member, s.isAdmin, "gen:hr:payroll", 'W')
+    }
+
+    fun canCurrentUserModifyHrPayroll(): Boolean {
+        val s = _session.value
+        return s.isAdmin ||
+            canCurrentUserModify("User Master") ||
+            canCurrentUserModify("Account Master") ||
+            canCurrentUserModify("Configuration") ||
+            GvplUserCatalog.hasPermission(s.member, s.isAdmin, "gen:hr:payroll", 'M')
+    }
+
+    fun canCurrentUserDeleteHrPayroll(): Boolean = _session.value.isAdmin
 
     fun isReadOnlySession(): Boolean {
         val s = _session.value
@@ -6452,12 +6543,52 @@ class ErpViewModel(
         }
     }
 
-    fun deleteAiLearningRule(docId: String) {
-        val ruleTitle = _localCachedLearningRules.value.firstOrNull { it.id == docId }?.title
-            ?: aiLearningRules.value.firstOrNull { it.id == docId }?.title
-            ?: "AI learning rule"
+    fun importAiLearningRules(
+        candidates: List<RuleImportCandidate>,
+        overwriteDuplicates: Boolean,
+        onDone: (Int, Int) -> Unit = { _, _ -> }
+    ) {
+        if (candidates.isEmpty()) {
+            onDone(0, 0)
+            return
+        }
+        val actor = _session.value.member?.displayName?.ifBlank { _session.value.member?.email.orEmpty() }
+            ?.ifBlank { "Workspace User" } ?: "Workspace User"
+        viewModelScope.launch {
+            var imported = 0
+            var skipped = 0
+            val cacheMutable = _localCachedLearningRules.value.toMutableList()
+            candidates.forEachIndexed { idx, candidate ->
+                if (candidate.isDuplicate && !overwriteDuplicates) {
+                    skipped++
+                    return@forEachIndexed
+                }
+                val normalized = candidate.record.copy(
+                    id = if (candidate.isDuplicate) candidate.existingId else "",
+                    recordType = "RULE",
+                    updatedByName = actor,
+                    createdByName = candidate.record.createdByName.ifBlank { actor }
+                )
+                val res = repository.saveAiLearningRule(normalized, actorName = actor)
+                val savedId = res.getOrElse { "local_${System.currentTimeMillis()}_$idx" }
+                cacheMutable.removeAll { it.id == savedId || (candidate.isDuplicate && it.id == candidate.existingId) }
+                cacheMutable.add(normalized.copy(id = savedId))
+                imported++
+            }
+            _localCachedLearningRules.value = cacheMutable
+            aiRepository.saveCachedLearningRules(cacheMutable)
+            showMessage("Imported $imported rule(s) into AI memory${if (skipped > 0) " ($skipped duplicate(s) skipped)" else ""}.")
+            onDone(imported, skipped)
+        }
+    }
+
+    fun deleteAiLearningRule(docId: String, labelOverride: String? = null) {
+        val targetRecord = _localCachedLearningRules.value.firstOrNull { it.id == docId }
+            ?: aiLearningRules.value.firstOrNull { it.id == docId }
+        val isFeedback = targetRecord?.recordType == "FEEDBACK"
+        val ruleTitle = labelOverride ?: targetRecord?.title ?: if (isFeedback) "feedback entry" else "AI learning rule"
         requestConfirm(
-            title = "Delete AI Rule?",
+            title = if (isFeedback) "Delete Feedback Log?" else "Delete AI Rule?",
             message = "Are you sure you want to delete \"$ruleTitle\"?",
             confirmLabel = "Yes, Delete",
             cancelLabel = "No, Cancel",
@@ -6467,14 +6598,41 @@ class ErpViewModel(
             _localCachedLearningRules.value = nextLocal
             aiRepository.saveCachedLearningRules(nextLocal)
             if (docId.startsWith("local_")) {
-                showMessage("Removed learning rule.")
+                showMessage(if (isFeedback) "Removed feedback log." else "Removed learning rule.")
                 return@requestConfirm
             }
             viewModelScope.launch {
                 repository.deleteAiLearningRule(docId).fold(
-                    onSuccess = { showMessage("Deleted AI learning rule.") },
+                    onSuccess = { showMessage(if (isFeedback) "Deleted feedback log." else "Deleted AI learning rule.") },
                     onFailure = { showMessage("Removed locally (cloud sync failed: ${it.localizedMessage})") }
                 )
+            }
+        }
+    }
+
+    fun clearAiFeedbackLogs() {
+        val feedbackItems = aiLearningRules.value.filter { it.recordType == "FEEDBACK" }
+        if (feedbackItems.isEmpty()) {
+            showMessage("No feedback logs to clear.")
+            return
+        }
+        requestConfirm(
+            title = "Clear All Feedback Logs?",
+            message = "Remove ${feedbackItems.size} feedback signal(s)? Your active SOP rules will not be affected.",
+            confirmLabel = "Yes, Clear Logs",
+            cancelLabel = "No, Cancel",
+            tone = ConfirmTone.DANGER
+        ) {
+            val feedbackIds = feedbackItems.map { it.id }.toSet()
+            val nextLocal = _localCachedLearningRules.value.filterNot { it.id in feedbackIds }
+            _localCachedLearningRules.value = nextLocal
+            aiRepository.saveCachedLearningRules(nextLocal)
+            viewModelScope.launch {
+                var removed = 0
+                feedbackItems.filterNot { it.id.startsWith("local_") }.forEach { rec ->
+                    if (repository.deleteAiLearningRule(rec.id).isSuccess) removed++
+                }
+                showMessage("Cleared ${feedbackIds.size} feedback log(s)${if (removed > 0) " ($removed synced)" else ""}.")
             }
         }
     }
@@ -6508,8 +6666,17 @@ class ErpViewModel(
             helpfulCount = if (helpful) 1L else 0L,
             unhelpfulCount = if (helpful) 0L else 1L
         )
+        val localId = "local_fb_${System.currentTimeMillis()}"
+        val cachedWithFb = _localCachedLearningRules.value + feedbackRecord.copy(id = localId, createdByName = actor, updatedByName = actor)
+        _localCachedLearningRules.value = cachedWithFb
+        aiRepository.saveCachedLearningRules(cachedWithFb)
         viewModelScope.launch {
-            repository.saveAiLearningRule(feedbackRecord, actorName = actor)
+            repository.saveAiLearningRule(feedbackRecord, actorName = actor).onSuccess { savedId ->
+                val synced = _localCachedLearningRules.value.filterNot { it.id == localId || it.id == savedId } +
+                    feedbackRecord.copy(id = savedId, createdByName = actor, updatedByName = actor)
+                _localCachedLearningRules.value = synced
+                aiRepository.saveCachedLearningRules(synced)
+            }
         }
         showMessage(if (helpful) "Marked helpful in AI learning memory." else "Feedback noted — tap Teach AI to add a permanent correction.")
     }
@@ -6553,6 +6720,11 @@ class ErpViewModel(
             showMessage("Only Workspace Admins can update Shared Workspace AI Key.")
             return
         }
+        val keyCheck = AiSettingsEngine.validateApiKeyFormat(sharedApiKey)
+        if (!keyCheck.isBlank && !keyCheck.isValid) {
+            showMessage("Workspace key rejected: ${keyCheck.message}")
+            return
+        }
         viewModelScope.launch {
             val current = sharedAiConfig.value ?: SharedAiConfig()
             val actor = _session.value.member?.displayName ?: "Admin"
@@ -6563,11 +6735,18 @@ class ErpViewModel(
                     workspaceKeyEnabled = workspaceKeyEnabled,
                     aiAgentEnabled = aiAgentEnabled
                 ),
-                updatedByName = actor
+                updatedByName = actor,
+                saveSecretToAdminVault = true
             ).fold(
                 onSuccess = {
-                    showMessage("Saved Shared Workspace AI Config to Firestore.")
-                    repository.recordAuditLog("AI Settings", "SETTINGS", "ai_config/main", "Updated workspace AI config (sharedKeyEnabled=$workspaceKeyEnabled)")
+                    val masked = AiSettingsEngine.maskApiKey(sharedApiKey)
+                    showMessage("Saved Workspace AI defaults (public) & Admin Key vault ($masked).")
+                    repository.recordAuditLog(
+                        "AI Settings",
+                        "SETTINGS",
+                        "ai_config/main",
+                        "Updated workspace AI config (sharedKeyEnabled=$workspaceKeyEnabled, key=$masked, model=${defaultModel.ifBlank { ErpConstants.AI_MODELS.first() }})"
+                    )
                 },
                 onFailure = { showMessage("Failed to save Workspace AI Config: ${it.localizedMessage}") }
             )
@@ -6584,7 +6763,8 @@ class ErpViewModel(
             val actor = _session.value.member?.displayName ?: "Admin"
             repository.saveSharedAiConfig(
                 current.copy(legacyFeatureFlags = flags),
-                updatedByName = actor
+                updatedByName = actor,
+                saveSecretToAdminVault = false
             ).fold(
                 onSuccess = {
                     showMessage("Saved Legacy Feature toggles to Firestore.")
@@ -6592,6 +6772,27 @@ class ErpViewModel(
                 },
                 onFailure = { showMessage("Legacy toggle save failed: ${it.localizedMessage}") }
             )
+        }
+    }
+
+    fun clearAiTestResult() {
+        _aiTestResult.value = null
+    }
+
+    fun clearWorkspaceAiTestResult() {
+        _aiWorkspaceTestResult.value = null
+    }
+
+    fun requestClearAiApiKey(onCleared: () -> Unit = {}) {
+        requestConfirm(
+            title = "Clear Personal Gemini Key?",
+            message = "This removes your personal API key from this device only. Built-in Firebase AI Logic remains available in Auto / Firebase AI mode.",
+            confirmLabel = "Yes, Clear Key",
+            cancelLabel = "No, Keep Key",
+            tone = ConfirmTone.DANGER
+        ) {
+            clearAiApiKey()
+            onCleared()
         }
     }
 
@@ -6603,14 +6804,33 @@ class ErpViewModel(
         }
     }
 
+    /** Non-destructive draft test — never overwrites saved settings. */
     fun testAiConnection(apiKey: String, model: String, forceFirebaseAi: Boolean = false) {
         viewModelScope.launch {
             _aiTesting.value = true
-            val resolved = effectiveAiCredentials.value
-            val useFb = forceFirebaseAi || (apiKey.isBlank() && resolved.useFirebaseAi)
-            val effectiveKey = if (useFb) "" else apiKey.trim().ifBlank { resolved.apiKey }
-            _aiTestResult.value = aiRepository.testConnection(effectiveKey, model, useFirebaseAi = useFb)
+            _aiTestResult.value = aiRepository.testConnection(
+                apiKey = if (forceFirebaseAi) "" else apiKey.trim(),
+                model = model,
+                useFirebaseAi = forceFirebaseAi
+            )
             _aiTesting.value = false
+        }
+    }
+
+    /** Separate non-destructive test for the Admin Workspace Shared Key draft. */
+    fun testWorkspaceAiConnection(sharedApiKey: String, model: String) {
+        if (!_session.value.isAdmin) {
+            _aiWorkspaceTestResult.value = AiTestResult(false, "Admin role required to test the Workspace Shared Key.")
+            return
+        }
+        viewModelScope.launch {
+            _aiWorkspaceTesting.value = true
+            _aiWorkspaceTestResult.value = aiRepository.testConnection(
+                apiKey = sharedApiKey.trim(),
+                model = model,
+                useFirebaseAi = false
+            )
+            _aiWorkspaceTesting.value = false
         }
     }
 
@@ -7047,36 +7267,159 @@ class ErpViewModel(
 
     // --- SHIFT ATTENDANCE, MACHINE DOWNTIME, AUDIT LOGS & FULL BACKUP ---
 
-    fun saveShiftAttendance(record: ShiftAttendanceRecord) {
-        if (!requireModuleAction("Production", if (record.id.isBlank()) 'W' else 'M')) return
+    fun saveShiftAttendance(
+        record: ShiftAttendanceRecord,
+        onSuccessCallback: (() -> Unit)? = null
+    ) {
+        val isCreate = record.id.isBlank()
+        val allowed = if (isCreate) canCurrentUserWriteAttendance() else canCurrentUserModifyAttendance()
+        if (!allowed) {
+            showMessage("Read-Only / Access Denied: You do not have permission to ${if (isCreate) "create" else "modify"} Shift Attendance.")
+            return
+        }
+        val statusUpper = record.status.trim().uppercase(Locale.US).ifBlank { "PRESENT" }
+        val normalizedDate = OperationsLogEngine.normalizeErpDateToDmy(record.attendanceDate)
+            .ifBlank { record.attendanceDate.trim() }
+        val normalized = record.copy(
+            attendanceDate = normalizedDate,
+            empCode = record.empCode.trim().ifBlank { "EMP" },
+            employeeName = record.employeeName.trim(),
+            department = record.department.trim().ifBlank { "Production" },
+            shift = record.shift.trim(),
+            checkInTime = if (statusUpper == "ABSENT") "" else record.checkInTime.trim(),
+            checkOutTime = if (statusUpper == "ABSENT") "" else record.checkOutTime.trim(),
+            overtimeHours = if (statusUpper == "ABSENT") 0.0 else record.overtimeHours.coerceAtLeast(0.0),
+            machineName = record.machineName.trim(),
+            status = statusUpper,
+            remark = record.remark.trim()
+        )
+        val validation = OperationsLogEngine.validateShiftAttendance(
+            record = normalized,
+            existingRecords = allShiftAttendance.value,
+            editingId = record.id.takeIf { it.isNotBlank() },
+            configMasters = configMasters.value
+        )
+        if (!validation.valid) {
+            showMessage(validation.errors.firstOrNull() ?: "Invalid shift attendance entry.")
+            return
+        }
         viewModelScope.launch {
             val updates = mapOf(
-                "attendanceDate" to record.attendanceDate,
-                "empCode" to record.empCode,
-                "employeeName" to record.employeeName,
-                "department" to record.department,
-                "shift" to record.shift,
-                "checkInTime" to record.checkInTime,
-                "checkOutTime" to record.checkOutTime,
-                "overtimeHours" to record.overtimeHours,
-                "machineName" to record.machineName,
-                "status" to record.status,
-                "remark" to record.remark
+                "attendanceDate" to normalized.attendanceDate,
+                "empCode" to normalized.empCode,
+                "employeeName" to normalized.employeeName,
+                "department" to normalized.department,
+                "shift" to normalized.shift,
+                "checkInTime" to normalized.checkInTime,
+                "checkOutTime" to normalized.checkOutTime,
+                "overtimeHours" to normalized.overtimeHours,
+                "machineName" to normalized.machineName,
+                "status" to normalized.status,
+                "remark" to normalized.remark
             )
-            val isCreate = record.id.isBlank()
-            repository.saveDocument("shift_attendance", record.id.ifBlank { null }, { u, m -> record.toCreateMap(u, m) }, updates)
+            repository.saveDocument("shift_attendance", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
                 .fold(
                     onSuccess = {
-                        showMessage("Saved attendance for ${record.employeeName} (${record.status})")
+                        showMessage("Saved attendance for ${normalized.employeeName} (${normalized.status})")
                         repository.recordAuditLog(
                             module = "Shift Attendance",
                             action = if (isCreate) "CREATE" else "UPDATE",
-                            docRef = record.empCode,
-                            summary = "${record.employeeName} marked ${record.status} (${record.shift}, OT ${record.overtimeHours}h)"
+                            docRef = "${normalized.empCode} (${normalized.attendanceDate})",
+                            summary = "${normalized.employeeName} marked ${normalized.status} (${normalized.shift}, OT ${normalized.overtimeHours}h)"
                         )
+                        onSuccessCallback?.invoke()
                     },
                     onFailure = { showMessage("Attendance save failed: ${it.localizedMessage}") }
                 )
+        }
+    }
+
+    fun saveShiftAttendanceBatch(
+        records: List<ShiftAttendanceRecord>,
+        onSuccessCallback: ((Int) -> Unit)? = null
+    ) {
+        if (!canCurrentUserWriteAttendance()) {
+            showMessage("Read-Only / Access Denied: You do not have permission to create Shift Attendance.")
+            return
+        }
+        if (records.isEmpty()) {
+            showMessage("Select at least one employee to log shift attendance.")
+            return
+        }
+        val normalizedList = mutableListOf<ShiftAttendanceRecord>()
+        val workingExisting = allShiftAttendance.value.toMutableList()
+        for (raw in records) {
+            val statusUpper = raw.status.trim().uppercase(Locale.US).ifBlank { "PRESENT" }
+            val normDate = OperationsLogEngine.normalizeErpDateToDmy(raw.attendanceDate).ifBlank { raw.attendanceDate.trim() }
+            val norm = raw.copy(
+                id = "",
+                attendanceDate = normDate,
+                empCode = raw.empCode.trim().ifBlank { "EMP" },
+                employeeName = raw.employeeName.trim(),
+                department = raw.department.trim().ifBlank { "Production" },
+                shift = raw.shift.trim(),
+                checkInTime = if (statusUpper == "ABSENT") "" else raw.checkInTime.trim(),
+                checkOutTime = if (statusUpper == "ABSENT") "" else raw.checkOutTime.trim(),
+                overtimeHours = if (statusUpper == "ABSENT") 0.0 else raw.overtimeHours.coerceAtLeast(0.0),
+                machineName = raw.machineName.trim(),
+                status = statusUpper,
+                remark = raw.remark.trim().ifBlank { "Bulk Shift Roster" }
+            )
+            val check = OperationsLogEngine.validateShiftAttendance(
+                record = norm,
+                existingRecords = workingExisting,
+                editingId = null,
+                configMasters = configMasters.value
+            )
+            if (!check.valid) {
+                showMessage("${norm.employeeName}: ${check.errors.firstOrNull() ?: "Invalid entry"}")
+                return
+            }
+            normalizedList += norm
+            workingExisting += norm.copy(id = "batch_${workingExisting.size}")
+        }
+        viewModelScope.launch {
+            var savedCount = 0
+            for (norm in normalizedList) {
+                repository.saveDocument("shift_attendance", null, { u, m -> norm.toCreateMap(u, m) }, emptyMap())
+                    .onSuccess { savedCount++ }
+            }
+            if (savedCount > 0) {
+                val first = normalizedList.first()
+                showMessage("Saved $savedCount shift attendance log(s) for ${first.shift} (${first.attendanceDate}).")
+                repository.recordAuditLog(
+                    module = "Shift Attendance",
+                    action = "CREATE",
+                    docRef = "${first.shift} (${first.attendanceDate})",
+                    summary = "Bulk roster logged for $savedCount employee(s)"
+                )
+                onSuccessCallback?.invoke(savedCount)
+            } else {
+                showMessage("Bulk roster save failed.")
+            }
+        }
+    }
+
+    fun deleteShiftAttendance(record: ShiftAttendanceRecord) {
+        if (!canCurrentUserDeleteAttendance()) {
+            showMessage("Access Denied: Only Admin can delete Shift Attendance records.")
+            return
+        }
+        if (record.id.isBlank()) return
+        val label = "${record.employeeName} (${record.attendanceDate})"
+        scheduleDeferredDelete("shift_attendance", record.id, label) {
+            repository.deleteDocument("shift_attendance", record.id).fold(
+                onSuccess = {
+                    showMessage("Deleted attendance entry for $label")
+                    repository.recordAuditLog(
+                        module = "Shift Attendance",
+                        action = "DELETE",
+                        docRef = record.empCode.ifBlank { record.employeeName },
+                        summary = "Deleted ${record.shift} attendance on ${record.attendanceDate}"
+                    )
+                },
+                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+            )
         }
     }
 
@@ -7084,7 +7427,12 @@ class ErpViewModel(
         record: MachineDowntimeRecord,
         onSuccessCallback: (() -> Unit)? = null
     ) {
-        if (!requireModuleAction("Maintenance", if (record.id.isBlank()) 'W' else 'M')) return
+        val isCreate = record.id.isBlank()
+        val allowed = if (isCreate) canCurrentUserWriteDowntime() else canCurrentUserModifyDowntime()
+        if (!allowed) {
+            showMessage("Read-Only / Access Denied: You do not have permission to ${if (isCreate) "create" else "modify"} Maintenance / Breakdown records.")
+            return
+        }
         val catalog = com.example.data.GvplMaintenanceCatalog
         val validator = com.example.data.MaintenanceValidation
         val normalizedType = catalog.effectiveRecordType(record)
@@ -7199,7 +7547,10 @@ class ErpViewModel(
     }
 
     fun deleteMachineDowntime(record: MachineDowntimeRecord) {
-        if (!requireModuleAction("Maintenance", 'D')) return
+        if (!canCurrentUserDeleteDowntime()) {
+            showMessage("Read-Only / Access Denied: You do not have permission to delete records in Maintenance.")
+            return
+        }
         if (record.id.isBlank()) return
         scheduleDeferredDelete("machine_downtime", record.id, record.logNo.ifBlank { record.machineName }) {
             repository.deleteDocument("machine_downtime", record.id)
@@ -9267,8 +9618,22 @@ class ErpViewModel(
     }
 
     fun savePayrollRecord(rec: PayrollRecord) {
-        val action = if (rec.id.isBlank()) 'W' else 'M'
-        if (!requireModuleAction("User Master", action) && !requireModuleAction("Account Master", action)) return
+        val isCreate = rec.id.isBlank()
+        val allowed = if (isCreate) canCurrentUserWriteHrPayroll() else canCurrentUserModifyHrPayroll()
+        if (!allowed) {
+            showMessage("Read-Only / Access Denied: You do not have permission to ${if (isCreate) "create" else "modify"} HR Payroll records.")
+            return
+        }
+        val prevRec = if (rec.id.isNotBlank()) payrollRecords.value.firstOrNull { it.id == rec.id } else null
+        val prevStatus = prevRec?.status
+        if (rec.recordType == "LEAVE_ENTRY" &&
+            (rec.status == "APPROVED" || rec.status == "REJECTED") &&
+            rec.status != prevStatus &&
+            !_session.value.isAdmin
+        ) {
+            showMessage("Access Denied: Only Admin can approve or reject leave requests.")
+            return
+        }
         viewModelScope.launch {
             val today = Phase4Engines.todayStr()
             val resolvedMonth = rec.monthKey.ifBlank { Phase4Engines.currentMonthKey() }
@@ -9278,18 +9643,13 @@ class ErpViewModel(
                 "HOLIDAY" -> "HOL"
                 else -> "SAL"
             }
-            val nextSeq = payrollRecords.value
-                .filter { it.recordType == rec.recordType && it.docNo.startsWith("$pref/$resolvedMonth/") }
-                .mapNotNull { it.docNo.substringAfterLast('/').toIntOrNull() }
-                .maxOrNull() ?: 0
             val normalized = rec.copy(
                 docNo = rec.docNo.ifBlank {
-                    "$pref/$resolvedMonth/${(nextSeq + 1).toString().padStart(3, '0')}"
+                    OperationsLogEngine.nextPayrollDocNo(pref, resolvedMonth, payrollRecords.value)
                 },
                 monthKey = resolvedMonth,
                 recordDate = rec.recordDate.ifBlank { today }
             )
-            val prevStatus = payrollRecords.value.firstOrNull { it.id == normalized.id }?.status
             val updates = mapOf(
                 "recordType" to normalized.recordType,
                 "docNo" to normalized.docNo,
@@ -9361,7 +9721,10 @@ class ErpViewModel(
     }
 
     fun deletePayrollRecord(rec: PayrollRecord) {
-        if (!requireModuleAction("User Master", 'D') && !requireModuleAction("Account Master", 'D')) return
+        if (!canCurrentUserDeleteHrPayroll()) {
+            showMessage("Access Denied: Only Admin can delete HR Payroll, Upad, Leave, or Holiday records.")
+            return
+        }
         if (rec.id.isBlank()) return
         scheduleDeferredDelete("payroll_records", rec.id, rec.docNo.ifBlank { rec.employeeName }) {
             repository.deleteDocument("payroll_records", rec.id).fold(
@@ -9372,7 +9735,10 @@ class ErpViewModel(
     }
 
     fun autoGenerateMonthlyPayroll(monthKey: String) {
-        if (!requireModuleAction("User Master", 'W') && !requireModuleAction("Account Master", 'W')) return
+        if (!canCurrentUserWriteHrPayroll()) {
+            showMessage("Read-Only / Access Denied: You do not have permission to generate monthly payroll.")
+            return
+        }
         viewModelScope.launch {
             val generated = Phase4Engines.calculateMonthlyPayrollBatch(
                 monthKey = monthKey,

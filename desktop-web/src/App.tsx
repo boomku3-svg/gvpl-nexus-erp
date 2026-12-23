@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 import { ErpProvider, useErp, useErpToasts } from './context/ErpContext';
 import { AuthGate } from './components/AuthGate';
+import { AppLockPinGateWeb } from './components/PinLockWebModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GvplDostEmblem } from './components/GvplDostEmblem';
 import { ExplainSectionModal } from './components/ExplainSectionModal';
@@ -180,6 +181,10 @@ const ErpWorkspaceShell: React.FC = () => {
     setPackingDispatchSubSection,
     commandPaletteOpen,
     setCommandPaletteOpen,
+    webAppSettings,
+    updateWebAppSettings,
+    isPinLocked,
+    unlockApp,
   } = useErp();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -202,7 +207,12 @@ const ErpWorkspaceShell: React.FC = () => {
   const runUpdateCheck = async (openIfAvailableOnly = false) => {
     setCheckingUpdate(true);
     setUpdateError(null);
-    const res = await checkDesktopUpdate();
+    const res = await checkDesktopUpdate(
+      webAppSettings.githubRepoOwner,
+      webAppSettings.githubRepoName
+    );
+    const stamp = new Date().toLocaleString('en-IN');
+    updateWebAppSettings({ lastCheckedTimestamp: stamp });
     setCheckingUpdate(false);
     const isSkipped =
       res.hasUpdate && res.manifest
@@ -222,14 +232,14 @@ const ErpWorkspaceShell: React.FC = () => {
     }
   };
 
-  // Silent update check 4 seconds after entering workspace
+  // Silent update check 4 seconds after entering workspace (only when enabled)
   useEffect(() => {
-    if (accessStatus !== 'ACTIVE') return;
+    if (accessStatus !== 'ACTIVE' || !webAppSettings.autoCheckUpdates) return;
     const t = window.setTimeout(() => {
       void runUpdateCheck(true);
     }, 4000);
     return () => window.clearTimeout(t);
-  }, [accessStatus]);
+  }, [accessStatus, webAppSettings.autoCheckUpdates]);
 
   // Global Ctrl+K / Cmd+K Smart Command Palette shortcut & AI QR Lookup event
   useEffect(() => {
@@ -250,6 +260,20 @@ const ErpWorkspaceShell: React.FC = () => {
 
   if (accessStatus !== 'ACTIVE') {
     return <AuthGate />;
+  }
+
+  if (isPinLocked && webAppSettings.pinLockEnabled && webAppSettings.pinHash) {
+    return (
+      <AppLockPinGateWeb
+        expectedPinHash={webAppSettings.pinHash}
+        onUnlocked={unlockApp}
+        onEmergencySignOut={() => {
+          updateWebAppSettings({ pinLockEnabled: false });
+          unlockApp();
+          void signOutUser();
+        }}
+      />
+    );
   }
 
   const visibleNavItems = NAV_ITEMS.filter((n) => canAccessModule(n.id));
