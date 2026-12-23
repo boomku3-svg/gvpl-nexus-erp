@@ -3,7 +3,11 @@ package com.example.viewmodel
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.util.Base64
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -39,11 +43,16 @@ import com.example.data.CloudStorageManager
 import com.example.data.CloudSyncBadgeState
 import com.example.data.CloudSyncLevel
 import com.example.data.CloudSyncParity
+import com.example.data.CollectionIntegrityCheck
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.ConfigurationValidation
+import com.example.data.ConnectionProbeStatus
+import com.example.data.ConnectionTestResult
 import com.example.data.CustomFirebaseConfig
 import com.example.data.DashboardMetrics
+import com.example.data.DatabaseProviderType
+import com.example.data.DecryptedStorageConfigBundle
 import com.example.data.MonthlySalesInvoicePoint
 import com.example.data.ServerDeleteStatus
 import com.example.data.ServerResyncReport
@@ -64,9 +73,29 @@ import com.example.data.ErpRepository
 import com.example.data.ErpSmartAlert
 import com.example.data.ErpValidation
 import com.example.data.FactoryExpenseRecord
+import com.example.data.FileProviderType
 import com.example.data.GoogleDriveService
+import com.example.data.LiveMirrorStatus
+import com.example.data.MigrationCheckpoint
+import com.example.data.MigrationIntegrityReport
+import com.example.data.OfflineQueueKind
+import com.example.data.OfflineStorageQueueItem
+import com.example.data.OtherCloudProtocol
+import com.example.data.PrivateServerProtocol
+import com.example.data.StorageActivityEntry
+import com.example.data.StorageActivityTone
+import com.example.data.StorageAdapters
+import com.example.data.StorageConnectionProfile
+import com.example.data.StorageDomainCategory
+import com.example.data.StorageOfflineQueue
+import com.example.data.StoragePathBuilder
+import com.example.data.StorageProfileSecrets
+import com.example.data.StorageSyncMode
 import com.example.data.StorageTransferProgress
 import com.example.data.StorageUsageReport
+import com.example.data.UniversalStorageAdminSecrets
+import com.example.data.UniversalStorageEngine
+import com.example.data.UniversalStoragePublicConfig
 import com.example.data.FinancialYearHelper
 import com.example.data.AccountsGstCapabilities
 import com.example.data.AccountsGstValidation
@@ -467,6 +496,130 @@ class ErpViewModel(
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), LegacyFeatureFlags())
         }
 
+    val universalStorageConfig: StateFlow<UniversalStoragePublicConfig> = repository.observeUniversalStorageConfig()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UniversalStoragePublicConfig())
+
+    // Admin-only Private Server & Other Cloud credential vault
+    val universalStorageSecrets: StateFlow<UniversalStorageAdminSecrets> = _session
+        .map { it.isAdmin }
+        .distinctUntilChanged()
+        .flatMapLatest { isAdmin ->
+            if (isAdmin) repository.observeUniversalStorageAdminSecrets() else flowOf(UniversalStorageAdminSecrets())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UniversalStorageAdminSecrets())
+
+    private val _storageConnectionResults = MutableStateFlow<Map<String, ConnectionTestResult>>(emptyMap())
+    val storageConnectionResults: StateFlow<Map<String, ConnectionTestResult>> = _storageConnectionResults.asStateFlow()
+
+    private val _testingConnectionProfileId = MutableStateFlow<String?>(null)
+    val testingConnectionProfileId: StateFlow<String?> = _testingConnectionProfileId.asStateFlow()
+
+    private val _liveMirrorStatus = MutableStateFlow(LiveMirrorStatus())
+    val liveMirrorStatus: StateFlow<LiveMirrorStatus> = _liveMirrorStatus.asStateFlow()
+
+    private val _offlineStorageQueue = MutableStateFlow<List<OfflineStorageQueueItem>>(emptyList())
+    val offlineStorageQueue: StateFlow<List<OfflineStorageQueueItem>> = _offlineStorageQueue.asStateFlow()
+
+    private val _offlineQueueSyncing = MutableStateFlow(false)
+    val offlineQueueSyncing: StateFlow<Boolean> = _offlineQueueSyncing.asStateFlow()
+
+    private val _migrationCheckpoint = MutableStateFlow<MigrationCheckpoint?>(null)
+    val migrationCheckpoint: StateFlow<MigrationCheckpoint?> = _migrationCheckpoint.asStateFlow()
+
+    private val _migrationIntegrityReport = MutableStateFlow<MigrationIntegrityReport?>(null)
+    val migrationIntegrityReport: StateFlow<MigrationIntegrityReport?> = _migrationIntegrityReport.asStateFlow()
+
+    private val _localStorageActivities = MutableStateFlow<List<StorageActivityEntry>>(emptyList())
+
+    private var storageAppContext: Context? = null
+    private var storageConnectivityCallback: ConnectivityManager.NetworkCallback? = null
+    private var storageConnectivityManager: ConnectivityManager? = null
+
+    fun initStorageLocalState(context: Context) {
+        val appCtx = context.applicationContext
+        val firstBind = storageAppContext == null
+        storageAppContext = appCtx
+        _offlineStorageQueue.value = StorageOfflineQueue.getItems(appCtx)
+        _migrationCheckpoint.value = StorageOfflineQueue.getCheckpoint(appCtx)
+        _localStorageActivities.value = StorageOfflineQueue.getLocalActivities(appCtx)
+
+        if (firstBind && storageConnectivityCallback == null) {
+            runCatching {
+                val cm = appCtx.getSystemService(ConnectivityManager::class.java)
+                if (cm != null) {
+                    storageConnectivityManager = cm
+                    val cb = object : ConnectivityManager.NetworkCallback() {
+                        override fun onAvailable(network: Network) {
+                            viewModelScope.launch {
+                                if (_offlineStorageQueue.value.isNotEmpty() && !_offlineQueueSyncing.value) {
+                                    delay(900L)
+                                    flushOfflineStorageQueue(appCtx, manual = false)
+                                }
+                            }
+                        }
+                    }
+                    cm.registerDefaultNetworkCallback(cb)
+                    storageConnectivityCallback = cb
+                }
+            }
+        }
+        if (firstBind && _offlineStorageQueue.value.isNotEmpty()) {
+            viewModelScope.launch {
+                flushOfflineStorageQueue(appCtx, manual = false)
+            }
+        }
+    }
+
+    private fun toFirestoreAuditAction(actionTag: String): String = when (actionTag) {
+        "CONFIG_EXPORT" -> "EXPORT"
+        "SYNC_PULL" -> "RESTORE"
+        "SYNC_PUSH", "QUEUE_FLUSH" -> "TRANSFER"
+        "INTEGRITY_VERIFIED" -> "APPROVE"
+        else -> "SETTINGS"
+    }
+
+    private fun inferActivityTone(actionTag: String, summary: String): StorageActivityTone = when {
+        actionTag == "MIRROR_FAIL" || summary.contains("failed", true) -> StorageActivityTone.DANGER
+        actionTag == "QUEUE_ENQUEUED" || summary.contains("warning", true) -> StorageActivityTone.WARNING
+        actionTag in setOf("MIRROR_RECOVERED", "QUEUE_FLUSH", "INTEGRITY_VERIFIED", "SWITCH", "CONFIG_EXPORT", "CONFIG_IMPORT", "SYNC_PUSH", "SYNC_PULL") -> StorageActivityTone.SUCCESS
+        else -> StorageActivityTone.INFO
+    }
+
+    private fun recordStorageActivity(
+        actionTag: String,
+        targetLabel: String,
+        summary: String,
+        tone: StorageActivityTone = inferActivityTone(actionTag, summary),
+        writeFirestore: Boolean = true,
+        contextOverride: Context? = null
+    ) {
+        val actorName = _session.value.member?.displayName?.ifBlank { "GVPL Admin" }
+            ?: signedInEmail.ifBlank { "GVPL Admin" }
+        val ts = StorageOfflineQueue.nowTimestamp()
+        val entry = StorageActivityEntry(
+            id = "st_${System.currentTimeMillis()}_${(100..999).random()}",
+            timestamp = ts,
+            actorName = actorName,
+            action = actionTag,
+            targetLabel = targetLabel.take(80),
+            summary = summary.take(260),
+            tone = tone
+        )
+        val ctx = contextOverride?.applicationContext ?: storageAppContext
+        if (ctx != null) {
+            _localStorageActivities.value = StorageOfflineQueue.appendLocalActivity(ctx, entry)
+        } else {
+            _localStorageActivities.value = (listOf(entry) + _localStorageActivities.value).take(50)
+        }
+        if (writeFirestore) {
+            viewModelScope.launch {
+                val safeAction = toFirestoreAuditAction(actionTag)
+                val safeDocRef = "[$actionTag] $targetLabel".take(105)
+                repository.recordAuditLog("Cloud Storage", safeAction, safeDocRef, summary)
+            }
+        }
+    }
+
     private val _selectedFinancialYear = MutableStateFlow(FinancialYearHelper.computeIndianFy())
     val selectedFinancialYear: StateFlow<String> = _selectedFinancialYear.asStateFlow()
     private var fyUserSelected = false
@@ -599,6 +752,10 @@ class ErpViewModel(
 
     override fun onCleared() {
         clearPendingDeletes()
+        storageConnectivityCallback?.let { cb ->
+            runCatching { storageConnectivityManager?.unregisterNetworkCallback(cb) }
+        }
+        storageConnectivityCallback = null
         super.onCleared()
     }
 
@@ -623,6 +780,37 @@ class ErpViewModel(
     val auditLogs: StateFlow<List<AuditLogRecord>> = repository.observeAuditLogs()
         .map { OperationsLogEngine.sortAuditLogsNewestFirst(it) }
         .safeListState()
+
+    val storageActivityFeed: StateFlow<List<StorageActivityEntry>> = combine(
+        auditLogs,
+        _localStorageActivities
+    ) { audits, localEntries ->
+        val fromAudits = audits
+            .filter { it.module.equals("Cloud Storage", ignoreCase = true) || it.module.equals("Backup", ignoreCase = true) }
+            .map { log ->
+                val bracketMatch = Regex("^\\[([A-Z0-9_]+)]\\s*(.*)$").find(log.docRef.trim())
+                val parsedTag = bracketMatch?.groupValues?.getOrNull(1)?.ifBlank { log.action } ?: log.action
+                val parsedTarget = bracketMatch?.groupValues?.getOrNull(2)?.ifBlank { log.docRef } ?: log.docRef
+                StorageActivityEntry(
+                    id = "aud_${log.id}",
+                    timestamp = log.logTime,
+                    actorName = log.actorName.ifBlank { log.actorEmail.substringBefore("@").ifBlank { "Admin" } },
+                    action = parsedTag,
+                    targetLabel = parsedTarget.ifBlank { "Universal Storage" },
+                    summary = log.summary,
+                    tone = inferActivityTone(parsedTag, log.summary)
+                )
+            }
+        val merged = mutableListOf<StorageActivityEntry>()
+        val seenKeys = mutableSetOf<String>()
+        (localEntries + fromAudits).forEach { entry ->
+            val dedupKey = "${entry.action}|${entry.targetLabel}|${entry.summary.take(70)}"
+            if (seenKeys.add(dedupKey)) {
+                merged.add(entry)
+            }
+        }
+        merged.take(40)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val teamMessages: StateFlow<List<TeamMessageRecord>> = _session
         .map { s ->
@@ -1233,6 +1421,102 @@ class ErpViewModel(
         refreshSession()
         observeOwnApprovalChanges()
         observeWorkspaceFyRollover()
+        observeLiveMirrorWrites()
+    }
+
+    private fun observeLiveMirrorWrites() {
+        viewModelScope.launch {
+            repository.savedDocumentEvents.collect { (colName, docId, payload) ->
+                val cfg = universalStorageConfig.value
+                val mirrorTarget = cfg.liveMirrorTarget
+                val usePrivate = mirrorTarget == "PRIVATE_SERVER" ||
+                    cfg.privateDatabaseProfile.syncMode == StorageSyncMode.LIVE_MIRROR
+                val useOther = mirrorTarget == "OTHER_CLOUD" ||
+                    cfg.otherCloudDatabaseProfile.syncMode == StorageSyncMode.LIVE_MIRROR
+                if (!usePrivate && !useOther) return@collect
+                val isOther = !usePrivate && useOther
+                val profile = if (isOther) cfg.otherCloudDatabaseProfile else cfg.privateDatabaseProfile
+                if (profile.hostUrl.isBlank()) return@collect
+                val secs = universalStorageSecrets.value
+                val secrets = if (isOther) secs.otherCloudDatabaseSecrets else secs.privateDatabaseSecrets
+                viewModelScope.launch {
+                    val cur = _liveMirrorStatus.value
+                    _liveMirrorStatus.value = cur.copy(pendingCount = cur.pendingCount + 1)
+                    val envelopeJson = StorageAdapters.buildMirrorDocumentEnvelopeJson(colName, docId, payload)
+                    val res = StorageAdapters.mirrorRawJsonToRemote(
+                        collectionName = colName,
+                        docId = docId,
+                        rawJson = envelopeJson,
+                        profile = profile,
+                        secrets = secrets,
+                        globalAllowLanHttp = cfg.allowLanHttp,
+                        lanAllowlist = cfg.lanAllowlistHosts,
+                        isOtherCloud = isOther
+                    )
+                    val ts = SimpleDateFormat("dd-MM HH:mm:ss", Locale.US).format(Date())
+                    val after = _liveMirrorStatus.value
+                    val ctx = storageAppContext
+                    if (res.isSuccess) {
+                        val wasFailing = ctx != null && StorageOfflineQueue.isMirrorInFailureState(ctx)
+                        if (ctx != null && wasFailing) {
+                            StorageOfflineQueue.setMirrorInFailureState(ctx, false)
+                            recordStorageActivity(
+                                actionTag = "MIRROR_RECOVERED",
+                                targetLabel = profile.label,
+                                summary = "Live Mirror recovered on $colName/$docId -> ${profile.label}",
+                                tone = StorageActivityTone.SUCCESS
+                            )
+                        }
+                        _liveMirrorStatus.value = LiveMirrorStatus(
+                            pendingCount = (after.pendingCount - 1).coerceAtLeast(0),
+                            lastMirrorAt = ts,
+                            lastMirrorOk = true,
+                            lastMessage = "Mirrored $colName/$docId -> ${profile.label}"
+                        )
+                    } else {
+                        val errMsg = res.exceptionOrNull()?.localizedMessage ?: "Server unreachable"
+                        var queuedCount = _offlineStorageQueue.value.size
+                        if (ctx != null) {
+                            val item = OfflineStorageQueueItem(
+                                id = "q_doc_${System.currentTimeMillis()}_${(100..999).random()}",
+                                kind = OfflineQueueKind.MIRROR_DOC,
+                                profileId = profile.id,
+                                isOtherCloud = isOther,
+                                collectionName = colName,
+                                docId = docId,
+                                payloadJson = envelopeJson,
+                                relativeTreePath = "${com.example.data.ErpTreeFolder.SYSTEM_BACKUPS_JSON.relativePath}/live_docs/${StoragePathBuilder.sanitizeSegment(colName)}/${StoragePathBuilder.sanitizeSegment(docId)}.json",
+                                fileName = "${StoragePathBuilder.sanitizeSegment(docId)}.json",
+                                mimeType = "application/json",
+                                sizeBytes = envelopeJson.toByteArray(Charsets.UTF_8).size.toLong(),
+                                sha256Hex = UniversalStorageEngine.sha256Hex(envelopeJson.toByteArray(Charsets.UTF_8)),
+                                createdAtIso = StorageOfflineQueue.nowTimestamp(),
+                                retryCount = 1,
+                                lastError = errMsg.take(220)
+                            )
+                            val updatedQueue = StorageOfflineQueue.enqueueItem(ctx, item)
+                            _offlineStorageQueue.value = updatedQueue
+                            queuedCount = updatedQueue.size
+                            if (!StorageOfflineQueue.isMirrorInFailureState(ctx)) {
+                                StorageOfflineQueue.setMirrorInFailureState(ctx, true)
+                                recordStorageActivity(
+                                    actionTag = "MIRROR_FAIL",
+                                    targetLabel = profile.label,
+                                    summary = "Live Mirror unreachable ($errMsg). Cached in encrypted offline queue ($queuedCount pending).",
+                                    tone = StorageActivityTone.DANGER
+                                )
+                            }
+                        }
+                        _liveMirrorStatus.value = LiveMirrorStatus(
+                            pendingCount = (after.pendingCount - 1).coerceAtLeast(0),
+                            lastMirrorAt = ts,
+                            lastMirrorOk = false,
+                            lastMessage = "Queued offline ($queuedCount pending): ${errMsg.take(90)}"
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun observeWorkspaceFyRollover() {
@@ -8266,6 +8550,215 @@ class ErpViewModel(
         onUploaded: (attachmentUrl: String, file: DriveFileItem) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch {
+            val storageCfg = universalStorageConfig.value
+            val storageSecrets = universalStorageSecrets.value
+            val activeFileProvider = storageCfg.activeFileProvider
+
+            if (activeFileProvider == FileProviderType.PRIVATE_SERVER || activeFileProvider == FileProviderType.OTHER_CLOUD) {
+                val isOther = activeFileProvider == FileProviderType.OTHER_CLOUD
+                val profile = if (isOther) storageCfg.otherCloudFilesProfile else storageCfg.privateFilesProfile
+                val secrets = if (isOther) storageSecrets.otherCloudFilesSecrets else storageSecrets.privateFilesSecrets
+                if (profile.hostUrl.isBlank()) {
+                    showMessage("Configure ${activeFileProvider.label} URL in Settings -> Storage before uploading.")
+                    return@launch
+                }
+                storageAppContext = context.applicationContext
+                _driveVaultState.value = _driveVaultState.value.copy(
+                    uploading = true,
+                    lastStatus = "Uploading to ${profile.label}..."
+                )
+                StorageAdapters.uploadUriToStorage(
+                    context = context,
+                    profile = profile,
+                    secrets = secrets,
+                    globalAllowLanHttp = storageCfg.allowLanHttp,
+                    lanAllowlist = storageCfg.lanAllowlistHosts,
+                    uri = uri,
+                    categoryPrefix = categoryPrefix,
+                    refNo = refNo,
+                    isOtherCloud = isOther
+                ).fold(
+                    onSuccess = { uploaded ->
+                        val driveCompatItem = DriveFileItem(
+                            id = uploaded.item.fileId,
+                            name = uploaded.item.name,
+                            mimeType = uploaded.item.mimeType,
+                            sizeBytes = uploaded.item.sizeBytes,
+                            webViewLink = uploaded.item.viewUrl,
+                            modifiedTime = uploaded.item.modifiedTime
+                        )
+                        _driveVaultState.value = _driveVaultState.value.copy(
+                            uploading = false,
+                            files = listOf(driveCompatItem) + _driveVaultState.value.files.filterNot { it.id == driveCompatItem.id },
+                            lastStatus = "Saved ${uploaded.item.name} -> ${uploaded.item.treePath}"
+                        )
+                        showMessage("Saved to ${profile.label}: ${uploaded.item.name}")
+                        onUploaded(uploaded.attachmentString, driveCompatItem)
+                    },
+                    onFailure = { err ->
+                        val queuedFile = StorageAdapters.readUriBytesForQueue(context, uri).getOrNull()
+                        if (queuedFile != null) {
+                            val (origName, mimeType, bytes) = queuedFile
+                            val folder = StoragePathBuilder.resolveTreeFolder(categoryPrefix, refNo)
+                            val safeFileName = StoragePathBuilder.buildFileName(origName, categoryPrefix, refNo)
+                            val relPath = "${folder.relativePath}/$safeFileName"
+                            val cleanRoot = StoragePathBuilder.sanitizeRootFolder(profile.rootPath)
+                            val fullTreePath = "$cleanRoot/$relPath"
+                            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                            val queueItem = OfflineStorageQueueItem(
+                                id = "q_file_${System.currentTimeMillis()}_${(100..999).random()}",
+                                kind = OfflineQueueKind.FILE_UPLOAD,
+                                profileId = profile.id,
+                                isOtherCloud = isOther,
+                                payloadJson = b64,
+                                relativeTreePath = relPath,
+                                fileName = safeFileName,
+                                mimeType = mimeType,
+                                sizeBytes = bytes.size.toLong(),
+                                sha256Hex = UniversalStorageEngine.sha256Hex(bytes),
+                                createdAtIso = StorageOfflineQueue.nowTimestamp(),
+                                retryCount = 1,
+                                lastError = (err.localizedMessage ?: "Unreachable").take(220)
+                            )
+                            val updatedQueue = StorageOfflineQueue.enqueueItem(context.applicationContext, queueItem)
+                            _offlineStorageQueue.value = updatedQueue
+                            recordStorageActivity(
+                                actionTag = "QUEUE_ENQUEUED",
+                                targetLabel = profile.label,
+                                summary = "Cached $safeFileName (${GoogleDriveService.formatStorageBytes(bytes.size.toLong())}) in encrypted offline queue (${updatedQueue.size} pending)",
+                                tone = StorageActivityTone.WARNING,
+                                contextOverride = context
+                            )
+                            val pendingAttachment = UniversalStorageEngine.buildUniversalAttachmentString(
+                                providerType = activeFileProvider,
+                                providerLabel = "${profile.label} (Queued Offline)",
+                                fileId = fullTreePath,
+                                name = safeFileName,
+                                sizeBytes = bytes.size.toLong(),
+                                mimeType = mimeType,
+                                viewUrl = "queued://$fullTreePath",
+                                treePath = fullTreePath
+                            )
+                            val pendingDriveItem = DriveFileItem(
+                                id = fullTreePath,
+                                name = safeFileName,
+                                mimeType = mimeType,
+                                sizeBytes = bytes.size.toLong(),
+                                webViewLink = "queued://$fullTreePath",
+                                modifiedTime = queueItem.createdAtIso
+                            )
+                            _driveVaultState.value = _driveVaultState.value.copy(
+                                uploading = false,
+                                files = listOf(pendingDriveItem) + _driveVaultState.value.files.filterNot { it.id == pendingDriveItem.id },
+                                lastStatus = "Offline Queue: $safeFileName saved locally (${updatedQueue.size} pending auto-sync)"
+                            )
+                            showMessage("Server unreachable. Cached $safeFileName in encrypted offline queue (${updatedQueue.size} pending).")
+                            onUploaded(pendingAttachment, pendingDriveItem)
+                        } else {
+                            _driveVaultState.value = _driveVaultState.value.copy(
+                                uploading = false,
+                                lastStatus = "Upload failed: ${err.localizedMessage}"
+                            )
+                            showMessage("${profile.label} upload failed: ${err.localizedMessage}")
+                        }
+                    }
+                )
+                return@launch
+            }
+
+            fun triggerFileLiveMirrorIfEnabled() {
+                val mirrorTarget = storageCfg.liveMirrorTarget
+                val mirrorOther = mirrorTarget == "OTHER_CLOUD" ||
+                    storageCfg.otherCloudFilesProfile.syncMode == StorageSyncMode.LIVE_MIRROR
+                val mirrorPrivate = mirrorTarget == "PRIVATE_SERVER" ||
+                    storageCfg.privateFilesProfile.syncMode == StorageSyncMode.LIVE_MIRROR
+                if (!mirrorPrivate && !mirrorOther) return
+                val isOther = !mirrorPrivate && mirrorOther
+                val profile = if (isOther) storageCfg.otherCloudFilesProfile else storageCfg.privateFilesProfile
+                if (profile.hostUrl.isBlank()) return
+                val secrets = if (isOther) storageSecrets.otherCloudFilesSecrets else storageSecrets.privateFilesSecrets
+                viewModelScope.launch {
+                    val cur = _liveMirrorStatus.value
+                    _liveMirrorStatus.value = cur.copy(pendingCount = cur.pendingCount + 1)
+                    val res = StorageAdapters.uploadUriToStorage(
+                        context = context,
+                        profile = profile,
+                        secrets = secrets,
+                        globalAllowLanHttp = storageCfg.allowLanHttp,
+                        lanAllowlist = storageCfg.lanAllowlistHosts,
+                        uri = uri,
+                        categoryPrefix = categoryPrefix,
+                        refNo = refNo,
+                        isOtherCloud = isOther
+                    )
+                    val ts = SimpleDateFormat("dd-MM HH:mm:ss", Locale.US).format(Date())
+                    val after = _liveMirrorStatus.value
+                    if (res.isSuccess) {
+                        val uploadedMirror = res.getOrThrow()
+                        if (StorageOfflineQueue.isMirrorInFailureState(context.applicationContext)) {
+                            StorageOfflineQueue.setMirrorInFailureState(context.applicationContext, false)
+                            recordStorageActivity(
+                                actionTag = "MIRROR_RECOVERED",
+                                targetLabel = profile.label,
+                                summary = "File Live Mirror recovered on ${uploadedMirror.item.name}",
+                                tone = StorageActivityTone.SUCCESS,
+                                contextOverride = context
+                            )
+                        }
+                        _liveMirrorStatus.value = LiveMirrorStatus(
+                            pendingCount = (after.pendingCount - 1).coerceAtLeast(0),
+                            lastMirrorAt = ts,
+                            lastMirrorOk = true,
+                            lastMessage = "Mirrored file ${uploadedMirror.item.name} -> ${profile.label}"
+                        )
+                    } else {
+                        val errMsg = res.exceptionOrNull()?.localizedMessage ?: "Failed"
+                        val queuedFile = StorageAdapters.readUriBytesForQueue(context, uri).getOrNull()
+                        var qSize = _offlineStorageQueue.value.size
+                        if (queuedFile != null) {
+                            val (origName, mimeType, bytes) = queuedFile
+                            val folder = StoragePathBuilder.resolveTreeFolder(categoryPrefix, refNo)
+                            val safeFileName = StoragePathBuilder.buildFileName(origName, categoryPrefix, refNo)
+                            val relPath = "${folder.relativePath}/$safeFileName"
+                            val item = OfflineStorageQueueItem(
+                                id = "q_mfile_${System.currentTimeMillis()}_${(100..999).random()}",
+                                kind = OfflineQueueKind.FILE_UPLOAD,
+                                profileId = profile.id,
+                                isOtherCloud = isOther,
+                                payloadJson = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                                relativeTreePath = relPath,
+                                fileName = safeFileName,
+                                mimeType = mimeType,
+                                sizeBytes = bytes.size.toLong(),
+                                sha256Hex = UniversalStorageEngine.sha256Hex(bytes),
+                                createdAtIso = StorageOfflineQueue.nowTimestamp(),
+                                retryCount = 1,
+                                lastError = errMsg.take(220)
+                            )
+                            val updatedQueue = StorageOfflineQueue.enqueueItem(context.applicationContext, item)
+                            _offlineStorageQueue.value = updatedQueue
+                            qSize = updatedQueue.size
+                            if (!StorageOfflineQueue.isMirrorInFailureState(context.applicationContext)) {
+                                StorageOfflineQueue.setMirrorInFailureState(context.applicationContext, true)
+                                recordStorageActivity(
+                                    actionTag = "MIRROR_FAIL",
+                                    targetLabel = profile.label,
+                                    summary = "File mirror unreachable ($errMsg). Cached $safeFileName in offline queue ($qSize pending).",
+                                    tone = StorageActivityTone.DANGER,
+                                    contextOverride = context
+                                )
+                            }
+                        }
+                        _liveMirrorStatus.value = LiveMirrorStatus(
+                            pendingCount = (after.pendingCount - 1).coerceAtLeast(0),
+                            lastMirrorAt = ts,
+                            lastMirrorOk = false,
+                            lastMessage = "File mirror queued ($qSize pending): ${errMsg.take(80)}"
+                        )
+                    }
+                }
+            }
+
             val comp = companyInfo.value
             if (GoogleDriveService.hasActiveRelay(comp)) {
                 _driveVaultState.value = _driveVaultState.value.copy(
@@ -8293,6 +8786,7 @@ class ErpViewModel(
                         )
                         showMessage("Saved to Company 5 TB Drive: ${file.name}")
                         onUploaded(attachmentUrl, file)
+                        triggerFileLiveMirrorIfEnabled()
                     },
                     onFailure = { err ->
                         _driveVaultState.value = _driveVaultState.value.copy(
@@ -8337,6 +8831,7 @@ class ErpViewModel(
                     )
                     showMessage("Saved to Google Drive: ${file.name}")
                     onUploaded(attachmentUrl, file)
+                    triggerFileLiveMirrorIfEnabled()
                 },
                 onFailure = { err ->
                     _driveVaultState.value = _driveVaultState.value.copy(
@@ -8565,12 +9060,12 @@ class ErpViewModel(
                 val share = Intent(Intent.ACTION_SEND).apply {
                     type = "application/json"
                     putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, "GVPL Nexus ERP Full 18-Collection Backup ($ts)")
+                    putExtra(Intent.EXTRA_SUBJECT, "GVPL Nexus ERP Full 36-Collection Backup ($ts)")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(Intent.createChooser(share, "Export GVPL ERP Full JSON Backup"))
-                repository.recordAuditLog("Backup", "EXPORT", file.name, "Exported complete 18-collection workspace JSON backup")
-                showMessage("Exported full 18-collection backup: ${file.name}")
+                repository.recordAuditLog("Backup", "EXPORT", file.name, "Exported complete 36-collection workspace JSON backup")
+                showMessage("Exported full 36-collection backup: ${file.name}")
             } catch (e: Exception) {
                 showMessage("Backup export failed: ${e.localizedMessage}")
             }
@@ -8606,6 +9101,560 @@ class ErpViewModel(
                 showMessage("Restore failed: ${e.localizedMessage}")
             }
         }
+    }
+
+    fun saveUniversalStorageSettings(
+        config: UniversalStoragePublicConfig,
+        secrets: UniversalStorageAdminSecrets? = null
+    ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to modify Universal Storage settings.")
+            return
+        }
+        viewModelScope.launch {
+            val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
+            if (secrets != null) {
+                val secRes = repository.saveUniversalStorageAdminSecrets(secrets, actorName)
+                if (secRes.isFailure) {
+                    showMessage("Failed to save server credentials: ${secRes.exceptionOrNull()?.localizedMessage}")
+                    return@launch
+                }
+            }
+            repository.saveUniversalStorageConfig(config, actorName).fold(
+                onSuccess = {
+                    recordStorageActivity(
+                        actionTag = "SETTINGS_SAVED",
+                        targetLabel = "Universal Storage",
+                        summary = "Saved config (DB=${config.activeDatabaseProvider.label}, Files=${config.activeFileProvider.label}, Mirror=${config.liveMirrorTarget})",
+                        tone = StorageActivityTone.INFO
+                    )
+                    showMessage("Universal Multi-Storage settings saved.")
+                },
+                onFailure = { err ->
+                    showMessage("Failed saving storage settings: ${err.localizedMessage}")
+                }
+            )
+        }
+    }
+
+    fun testUniversalStorageConnection(
+        profile: StorageConnectionProfile,
+        secrets: StorageProfileSecrets,
+        globalAllowLanHttp: Boolean,
+        lanAllowlist: List<String>,
+        isOtherCloud: Boolean = false
+    ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to test private server connections.")
+            return
+        }
+        viewModelScope.launch {
+            _testingConnectionProfileId.value = profile.id
+            val res = StorageAdapters.testLiveConnection(
+                profile = profile,
+                secrets = secrets,
+                globalAllowLanHttp = globalAllowLanHttp,
+                lanAllowlist = lanAllowlist,
+                isOtherCloud = isOtherCloud
+            )
+            _storageConnectionResults.value = _storageConnectionResults.value + (profile.id to res)
+            _testingConnectionProfileId.value = null
+            showMessage(res.message)
+            val ctx = storageAppContext
+            if (res.status == ConnectionProbeStatus.CONNECTED && ctx != null && _offlineStorageQueue.value.isNotEmpty()) {
+                flushOfflineStorageQueue(ctx, manual = false)
+            }
+        }
+    }
+
+    fun flushOfflineStorageQueue(context: Context, manual: Boolean = true) {
+        if (_offlineQueueSyncing.value) return
+        val appCtx = context.applicationContext
+        storageAppContext = appCtx
+        viewModelScope.launch {
+            val items = StorageOfflineQueue.getItems(appCtx)
+            _offlineStorageQueue.value = items
+            if (items.isEmpty()) {
+                if (manual) showMessage("Offline storage queue is already empty.")
+                return@launch
+            }
+            _offlineQueueSyncing.value = true
+            val cfg = universalStorageConfig.value
+            val secs = universalStorageSecrets.value
+            var syncedCount = 0
+            var failedCount = 0
+            var lastErr = ""
+
+            for (item in items) {
+                val (profile, secrets) = when (item.profileId) {
+                    cfg.privateDatabaseProfile.id -> cfg.privateDatabaseProfile to secs.privateDatabaseSecrets
+                    cfg.otherCloudDatabaseProfile.id -> cfg.otherCloudDatabaseProfile to secs.otherCloudDatabaseSecrets
+                    cfg.privateFilesProfile.id -> cfg.privateFilesProfile to secs.privateFilesSecrets
+                    cfg.otherCloudFilesProfile.id -> cfg.otherCloudFilesProfile to secs.otherCloudFilesSecrets
+                    else -> if (item.kind == OfflineQueueKind.MIRROR_DOC) {
+                        (if (item.isOtherCloud) cfg.otherCloudDatabaseProfile else cfg.privateDatabaseProfile) to
+                            (if (item.isOtherCloud) secs.otherCloudDatabaseSecrets else secs.privateDatabaseSecrets)
+                    } else {
+                        (if (item.isOtherCloud) cfg.otherCloudFilesProfile else cfg.privateFilesProfile) to
+                            (if (item.isOtherCloud) secs.otherCloudFilesSecrets else secs.privateFilesSecrets)
+                    }
+                }
+                if (profile.hostUrl.isBlank()) {
+                    failedCount++
+                    lastErr = "Host URL empty for ${profile.label}"
+                    StorageOfflineQueue.markRetryFailed(appCtx, item.id, lastErr)
+                    continue
+                }
+                val opRes: Result<Unit> = if (item.kind == OfflineQueueKind.MIRROR_DOC) {
+                    StorageAdapters.mirrorRawJsonToRemote(
+                        collectionName = item.collectionName,
+                        docId = item.docId,
+                        rawJson = item.payloadJson,
+                        profile = profile,
+                        secrets = secrets,
+                        globalAllowLanHttp = cfg.allowLanHttp,
+                        lanAllowlist = cfg.lanAllowlistHosts,
+                        isOtherCloud = item.isOtherCloud
+                    )
+                } else {
+                    val bytes = runCatching { Base64.decode(item.payloadJson, Base64.DEFAULT) }.getOrNull()
+                    if (bytes == null) {
+                        Result.failure(IllegalStateException("Corrupted cached file payload"))
+                    } else {
+                        StorageAdapters.uploadBytesToRemotePath(
+                            profile = profile,
+                            secrets = secrets,
+                            globalAllowLanHttp = cfg.allowLanHttp,
+                            lanAllowlist = cfg.lanAllowlistHosts,
+                            relativePathInsideRoot = item.relativeTreePath,
+                            fileName = item.fileName,
+                            bytes = bytes,
+                            mimeType = item.mimeType,
+                            isOtherCloud = item.isOtherCloud
+                        ).map { Unit }
+                    }
+                }
+                if (opRes.isSuccess) {
+                    StorageOfflineQueue.removeItem(appCtx, item.id)
+                    syncedCount++
+                } else {
+                    failedCount++
+                    lastErr = opRes.exceptionOrNull()?.localizedMessage ?: "Unreachable"
+                    StorageOfflineQueue.markRetryFailed(appCtx, item.id, lastErr)
+                }
+            }
+
+            val remaining = StorageOfflineQueue.getItems(appCtx)
+            _offlineStorageQueue.value = remaining
+            _offlineQueueSyncing.value = false
+
+            if (syncedCount > 0) {
+                val wasFailing = StorageOfflineQueue.isMirrorInFailureState(appCtx)
+                if (remaining.isEmpty() && wasFailing) {
+                    StorageOfflineQueue.setMirrorInFailureState(appCtx, false)
+                    recordStorageActivity(
+                        actionTag = "MIRROR_RECOVERED",
+                        targetLabel = "Offline Queue",
+                        summary = "Reconnected & auto-synced all $syncedCount queued item(s).",
+                        tone = StorageActivityTone.SUCCESS,
+                        contextOverride = appCtx
+                    )
+                } else {
+                    recordStorageActivity(
+                        actionTag = "QUEUE_FLUSH",
+                        targetLabel = "Offline Queue",
+                        summary = "Synced $syncedCount cached item(s) to target server (${remaining.size} remaining).",
+                        tone = if (remaining.isEmpty()) StorageActivityTone.SUCCESS else StorageActivityTone.WARNING,
+                        contextOverride = appCtx
+                    )
+                }
+                _liveMirrorStatus.value = _liveMirrorStatus.value.copy(
+                    lastMirrorAt = SimpleDateFormat("dd-MM HH:mm:ss", Locale.US).format(Date()),
+                    lastMirrorOk = remaining.isEmpty(),
+                    lastMessage = if (remaining.isEmpty()) {
+                        "All $syncedCount queued items synced"
+                    } else {
+                        "Synced $syncedCount; ${remaining.size} still pending"
+                    }
+                )
+                if (manual) {
+                    showMessage("Auto-Sync flushed $syncedCount item(s). ${remaining.size} remaining.")
+                }
+            } else if (manual && failedCount > 0) {
+                showMessage("Queue sync deferred ($failedCount unreachable): $lastErr")
+            }
+        }
+    }
+
+    fun exportEncryptedStorageConfigToUri(
+        context: Context,
+        uri: Uri,
+        draftConfig: UniversalStoragePublicConfig,
+        draftSecrets: UniversalStorageAdminSecrets,
+        passphrase: String
+    ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Only Workspace Admin can export encrypted storage settings & secrets.")
+            return
+        }
+        viewModelScope.launch {
+            val actorName = _session.value.member?.displayName?.ifBlank { "GVPL Admin" } ?: "GVPL Admin"
+            val encRes = UniversalStorageEngine.encryptStorageConfigBundle(
+                config = draftConfig,
+                secrets = draftSecrets,
+                passphrase = passphrase,
+                exportedBy = actorName
+            )
+            encRes.fold(
+                onSuccess = { jsonText ->
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(jsonText.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("Unable to open destination file for writing.")
+                    }.fold(
+                        onSuccess = {
+                            recordStorageActivity(
+                                actionTag = "CONFIG_EXPORT",
+                                targetLabel = "AES-256 Vault",
+                                summary = "Exported password-encrypted storage & secret vault (.gvplcfg.json) by $actorName",
+                                tone = StorageActivityTone.SUCCESS,
+                                contextOverride = context
+                            )
+                            showMessage("Exported password-protected encrypted storage config (.gvplcfg.json).")
+                        },
+                        onFailure = { err ->
+                            showMessage("Export failed: ${err.localizedMessage}")
+                        }
+                    )
+                },
+                onFailure = { err ->
+                    showMessage(err.localizedMessage ?: "Export encryption failed.")
+                }
+            )
+        }
+    }
+
+    fun previewEncryptedStorageConfigFromUri(
+        context: Context,
+        uri: Uri,
+        passphrase: String,
+        onDecrypted: (DecryptedStorageConfigBundle) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (!_session.value.isAdmin) {
+            onError("Only Workspace Admin can import encrypted storage settings.")
+            return
+        }
+        viewModelScope.launch {
+            val textRes = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Unable to read selected config file.")
+            }
+            if (textRes.isFailure) {
+                onError(textRes.exceptionOrNull()?.localizedMessage ?: "Read failed")
+                return@launch
+            }
+            UniversalStorageEngine.decryptStorageConfigBundle(textRes.getOrThrow(), passphrase).fold(
+                onSuccess = { bundle -> onDecrypted(bundle) },
+                onFailure = { err -> onError(err.localizedMessage ?: "Decryption failed") }
+            )
+        }
+    }
+
+    fun applyImportedStorageConfigBundle(
+        context: Context,
+        bundle: DecryptedStorageConfigBundle
+    ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Only Workspace Admin can apply imported storage settings.")
+            return
+        }
+        viewModelScope.launch {
+            val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
+            val secRes = repository.saveUniversalStorageAdminSecrets(bundle.secrets, actorName)
+            if (secRes.isFailure) {
+                showMessage("Failed importing admin secrets: ${secRes.exceptionOrNull()?.localizedMessage}")
+                return@launch
+            }
+            repository.saveUniversalStorageConfig(bundle.config, actorName).fold(
+                onSuccess = {
+                    recordStorageActivity(
+                        actionTag = "CONFIG_IMPORT",
+                        targetLabel = bundle.config.privateDatabaseProfile.label,
+                        summary = "Imported encrypted config (exported by ${bundle.exportedBy.ifBlank { "Admin" }}); DB=${bundle.config.activeDatabaseProvider.label}, Files=${bundle.config.activeFileProvider.label}",
+                        tone = StorageActivityTone.SUCCESS,
+                        contextOverride = context
+                    )
+                    showMessage("Imported & activated encrypted storage configuration.")
+                },
+                onFailure = { err ->
+                    showMessage("Failed applying imported config: ${err.localizedMessage}")
+                }
+            )
+        }
+    }
+
+    fun activateDatabaseProvider(
+        context: Context,
+        provider: DatabaseProviderType,
+        customCfg: CustomFirebaseConfig = CustomFirebaseConfig(),
+        onCustomProfileSaved: (String) -> Unit = {}
+    ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to hot-swap active database provider.")
+            return
+        }
+        viewModelScope.launch {
+            val currentCfg = universalStorageConfig.value
+            val secrets = universalStorageSecrets.value
+            val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
+            when (provider) {
+                DatabaseProviderType.FIREBASE_PRIMARY -> {
+                    repository.resetToDefaultFirestore()
+                    onCustomProfileSaved("PRIMARY")
+                    repository.saveUniversalStorageConfig(
+                        currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY),
+                        actorName
+                    )
+                    refreshStorageUsage()
+                    recordStorageActivity(
+                        actionTag = "SWITCH",
+                        targetLabel = provider.label,
+                        summary = "Hot-swapped active Database to Primary Firebase",
+                        tone = StorageActivityTone.SUCCESS,
+                        contextOverride = context
+                    )
+                    showMessage("Hot-swapped active Database to Primary Firebase. Google Sign-In & Gemini AI stay active.")
+                }
+                DatabaseProviderType.FIREBASE_CUSTOM -> {
+                    if (!customCfg.isComplete()) {
+                        showMessage("Enter Custom Backup Firebase Project ID, API Key & App ID first.")
+                        return@launch
+                    }
+                    val probe = CloudStorageManager.testSecondaryConnection(context, customCfg)
+                    probe.fold(
+                        onSuccess = {
+                            val customDb = CloudStorageManager.getOrCreateSecondaryFirestore(context, customCfg)
+                            repository.switchFirestore(customDb, "CUSTOM_BACKUP", customCfg.normalizedDatabaseId())
+                            onCustomProfileSaved("CUSTOM_BACKUP")
+                            repository.saveUniversalStorageConfig(
+                                currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY),
+                                actorName
+                            )
+                            refreshStorageUsage()
+                            recordStorageActivity(
+                                actionTag = "SWITCH",
+                                targetLabel = customCfg.projectId,
+                                summary = "Hot-swapped active Database to Custom Backup Firebase (${customCfg.projectId})",
+                                tone = StorageActivityTone.SUCCESS,
+                                contextOverride = context
+                            )
+                            showMessage("Hot-swapped Database to Custom Backup Firebase (${customCfg.projectId}).")
+                        },
+                        onFailure = { err ->
+                            showMessage("Custom Firebase unreachable: ${err.localizedMessage}")
+                        }
+                    )
+                }
+                DatabaseProviderType.PRIVATE_SERVER, DatabaseProviderType.OTHER_CLOUD -> {
+                    val isOther = provider == DatabaseProviderType.OTHER_CLOUD
+                    val profile = if (isOther) currentCfg.otherCloudDatabaseProfile else currentCfg.privateDatabaseProfile
+                    val sec = if (isOther) secrets.otherCloudDatabaseSecrets else secrets.privateDatabaseSecrets
+                    _testingConnectionProfileId.value = profile.id
+                    val probe = StorageAdapters.testLiveConnection(
+                        profile = profile,
+                        secrets = sec,
+                        globalAllowLanHttp = currentCfg.allowLanHttp,
+                        lanAllowlist = currentCfg.lanAllowlistHosts,
+                        isOtherCloud = isOther
+                    )
+                    _storageConnectionResults.value = _storageConnectionResults.value + (profile.id to probe)
+                    _testingConnectionProfileId.value = null
+                    if (probe.status != ConnectionProbeStatus.CONNECTED) {
+                        showMessage("Cannot activate ${provider.label}: ${probe.message}")
+                        return@launch
+                    }
+                    repository.saveUniversalStorageConfig(
+                        currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY),
+                        actorName
+                    )
+                    recordStorageActivity(
+                        actionTag = "SWITCH",
+                        targetLabel = profile.label,
+                        summary = "Hot-swapped active Database to ${profile.label} (${provider.label})",
+                        tone = StorageActivityTone.SUCCESS,
+                        contextOverride = context
+                    )
+                    showMessage("Hot-swapped active Database to ${profile.label}. Google Sign-In & Gemini AI stay active.")
+                }
+            }
+        }
+    }
+
+    fun activateFileProvider(provider: FileProviderType) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to hot-swap active File Storage provider.")
+            return
+        }
+        viewModelScope.launch {
+            val currentCfg = universalStorageConfig.value
+            val secrets = universalStorageSecrets.value
+            val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
+            if (provider != FileProviderType.GOOGLE_DRIVE) {
+                val isOther = provider == FileProviderType.OTHER_CLOUD
+                val profile = if (isOther) currentCfg.otherCloudFilesProfile else currentCfg.privateFilesProfile
+                val sec = if (isOther) secrets.otherCloudFilesSecrets else secrets.privateFilesSecrets
+                _testingConnectionProfileId.value = profile.id
+                val probe = StorageAdapters.testLiveConnection(
+                    profile = profile,
+                    secrets = sec,
+                    globalAllowLanHttp = currentCfg.allowLanHttp,
+                    lanAllowlist = currentCfg.lanAllowlistHosts,
+                    isOtherCloud = isOther
+                )
+                _storageConnectionResults.value = _storageConnectionResults.value + (profile.id to probe)
+                _testingConnectionProfileId.value = null
+                if (probe.status != ConnectionProbeStatus.CONNECTED) {
+                    showMessage("Cannot switch Files to ${provider.label}: ${probe.message}")
+                    return@launch
+                }
+            }
+            repository.saveUniversalStorageConfig(
+                currentCfg.copy(activeFileProvider = provider, fileSyncMode = StorageSyncMode.ACTIVE_PRIMARY),
+                actorName
+            ).fold(
+                onSuccess = {
+                    recordStorageActivity(
+                        actionTag = "SWITCH",
+                        targetLabel = provider.label,
+                        summary = "Hot-swapped active File Vault to ${provider.label}",
+                        tone = StorageActivityTone.SUCCESS
+                    )
+                    showMessage("Hot-swapped active File Vault to ${provider.label}. All future PDFs & MTCs will save inside GVPL_ERP/ tree folders there.")
+                },
+                onFailure = { err ->
+                    showMessage("Failed switching File Vault: ${err.localizedMessage}")
+                }
+            )
+        }
+    }
+
+    fun runTwoWayStorageSync(
+        direction: String,
+        useOtherCloud: Boolean = false,
+        resumeFromCheckpoint: Boolean = true
+    ) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to run 2-Way Storage Sync.")
+            return
+        }
+        viewModelScope.launch {
+            val cfg = universalStorageConfig.value
+            val secs = universalStorageSecrets.value
+            val profile = if (useOtherCloud) cfg.otherCloudDatabaseProfile else cfg.privateDatabaseProfile
+            val secrets = if (useOtherCloud) secs.otherCloudDatabaseSecrets else secs.privateDatabaseSecrets
+            if (profile.hostUrl.isBlank()) {
+                showMessage("Enter server Host URL and test connection before running 2-Way Sync.")
+                return@launch
+            }
+            val ctx = storageAppContext
+            val existingChk = if (resumeFromCheckpoint) _migrationCheckpoint.value else {
+                if (ctx != null) StorageOfflineQueue.clearCheckpoint(ctx)
+                _migrationCheckpoint.value = null
+                null
+            }
+            val isPull = direction.equals("PULL", ignoreCase = true)
+            val saveChk: (MigrationCheckpoint) -> Unit = { chk ->
+                _migrationCheckpoint.value = chk
+                if (ctx != null) StorageOfflineQueue.saveCheckpoint(ctx, chk)
+            }
+            val clearChk: () -> Unit = {
+                _migrationCheckpoint.value = null
+                if (ctx != null) StorageOfflineQueue.clearCheckpoint(ctx)
+            }
+
+            val res = if (isPull) {
+                StorageAdapters.pullCollectionsWithIntegrity(
+                    targetDb = repository.getActiveFirestore(),
+                    profile = profile,
+                    secrets = secrets,
+                    globalAllowLanHttp = cfg.allowLanHttp,
+                    lanAllowlist = cfg.lanAllowlistHosts,
+                    isOtherCloud = useOtherCloud,
+                    existingCheckpoint = existingChk,
+                    onCheckpointSaved = saveChk,
+                    onCheckpointCleared = clearChk
+                ) { _storageTransferProgress.value = it }
+            } else {
+                StorageAdapters.pushCollectionsWithIntegrity(
+                    sourceDb = repository.getActiveFirestore(),
+                    profile = profile,
+                    secrets = secrets,
+                    globalAllowLanHttp = cfg.allowLanHttp,
+                    lanAllowlist = cfg.lanAllowlistHosts,
+                    isOtherCloud = useOtherCloud,
+                    existingCheckpoint = existingChk,
+                    onCheckpointSaved = saveChk,
+                    onCheckpointCleared = clearChk
+                ) { _storageTransferProgress.value = it }
+            }
+            res.fold(
+                onSuccess = { report ->
+                    _migrationIntegrityReport.value = report
+                    val actionTag = if (isPull) "SYNC_PULL" else "SYNC_PUSH"
+                    val summary = "Verified ${report.direction}: ${report.totalDocs} docs across ${report.verifiedCollections}/${report.totalCollections} collections (SHA-256 ${report.manifestSha256.take(12)}). Source preserved by Safety Lock."
+                    recordStorageActivity(
+                        actionTag = actionTag,
+                        targetLabel = profile.label,
+                        summary = summary,
+                        tone = StorageActivityTone.SUCCESS
+                    )
+                    showMessage("2-Way ${report.direction} verified (${report.verifiedCollections}/${report.totalCollections} SHA-256 matched). Source data protected.")
+                },
+                onFailure = { err ->
+                    val chkSize = _migrationCheckpoint.value?.completedCollections?.size ?: 0
+                    val actionTag = if (isPull) "SYNC_PULL" else "SYNC_PUSH"
+                    recordStorageActivity(
+                        actionTag = actionTag,
+                        targetLabel = profile.label,
+                        summary = "2-Way $direction interrupted at $chkSize/36 collections (resume checkpoint saved): ${err.localizedMessage}",
+                        tone = StorageActivityTone.WARNING
+                    )
+                    showMessage("2-Way $direction paused: ${err.localizedMessage}")
+                }
+            )
+        }
+    }
+
+    fun discardMigrationCheckpoint(context: Context) {
+        storageAppContext = context.applicationContext
+        StorageOfflineQueue.clearCheckpoint(context.applicationContext)
+        _migrationCheckpoint.value = null
+        showMessage("Cleared incomplete migration checkpoint.")
+    }
+
+    fun confirmMigrationIntegritySafetyLock(context: Context) {
+        if (!_session.value.isAdmin) {
+            showMessage("Only Workspace Admin can confirm migration integrity verification.")
+            return
+        }
+        val current = _migrationIntegrityReport.value ?: return
+        val adminName = _session.value.member?.displayName?.ifBlank { "GVPL Admin" } ?: "GVPL Admin"
+        val ts = StorageOfflineQueue.nowTimestamp()
+        _migrationIntegrityReport.value = current.copy(
+            adminVerifiedSafetyUnlock = true,
+            verifiedByAdmin = adminName,
+            verifiedAtIso = ts
+        )
+        recordStorageActivity(
+            actionTag = "INTEGRITY_VERIFIED",
+            targetLabel = current.profileLabel,
+            summary = "Admin $adminName verified ${current.direction} SHA-256 manifest (${current.manifestSha256.take(12)}) for ${current.totalDocs} docs. Source preserved.",
+            tone = StorageActivityTone.SUCCESS,
+            contextOverride = context
+        )
+        showMessage("Integrity verification recorded for $adminName. Source data stays safely untouched.")
     }
 
     // -------------------------------------------------------------------------

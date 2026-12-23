@@ -8,6 +8,13 @@ import {
   saveGoogleDriveLink,
   type GoogleDriveTokenSession,
 } from './firebase';
+import {
+  DEFAULT_ERP_ROOT_FOLDER,
+  buildStorageFileName,
+  folderSegmentsForTreePath,
+  resolveErpTreeFolder,
+  sanitizeSegment,
+} from './storagePathBuilder';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
@@ -221,23 +228,69 @@ export async function ensureGvplDriveFolder(accessToken: string): Promise<{ id: 
   };
 }
 
+async function ensureChildDriveFolder(
+  accessToken: string,
+  parentId: string,
+  folderName: string
+): Promise<string> {
+  const cleanName = sanitizeSegment(folderName, 'General');
+  const query = encodeURIComponent(
+    `name='${cleanName.replace(/'/g, "\\'")}' and '${parentId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`
+  );
+  const searchRes = await driveJsonFetch<{ files?: Array<{ id: string }> }>(
+    `${DRIVE_API_BASE}/files?q=${query}&fields=files(id)&pageSize=5`,
+    accessToken
+  );
+  if (searchRes.files?.[0]?.id) {
+    return searchRes.files[0].id;
+  }
+  const created = await driveJsonFetch<{ id: string }>(
+    `${DRIVE_API_BASE}/files?fields=id`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: cleanName,
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: [parentId],
+      }),
+    }
+  );
+  return created.id;
+}
+
+async function ensureTreeDriveFolder(
+  accessToken: string,
+  rootFolderId: string,
+  categoryPrefix?: string,
+  refNo?: string
+): Promise<string> {
+  const segments = folderSegmentsForTreePath(DEFAULT_ERP_ROOT_FOLDER, categoryPrefix, refNo);
+  let current = rootFolderId;
+  for (const segment of segments) {
+    current = await ensureChildDriveFolder(accessToken, current, segment);
+  }
+  return current;
+}
+
 export async function uploadFileToGoogleDrive(
   accessToken: string,
   file: File,
   opts?: { categoryPrefix?: string; refNo?: string }
 ): Promise<DriveFileItem> {
-  const folder = await ensureGvplDriveFolder(accessToken);
-  const safePrefix = [opts?.categoryPrefix, opts?.refNo]
-    .map((s) => (s || '').trim().replace(/[^a-zA-Z0-9._-]+/g, '_'))
-    .filter(Boolean)
-    .join('_');
-  const finalName = safePrefix && !file.name.startsWith(safePrefix)
-    ? `${safePrefix}_${file.name}`
-    : file.name;
+  const rootFolder = await ensureGvplDriveFolder(accessToken);
+  let targetParentId = rootFolder.id;
+  try {
+    targetParentId = await ensureTreeDriveFolder(accessToken, rootFolder.id, opts?.categoryPrefix, opts?.refNo);
+  } catch {
+    targetParentId = rootFolder.id;
+  }
+  const finalName = buildStorageFileName(file.name, opts?.categoryPrefix, opts?.refNo);
 
   const metadata = {
     name: finalName,
-    parents: [folder.id],
+    parents: [targetParentId],
     description: 'Uploaded from GVPL Nexus ERP',
   };
 
@@ -289,30 +342,47 @@ export async function uploadFileToGoogleDrive(
 
 export async function listGvplDriveFiles(accessToken: string): Promise<{ folderUrl: string; files: DriveFileItem[] }> {
   const folder = await ensureGvplDriveFolder(accessToken);
-  const query = encodeURIComponent(`'${folder.id}' in parents and trashed=false`);
-  const data = await driveJsonFetch<{
-    files?: Array<{
-      id: string;
-      name: string;
-      mimeType?: string;
-      size?: string | number;
-      webViewLink?: string;
-      modifiedTime?: string;
-    }>;
-  }>(
-    `${DRIVE_API_BASE}/files?q=${query}&orderBy=modifiedTime%20desc&pageSize=100&fields=files(id,name,mimeType,size,webViewLink,modifiedTime)`,
-    accessToken
-  );
+  const files: DriveFileItem[] = [];
+  const queue: Array<{ id: string; label: string }> = [{ id: folder.id, label: '' }];
+  let visitedFolders = 0;
 
-  const files: DriveFileItem[] = (data.files || []).map((f) => ({
-    id: f.id,
-    name: f.name,
-    mimeType: f.mimeType || 'application/pdf',
-    sizeBytes: Number(f.size || '0') || 0,
-    webViewLink: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
-    modifiedTime: f.modifiedTime || '',
-  }));
+  while (queue.length > 0 && files.length < 120 && visitedFolders < 40) {
+    const current = queue.shift()!;
+    visitedFolders += 1;
+    const query = encodeURIComponent(`'${current.id}' in parents and trashed=false`);
+    const data = await driveJsonFetch<{
+      files?: Array<{
+        id: string;
+        name: string;
+        mimeType?: string;
+        size?: string | number;
+        webViewLink?: string;
+        modifiedTime?: string;
+      }>;
+    }>(
+      `${DRIVE_API_BASE}/files?q=${query}&orderBy=modifiedTime%20desc&pageSize=100&fields=files(id,name,mimeType,size,webViewLink,modifiedTime)`,
+      accessToken
+    );
 
+    for (const f of data.files || []) {
+      const mime = f.mimeType || 'application/pdf';
+      if (mime === 'application/vnd.google-apps.folder') {
+        const nextLabel = current.label ? `${current.label}/${f.name}` : f.name;
+        queue.push({ id: f.id, label: nextLabel });
+      } else if (files.length < 120) {
+        files.push({
+          id: f.id,
+          name: current.label ? `[${current.label}] ${f.name}` : f.name,
+          mimeType: mime,
+          sizeBytes: Number(f.size || '0') || 0,
+          webViewLink: f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+          modifiedTime: f.modifiedTime || '',
+        });
+      }
+    }
+  }
+
+  files.sort((a, b) => (b.modifiedTime || '').localeCompare(a.modifiedTime || ''));
   return {
     folderUrl: folder.webViewLink,
     files,
@@ -384,16 +454,34 @@ function getOrCreateFolder_(name, parentFolder) {
     : DriveApp.createFolder(cleanName);
 }
 
-function resolveSubfolderName_(categoryPrefix) {
+function resolveTreeSegments_(categoryPrefix, treeRelativePath) {
+  const rawTree = String(treeRelativePath || '').trim().replace(/^\\/+|\\/+$/g, '');
+  if (rawTree) {
+    return ['GVPL_ERP'].concat(rawTree.split('/').filter(Boolean));
+  }
   const p = String(categoryPrefix || '').toUpperCase();
-  if (/(IBR|MTC|QC|NABL|TPI|CALIBRATION|PDI|FIR)/.test(p)) return 'Quality_MTC';
-  if (/(ITEM|BOM|GA_DRAWING|DRAWING|CAD|NPD)/.test(p)) return 'Item_Master';
-  if (/(PURCHASE|PO|BILL)/.test(p)) return 'Purchase';
-  if (/(SALES|INVOICE|CHALLAN|DISPATCH|ENQUIRY|QUOTATION)/.test(p)) return 'Sales';
-  if (/(PRODUCTION|PRC|OUTSOURCE)/.test(p)) return 'Production';
-  if (/(CAPA|COMPLAINT|8D)/.test(p)) return 'CAPA';
-  if (/(STORE|GRN|ISSUE)/.test(p)) return 'Store';
-  return 'General';
+  if (/(SNAPSHOT|BACKUP|JSON_EXPORT)/.test(p)) return ['GVPL_ERP', 'System_Backups', 'Database_JSON_Snapshots'];
+  if (/(IBR|FORM_III|III_G)/.test(p)) return ['GVPL_ERP', 'Quality_Control', 'IBR_Form_III_G'];
+  if (/(MTC|3_1|EN_10204|VALVE_SERIAL)/.test(p)) return ['GVPL_ERP', 'Quality_Control', 'MTC_EN_10204_3_1'];
+  if (/(NDT|QC|NABL|TPI|CALIBRATION|PDI|FIR|CAPA|COMPLAINT|8D)/.test(p)) return ['GVPL_ERP', 'Quality_Control', 'NDT_Reports'];
+  if (/(JOB_WORK|JOBWORK|OUTSOURCE)/.test(p)) return ['GVPL_ERP', 'Store', 'Job_Work'];
+  if (/(REJECTION|SCRAP)/.test(p)) return ['GVPL_ERP', 'Store', 'Main_Storage', 'Rejection'];
+  if (/(OUTWARD|ISSUE)/.test(p)) return ['GVPL_ERP', 'Store', 'Main_Storage', 'Outward'];
+  if (/(INWARD|GRN)/.test(p)) return ['GVPL_ERP', 'Store', 'Main_Storage', 'Inward'];
+  if (/(CASTING|FOUNDRY)/.test(p)) return ['GVPL_ERP', 'Production', 'Casting'];
+  if (/(FORGING|FORGE)/.test(p)) return ['GVPL_ERP', 'Production', 'Forging'];
+  if (/(TESTING|HYDRO|PNEUMATIC|ASSEMBLY)/.test(p)) return ['GVPL_ERP', 'Production', 'Testing'];
+  if (/(PRODUCTION|PRC|MACHIN|VMC)/.test(p)) return ['GVPL_ERP', 'Production', 'Machining'];
+  if (/(PURCHASE|PO|BILL|SALES|INVOICE|CHALLAN|DISPATCH|ENQUIRY|QUOTATION)/.test(p)) return ['GVPL_ERP', 'Dispatch', 'Invoices_and_POs'];
+  return ['GVPL_ERP', 'Store', 'Main_Storage', 'Total_Stock'];
+}
+
+function ensureNestedFolder_(segments, rootFolder) {
+  let current = rootFolder;
+  for (let i = 0; i < segments.length; i++) {
+    current = getOrCreateFolder_(segments[i], current);
+  }
+  return current;
 }
 
 function isDescendantOfRoot_(file, rootId) {
@@ -435,7 +523,8 @@ function collectFilesRecursive_(folder, folderLabel, out, maxItems) {
   while (subs.hasNext() && out.length < maxItems) {
     const sub = subs.next();
     if (!sub.isTrashed()) {
-      collectFilesRecursive_(sub, sub.getName(), out, maxItems);
+      const nextLabel = folderLabel ? folderLabel + '/' + sub.getName() : sub.getName();
+      collectFilesRecursive_(sub, nextLabel, out, maxItems);
     }
   }
 }
@@ -475,8 +564,9 @@ function doPost(e) {
     }
 
     if (action === 'upload') {
-      const subName = resolveSubfolderName_(req.categoryPrefix);
-      const targetFolder = getOrCreateFolder_(subName, root);
+      const segments = resolveTreeSegments_(req.categoryPrefix, req.treeRelativePath);
+      const subName = segments.join('/');
+      const targetFolder = ensureNestedFolder_(segments, root);
       const fileName = String(req.fileName || 'ERP_Document.pdf').slice(0, 180);
       const mimeType = String(req.mimeType || 'application/pdf');
       const bytes = Utilities.base64Decode(String(req.base64Data || ''));
@@ -646,6 +736,7 @@ export async function uploadFileViaCompanyDriveRelay(
     base64Data,
     categoryPrefix: opts?.categoryPrefix || '',
     refNo: opts?.refNo || '',
+    treeRelativePath: resolveErpTreeFolder(opts?.categoryPrefix, opts?.refNo).relativePath,
   });
   return {
     ...res.file,

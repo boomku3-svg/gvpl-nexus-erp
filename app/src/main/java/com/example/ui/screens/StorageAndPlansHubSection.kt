@@ -184,7 +184,7 @@ fun StorageAndPlansHubSection(
             KeyValueLine("Gemini AI Engine", "Firebase AI Logic (${aiSettings.selectedModel}) + Active Fallback")
             KeyValueLine(
                 "Measured Footprint",
-                if (usageLoading) "Scanning 18 collections..." else "${usageReport.totalDocs} docs (${String.format(Locale.US, "%.2f", usageReport.estimatedMb)} MB / 1,024 MB Spark)"
+                if (usageLoading) "Scanning 36 collections..." else "${usageReport.totalDocs} docs (${String.format(Locale.US, "%.2f", usageReport.estimatedMb)} MB / 1,024 MB Spark)"
             )
             if (usageReport.measuredAt.isNotBlank()) {
                 KeyValueLine("Last Telemetry Scan", usageReport.measuredAt, isMono = true)
@@ -251,6 +251,14 @@ fun StorageAndPlansHubSection(
                 }
             }
         }
+
+        // 1A. Universal Multi-Storage & Private Server Manager
+        UniversalStorageManagerCard(
+            viewModel = viewModel,
+            settings = settings,
+            customConfig = currentCustomConfig,
+            onUpdateSettings = onUpdateSettings
+        )
 
         // 1B. Google Drive (5 TB) PDF & Engineering Vault
         GvplCard {
@@ -764,7 +772,7 @@ fun StorageAndPlansHubSection(
                         color = t.textPrimary
                     )
                     Text(
-                        text = "Connect your own secondary Firebase project, auto-transfer all 18 ERP collections, and switch active storage directly from Settings.",
+                        text = "Connect your own secondary Firebase project, auto-transfer all 36 ERP collections, and switch active storage directly from Settings.",
                         style = MaterialTheme.typography.bodySmall,
                         color = t.textSecondary
                     )
@@ -1022,7 +1030,7 @@ fun StorageAndPlansHubSection(
             }
         }
 
-        // 3. Complete 18-Collection Offline JSON Backup & Restore (Play-Policy Compliant SAF)
+        // 3. Complete 36-Collection Offline JSON Backup & Restore (Play-Policy Compliant SAF)
         GvplCard {
             Text(
                 text = "Disaster Recovery: Full JSON Backup & Restore",
@@ -1030,7 +1038,7 @@ fun StorageAndPlansHubSection(
                 color = t.textPrimary
             )
             Text(
-                text = "Export all 18 ERP collections into a portable JSON file, or restore a backup into your active or backup Firebase database.",
+                text = "Export all 36 ERP collections into a portable JSON file, or restore a backup into your active or backup Firebase database.",
                 style = MaterialTheme.typography.bodySmall,
                 color = t.textSecondary
             )
@@ -1165,7 +1173,7 @@ private fun StoragePlansModalDialog(
                     price = "Custom Firebase Project",
                     badge = "FAILOVER READY",
                     badgeTone = BadgeTone.WARNING,
-                    highlights = "Run your own secondary Firebase project alongside Primary. Transfer all 18 collections and switch instantly from Settings.",
+                    highlights = "Run your own secondary Firebase project alongside Primary. Transfer all 36 collections and switch instantly from Settings.",
                     ctaLabel = "Open Google Cloud Billing",
                     onClick = { onOpenUrl(urls["GCP_BILLING"].orEmpty()) },
                     testTag = "plan_gcp_billing_btn"
@@ -1182,13 +1190,13 @@ private fun StoragePlansModalDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { onOpenUrl(urls["FIRESTORE"].orEmpty()) },
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("portal_firestore_btn"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("portal_firestore_btn"),
                         shape = RoundedCornerShape(6.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) { Text("Firestore DB", style = MaterialTheme.typography.labelMedium) }
                     OutlinedButton(
                         onClick = { onOpenUrl(urls["STORAGE"].orEmpty()) },
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("portal_storage_btn"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("portal_storage_btn"),
                         shape = RoundedCornerShape(6.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) { Text("Storage Buckets", style = MaterialTheme.typography.labelMedium) }
@@ -1196,7 +1204,7 @@ private fun StoragePlansModalDialog(
 
                 OutlinedButton(
                     onClick = { onOpenUrl(urls["AI_STUDIO"].orEmpty()) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("portal_ai_studio_btn"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("portal_ai_studio_btn"),
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Icon(GvplIcons.AiAssistant, contentDescription = "Open Gemini AI Studio", modifier = Modifier.size(16.dp))
@@ -1252,7 +1260,7 @@ private fun StoragePlanOptionCard(
             if (isPrimary) {
                 Button(
                     onClick = onClick,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag(testTag),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(testTag),
                     shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
                 ) {
@@ -1261,7 +1269,7 @@ private fun StoragePlanOptionCard(
             } else {
                 OutlinedButton(
                     onClick = onClick,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag(testTag),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(testTag),
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(ctaLabel)

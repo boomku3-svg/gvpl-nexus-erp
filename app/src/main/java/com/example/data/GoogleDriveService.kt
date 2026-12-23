@@ -317,6 +317,64 @@ object GoogleDriveService {
         }
     }
 
+    private fun ensureChildFolder(accessToken: String, parentId: String, folderName: String): String {
+        val cleanName = StoragePathBuilder.sanitizeSegment(folderName, "General")
+        val q = URLEncoder.encode(
+            "name='${cleanName.replace("'", "\\'")}' and '$parentId' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false",
+            "UTF-8"
+        )
+        val searchReq = Request.Builder()
+            .url("$DRIVE_API_BASE/files?q=$q&fields=files(id,name)&pageSize=5")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        client.newCall(searchReq).execute().use { resp ->
+            if (resp.isSuccessful) {
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("files")
+                if (arr != null && arr.length() > 0) {
+                    return arr.getJSONObject(0).getString("id")
+                }
+            }
+        }
+        val createPayload = JSONObject().apply {
+            put("name", cleanName)
+            put("mimeType", "application/vnd.google-apps.folder")
+            put("parents", org.json.JSONArray().put(parentId))
+        }
+        val createBody = okhttp3.RequestBody.create(
+            "application/json; charset=UTF-8".toMediaTypeOrNull(),
+            createPayload.toString()
+        )
+        val createReq = Request.Builder()
+            .url("$DRIVE_API_BASE/files?fields=id")
+            .header("Authorization", "Bearer $accessToken")
+            .post(createBody)
+            .build()
+        client.newCall(createReq).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) error("Failed creating Drive subfolder '$cleanName' (${resp.code}): ${body.take(180)}")
+            return JSONObject(body).getString("id")
+        }
+    }
+
+    private fun ensureTreeFolder(
+        accessToken: String,
+        rootFolderId: String,
+        categoryPrefix: String,
+        refNo: String
+    ): String {
+        val segments = StoragePathBuilder.folderSegmentsForFilePath(
+            rootFolder = StoragePathBuilder.DEFAULT_ROOT_FOLDER,
+            categoryPrefix = categoryPrefix,
+            hint = refNo
+        )
+        var currentParent = rootFolderId
+        for (segment in segments) {
+            currentParent = ensureChildFolder(accessToken, currentParent, segment)
+        }
+        return currentParent
+    }
+
     suspend fun uploadUriToDrive(
         context: Context,
         accessToken: String,
@@ -325,7 +383,10 @@ object GoogleDriveService {
         refNo: String = ""
     ): Result<DriveFileItem> = withContext(Dispatchers.IO) {
         runCatching {
-            val (folderId, _) = ensureGvplFolder(accessToken).getOrThrow()
+            val (rootFolderId, _) = ensureGvplFolder(accessToken).getOrThrow()
+            val targetFolderId = runCatching {
+                ensureTreeFolder(accessToken, rootFolderId, categoryPrefix, refNo)
+            }.getOrDefault(rootFolderId)
             var origName = "ERP_Document.pdf"
             var queriedSize = 0L
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -343,19 +404,11 @@ object GoogleDriveService {
             val mimeType = context.contentResolver.getType(uri)
                 ?: if (origName.endsWith(".pdf", ignoreCase = true)) "application/pdf" else "application/octet-stream"
 
-            val prefix = listOf(categoryPrefix, refNo)
-                .map { it.trim().replace(Regex("[^a-zA-Z0-9._-]+"), "_") }
-                .filter { it.isNotBlank() }
-                .joinToString("_")
-            val finalName = if (prefix.isNotBlank() && !origName.startsWith(prefix)) {
-                "${prefix}_$origName"
-            } else {
-                origName
-            }
+            val finalName = StoragePathBuilder.buildFileName(origName, categoryPrefix, refNo)
 
             val metaJson = JSONObject().apply {
                 put("name", finalName)
-                put("parents", org.json.JSONArray().put(folderId))
+                put("parents", org.json.JSONArray().put(targetFolderId))
                 put("description", "Uploaded from GVPL Nexus ERP Android")
             }.toString()
 
@@ -416,40 +469,54 @@ object GoogleDriveService {
     suspend fun listGvplFiles(accessToken: String): Result<Pair<String, List<DriveFileItem>>> = withContext(Dispatchers.IO) {
         runCatching {
             val (folderId, folderUrl) = ensureGvplFolder(accessToken).getOrThrow()
-            val q = URLEncoder.encode("'$folderId' in parents and trashed=false", "UTF-8")
-            val req = Request.Builder()
-                .url("$DRIVE_API_BASE/files?q=$q&orderBy=modifiedTime%20desc&pageSize=100&fields=files(id,name,mimeType,size,webViewLink,modifiedTime)")
-                .header("Authorization", "Bearer $accessToken")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.code == 401) {
-                    clearTokenOnly()
-                    error("Google Drive session expired. Tap Reconnect Google Drive.")
-                }
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("Failed listing Drive files (${resp.code}): ${body.take(200)}")
-                val arr = JSONObject(body).optJSONArray("files")
-                val list = buildList {
+            val out = mutableListOf<DriveFileItem>()
+            val queue = ArrayDeque<Pair<String, String>>()
+            queue.add(folderId to "")
+            var visitedFolders = 0
+            while (queue.isNotEmpty() && out.size < 120 && visitedFolders < 40) {
+                val (currentId, pathLabel) = queue.removeFirst()
+                visitedFolders += 1
+                val q = URLEncoder.encode("'$currentId' in parents and trashed=false", "UTF-8")
+                val req = Request.Builder()
+                    .url("$DRIVE_API_BASE/files?q=$q&orderBy=modifiedTime%20desc&pageSize=100&fields=files(id,name,mimeType,size,webViewLink,modifiedTime)")
+                    .header("Authorization", "Bearer $accessToken")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) {
+                        clearTokenOnly()
+                        error("Google Drive session expired. Tap Reconnect Google Drive.")
+                    }
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Failed listing Drive files (${resp.code}): ${body.take(200)}")
+                    val arr = JSONObject(body).optJSONArray("files")
                     if (arr != null) {
                         for (i in 0 until arr.length()) {
                             val o = arr.getJSONObject(i)
                             val id = o.getString("id")
-                            add(
-                                DriveFileItem(
-                                    id = id,
-                                    name = o.optString("name"),
-                                    mimeType = o.optString("mimeType").ifBlank { "application/pdf" },
-                                    sizeBytes = o.optString("size").toLongOrNull() ?: 0L,
-                                    webViewLink = o.optString("webViewLink").ifBlank { "https://drive.google.com/file/d/$id/view" },
-                                    modifiedTime = o.optString("modifiedTime")
+                            val name = o.optString("name")
+                            val mime = o.optString("mimeType").ifBlank { "application/pdf" }
+                            if (mime == "application/vnd.google-apps.folder") {
+                                val nextLabel = if (pathLabel.isBlank()) name else "$pathLabel/$name"
+                                queue.add(id to nextLabel)
+                            } else if (out.size < 120) {
+                                out.add(
+                                    DriveFileItem(
+                                        id = id,
+                                        name = if (pathLabel.isBlank()) name else "[$pathLabel] $name",
+                                        mimeType = mime,
+                                        sizeBytes = o.optString("size").toLongOrNull() ?: 0L,
+                                        webViewLink = o.optString("webViewLink").ifBlank { "https://drive.google.com/file/d/$id/view" },
+                                        modifiedTime = o.optString("modifiedTime")
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
-                folderUrl to list
             }
+            out.sortByDescending { it.modifiedTime }
+            folderUrl to out
         }
     }
 
@@ -523,16 +590,34 @@ object GoogleDriveService {
                 : DriveApp.createFolder(cleanName);
             }
 
-            function resolveSubfolderName_(categoryPrefix) {
+            function resolveTreeSegments_(categoryPrefix, treeRelativePath) {
+              const rawTree = String(treeRelativePath || '').trim().replace(/^\/+|\/+$/g, '');
+              if (rawTree) {
+                return ['GVPL_ERP'].concat(rawTree.split('/').filter(Boolean));
+              }
               const p = String(categoryPrefix || '').toUpperCase();
-              if (/(IBR|MTC|QC|NABL|TPI|CALIBRATION|PDI|FIR)/.test(p)) return 'Quality_MTC';
-              if (/(ITEM|BOM|GA_DRAWING|DRAWING|CAD|NPD)/.test(p)) return 'Item_Master';
-              if (/(PURCHASE|PO|BILL)/.test(p)) return 'Purchase';
-              if (/(SALES|INVOICE|CHALLAN|DISPATCH|ENQUIRY|QUOTATION)/.test(p)) return 'Sales';
-              if (/(PRODUCTION|PRC|OUTSOURCE)/.test(p)) return 'Production';
-              if (/(CAPA|COMPLAINT|8D)/.test(p)) return 'CAPA';
-              if (/(STORE|GRN|ISSUE)/.test(p)) return 'Store';
-              return 'General';
+              if (/(SNAPSHOT|BACKUP|JSON_EXPORT)/.test(p)) return ['GVPL_ERP', 'System_Backups', 'Database_JSON_Snapshots'];
+              if (/(IBR|FORM_III|III_G)/.test(p)) return ['GVPL_ERP', 'Quality_Control', 'IBR_Form_III_G'];
+              if (/(MTC|3_1|EN_10204|VALVE_SERIAL)/.test(p)) return ['GVPL_ERP', 'Quality_Control', 'MTC_EN_10204_3_1'];
+              if (/(NDT|QC|NABL|TPI|CALIBRATION|PDI|FIR|CAPA|COMPLAINT|8D)/.test(p)) return ['GVPL_ERP', 'Quality_Control', 'NDT_Reports'];
+              if (/(JOB_WORK|JOBWORK|OUTSOURCE)/.test(p)) return ['GVPL_ERP', 'Store', 'Job_Work'];
+              if (/(REJECTION|SCRAP)/.test(p)) return ['GVPL_ERP', 'Store', 'Main_Storage', 'Rejection'];
+              if (/(OUTWARD|ISSUE)/.test(p)) return ['GVPL_ERP', 'Store', 'Main_Storage', 'Outward'];
+              if (/(INWARD|GRN)/.test(p)) return ['GVPL_ERP', 'Store', 'Main_Storage', 'Inward'];
+              if (/(CASTING|FOUNDRY)/.test(p)) return ['GVPL_ERP', 'Production', 'Casting'];
+              if (/(FORGING|FORGE)/.test(p)) return ['GVPL_ERP', 'Production', 'Forging'];
+              if (/(TESTING|HYDRO|PNEUMATIC|ASSEMBLY)/.test(p)) return ['GVPL_ERP', 'Production', 'Testing'];
+              if (/(PRODUCTION|PRC|MACHIN|VMC)/.test(p)) return ['GVPL_ERP', 'Production', 'Machining'];
+              if (/(PURCHASE|PO|BILL|SALES|INVOICE|CHALLAN|DISPATCH|ENQUIRY|QUOTATION)/.test(p)) return ['GVPL_ERP', 'Dispatch', 'Invoices_and_POs'];
+              return ['GVPL_ERP', 'Store', 'Main_Storage', 'Total_Stock'];
+            }
+
+            function ensureNestedFolder_(segments, rootFolder) {
+              let current = rootFolder;
+              for (let i = 0; i < segments.length; i++) {
+                current = getOrCreateFolder_(segments[i], current);
+              }
+              return current;
             }
 
             function isDescendantOfRoot_(file, rootId) {
@@ -574,7 +659,8 @@ object GoogleDriveService {
               while (subs.hasNext() && out.length < maxItems) {
                 const sub = subs.next();
                 if (!sub.isTrashed()) {
-                  collectFilesRecursive_(sub, sub.getName(), out, maxItems);
+                  const nextLabel = folderLabel ? folderLabel + '/' + sub.getName() : sub.getName();
+                  collectFilesRecursive_(sub, nextLabel, out, maxItems);
                 }
               }
             }
@@ -614,8 +700,9 @@ object GoogleDriveService {
                 }
 
                 if (action === 'upload') {
-                  const subName = resolveSubfolderName_(req.categoryPrefix);
-                  const targetFolder = getOrCreateFolder_(subName, root);
+                  const segments = resolveTreeSegments_(req.categoryPrefix, req.treeRelativePath);
+                  const subName = segments.join('/');
+                  const targetFolder = ensureNestedFolder_(segments, root);
                   const fileName = String(req.fileName || 'ERP_Document.pdf').slice(0, 180);
                   const mimeType = String(req.mimeType || 'application/pdf');
                   const bytes = Utilities.base64Decode(String(req.base64Data || ''));
@@ -788,6 +875,7 @@ object GoogleDriveService {
                 put("base64Data", base64Data)
                 put("categoryPrefix", categoryPrefix)
                 put("refNo", refNo)
+                put("treeRelativePath", StoragePathBuilder.resolveTreeFolder(categoryPrefix, refNo).relativePath)
             }
             val json = postRelayJson(relayUrl, payload)
             val f = json.getJSONObject("file")

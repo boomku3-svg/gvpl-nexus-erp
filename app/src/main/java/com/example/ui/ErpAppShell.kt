@@ -628,6 +628,7 @@ private fun AuthenticatedErpHost(
         AccessStatus.AUTHORIZED -> {
             val hostContext = LocalContext.current
             LaunchedEffect(Unit) {
+                viewModel.initStorageLocalState(hostContext)
                 viewModel.tryAutoReconnectGoogleDrive(hostContext)
                 viewModel.triggerResumeServerSync()
             }

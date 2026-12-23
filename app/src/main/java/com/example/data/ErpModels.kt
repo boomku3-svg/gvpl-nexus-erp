@@ -11,6 +11,7 @@ object ErpConstants {
     const val WORKSPACE_ID = "gvpl-main"
     const val BOOTSTRAPPED_ADMIN_EMAIL = "boomku3@gmail.com"
     const val COLLECTION_AI_LEARNING_MEMORY = "ai_learning_memory"
+    const val COLLECTION_STORAGE_CONFIG = "storage_config"
 
     val FINANCIAL_YEARS: List<String> get() = FinancialYearHelper.buildAvailableFys(emptyList(), null)
 

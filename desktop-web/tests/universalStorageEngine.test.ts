@@ -1,0 +1,255 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  CANONICAL_ERP_TREE_FOLDERS,
+  buildStorageFilePath,
+  sanitizeRootFolder,
+} from '../src/lib/storagePathBuilder.ts';
+import {
+  CONFIG_ENC_FORMAT,
+  buildSelfHostedGatewayStarterKit,
+  buildUniversalAttachmentString,
+  computeCollectionManifestSha256Web,
+  createDefaultAdminStorageSecrets,
+  createDefaultPublicStorageConfig,
+  decryptStorageConfigBundleWeb,
+  encryptStorageConfigBundleWeb,
+  isPrivateLanHost,
+  parseCustomHeadersJson,
+  parseUniversalAttachment,
+  parseWebDavQuotaXml,
+  signS3RequestWeb,
+  validateStorageEndpoint,
+} from '../src/lib/universalStorageEngine.ts';
+
+test('CANONICAL_ERP_TREE_FOLDERS defines all 14 canonical GVPL_ERP paths', () => {
+  assert.equal(CANONICAL_ERP_TREE_FOLDERS.length, 14);
+  const paths = new Set(CANONICAL_ERP_TREE_FOLDERS.map((f) => f.relativePath));
+  assert.ok(paths.has('Store/Main_Storage/Inward'));
+  assert.ok(paths.has('Store/Main_Storage/Outward'));
+  assert.ok(paths.has('Store/Main_Storage/Rejection'));
+  assert.ok(paths.has('Store/Main_Storage/Total_Stock'));
+  assert.ok(paths.has('Store/Job_Work'));
+  assert.ok(paths.has('Quality_Control/MTC_EN_10204_3_1'));
+  assert.ok(paths.has('Quality_Control/IBR_Form_III_G'));
+  assert.ok(paths.has('Quality_Control/NDT_Reports'));
+  assert.ok(paths.has('Production/Casting'));
+  assert.ok(paths.has('Production/Forging'));
+  assert.ok(paths.has('Production/Machining'));
+  assert.ok(paths.has('Production/Testing'));
+  assert.ok(paths.has('Dispatch/Invoices_and_POs'));
+  assert.ok(paths.has('System_Backups/Database_JSON_Snapshots'));
+
+  assert.equal(sanitizeRootFolder(' /// '), 'GVPL_ERP');
+  assert.equal(
+    buildStorageFilePath({
+      rootFolder: 'GVPL_ERP',
+      categoryPrefix: 'MTC',
+      refNo: 'HEAT-402',
+      originalFileName: 'mill cert final.pdf',
+    }),
+    'GVPL_ERP/Quality_Control/MTC_EN_10204_3_1/MTC_HEAT-402_mill_cert_final.pdf'
+  );
+  assert.equal(
+    buildStorageFilePath({
+      rootFolder: 'GVPL_ERP',
+      categoryPrefix: 'IBR',
+      refNo: 'FORM-3G-11',
+      originalFileName: 'certificate.pdf',
+    }),
+    'GVPL_ERP/Quality_Control/IBR_Form_III_G/IBR_FORM-3G-11_certificate.pdf'
+  );
+});
+
+test('validateStorageEndpoint enforces HTTPS on public hosts and LAN HTTP allowlist', () => {
+  assert.equal(isPrivateLanHost('192.168.1.50'), true);
+  assert.equal(isPrivateLanHost('10.0.0.12'), true);
+  assert.equal(isPrivateLanHost('172.16.4.8'), true);
+  assert.equal(isPrivateLanHost('100.80.12.5'), true);
+  assert.equal(isPrivateLanHost('raspberrypi.local'), true);
+  assert.equal(isPrivateLanHost('gvpl-pi.tail123.ts.net'), true);
+  assert.equal(isPrivateLanHost('storage.gvpl.in'), false);
+  assert.equal(isPrivateLanHost('8.8.8.8'), false);
+
+  const pubHttp = validateStorageEndpoint(
+    { hostUrl: 'http://storage.gvpl.in', port: '8787', useTls: false, allowLanHttp: true },
+    true
+  );
+  assert.equal(pubHttp.valid, false);
+  assert.match(pubHttp.reason, /HTTPS/i);
+
+  const lanBlocked = validateStorageEndpoint(
+    { hostUrl: 'http://192.168.1.50', port: '8787', useTls: false, allowLanHttp: false },
+    false
+  );
+  assert.equal(lanBlocked.valid, false);
+
+  const lanAllowed = validateStorageEndpoint(
+    { hostUrl: 'http://192.168.1.50', port: '8787', useTls: false, allowLanHttp: false },
+    true,
+    ['192.168.1.50', 'raspberrypi.local']
+  );
+  assert.equal(lanAllowed.valid, true);
+  assert.equal(lanAllowed.isLanHost, true);
+  assert.equal(lanAllowed.normalizedBaseUrl, 'http://192.168.1.50:8787');
+
+  const lanDeniedAllowlist = validateStorageEndpoint(
+    { hostUrl: 'http://192.168.1.50', port: '8787', useTls: false, allowLanHttp: false },
+    true,
+    ['192.168.1.99']
+  );
+  assert.equal(lanDeniedAllowlist.valid, false);
+  assert.match(lanDeniedAllowlist.reason, /Allowlist/i);
+});
+
+test('signS3RequestWeb generates deterministic AWS SigV4 authorization headers', async () => {
+  const fixedDate = new Date(1766448000000);
+  const payload = new TextEncoder().encode('{"ok":true}');
+  const sig1 = await signS3RequestWeb({
+    method: 'PUT',
+    endpointBaseUrl: 'https://minio.gvpl.in:9000',
+    bucket: 'gvpl-erp',
+    objectKey: 'GVPL_ERP/Quality_Control/MTC_EN_10204_3_1/test.pdf',
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'SECRETKEYEXAMPLE',
+    payloadBytes: payload,
+    timestampUtc: fixedDate,
+  });
+  const sig2 = await signS3RequestWeb({
+    method: 'PUT',
+    endpointBaseUrl: 'https://minio.gvpl.in:9000',
+    bucket: 'gvpl-erp',
+    objectKey: 'GVPL_ERP/Quality_Control/MTC_EN_10204_3_1/test.pdf',
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'SECRETKEYEXAMPLE',
+    payloadBytes: payload,
+    timestampUtc: fixedDate,
+  });
+  assert.deepEqual(sig1, sig2);
+  assert.ok(sig1.authorization.startsWith('AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/'));
+  assert.equal(sig1.host, 'minio.gvpl.in:9000');
+  assert.equal(sig1.contentSha256.length, 64);
+});
+
+test('parseWebDavQuotaXml, parseCustomHeadersJson, and attachment round-trip work', () => {
+  const quota = parseWebDavQuotaXml(
+    '<d:multistatus><d:quota-available-bytes>987654321000</d:quota-available-bytes><d:quota-used-bytes>123456</d:quota-used-bytes></d:multistatus>'
+  );
+  assert.equal(quota.availableBytes, 987654321000);
+  assert.equal(quota.usedBytes, 123456);
+
+  const headers = parseCustomHeadersJson('{"X-GVPL-Node":"pi5\\n","X-Plant":"U1"}');
+  assert.equal(headers['X-GVPL-Node'], 'pi5');
+  assert.equal(headers['X-Plant'], 'U1');
+
+  const packed = buildUniversalAttachmentString({
+    providerType: 'PRIVATE_SERVER',
+    providerLabel: 'Raspberry Pi 5 NVMe',
+    fileId: 'doc_001',
+    name: 'MTC_HEAT42.pdf',
+    sizeBytes: 245760,
+    mimeType: 'application/pdf',
+    viewUrl: 'https://pi5.gvpl.in/api/files/download?path=GVPL_ERP/Quality_Control/MTC_EN_10204_3_1/MTC_HEAT42.pdf',
+    treePath: 'GVPL_ERP/Quality_Control/MTC_EN_10204_3_1/MTC_HEAT42.pdf',
+  });
+  assert.ok(packed.startsWith('gvpl-storage://private_server/'));
+  const parsed = parseUniversalAttachment(packed);
+  assert.ok(parsed);
+  assert.equal(parsed?.providerType, 'PRIVATE_SERVER');
+  assert.equal(parsed?.name, 'MTC_HEAT42.pdf');
+  assert.equal(parsed?.sizeBytes, 245760);
+  assert.equal(parsed?.treePath, 'GVPL_ERP/Quality_Control/MTC_EN_10204_3_1/MTC_HEAT42.pdf');
+
+  const kit = buildSelfHostedGatewayStarterKit('GVPL_PLANT_1');
+  assert.ok(kit.includes('GVPL_PLANT_1'));
+  assert.ok(kit.includes('/api/health'));
+  assert.ok(kit.includes('sha256'));
+  assert.ok(kit.includes('sizeBytes'));
+});
+
+test('encryptStorageConfigBundleWeb and decryptStorageConfigBundleWeb round-trip and reject wrong passwords or tampering', async () => {
+  const cfg = createDefaultPublicStorageConfig();
+  cfg.activeDatabaseProvider = 'PRIVATE_SERVER';
+  cfg.activeFileProvider = 'PRIVATE_SERVER';
+  cfg.allowLanHttp = true;
+  cfg.lanAllowlistHosts = ['192.168.1.50', 'raspberrypi.local'];
+  cfg.privateDatabaseProfile.hostUrl = 'http://raspberrypi.local';
+  cfg.privateDatabaseProfile.port = '8787';
+  cfg.privateDatabaseProfile.useTls = false;
+  cfg.privateDatabaseProfile.allowLanHttp = true;
+
+  const secrets = createDefaultAdminStorageSecrets();
+  secrets.privateDatabaseSecrets.passwordOrToken = 'gvpl_desktop_secret_token_88';
+  secrets.privateDatabaseSecrets.secretAccessKey = 's3_secret_456';
+
+  await assert.rejects(
+    () =>
+      encryptStorageConfigBundleWeb({
+        config: cfg,
+        secrets,
+        passphrase: '12345',
+        exportedBy: 'Admin',
+      }),
+    /at least 6/i
+  );
+
+  const encrypted = await encryptStorageConfigBundleWeb({
+    config: cfg,
+    secrets,
+    passphrase: 'Gvpl@Vault#2026',
+    exportedBy: 'Harshil Desktop Admin',
+  });
+  assert.ok(encrypted.includes(CONFIG_ENC_FORMAT));
+  assert.equal(encrypted.includes('gvpl_desktop_secret_token_88'), false);
+
+  const decrypted = await decryptStorageConfigBundleWeb(encrypted, 'Gvpl@Vault#2026');
+  assert.equal(decrypted.config.activeDatabaseProvider, 'PRIVATE_SERVER');
+  assert.equal(decrypted.config.activeFileProvider, 'PRIVATE_SERVER');
+  assert.equal(decrypted.config.privateDatabaseProfile.hostUrl, 'http://raspberrypi.local');
+  assert.equal(decrypted.secrets.privateDatabaseSecrets.passwordOrToken, 'gvpl_desktop_secret_token_88');
+  assert.equal(decrypted.secrets.privateDatabaseSecrets.secretAccessKey, 's3_secret_456');
+  assert.equal(decrypted.exportedBy, 'Harshil Desktop Admin');
+
+  await assert.rejects(
+    () => decryptStorageConfigBundleWeb(encrypted, 'WrongPassword!'),
+    /Incorrect passphrase/i
+  );
+
+  const parsedEnv = JSON.parse(encrypted) as { ciphertextB64: string };
+  const firstChar = parsedEnv.ciphertextB64[0] === 'A' ? 'B' : 'A';
+  parsedEnv.ciphertextB64 = firstChar + parsedEnv.ciphertextB64.slice(1);
+  await assert.rejects(
+    () => decryptStorageConfigBundleWeb(JSON.stringify(parsedEnv), 'Gvpl@Vault#2026'),
+    /Incorrect passphrase|corrupted/i
+  );
+});
+
+test('computeCollectionManifestSha256Web produces deterministic order-independent SHA-256 digests', async () => {
+  const c1 = {
+    collection: 'items',
+    label: 'Items',
+    docCount: 12,
+    byteSize: 4096,
+    sourceSha256: 'aaa',
+    targetSha256: 'aaa',
+    verified: true,
+  };
+  const c2 = {
+    collection: 'vendors',
+    label: 'Vendors',
+    docCount: 8,
+    byteSize: 2048,
+    sourceSha256: 'bbb',
+    targetSha256: 'bbb',
+    verified: true,
+  };
+  const d1 = await computeCollectionManifestSha256Web([c1, c2]);
+  const d2 = await computeCollectionManifestSha256Web([c2, c1]);
+  assert.equal(d1.length, 64);
+  assert.equal(d1, d2);
+
+  const d3 = await computeCollectionManifestSha256Web([c1, { ...c2, docCount: 9 }]);
+  assert.notEqual(d1, d3);
+});

@@ -1370,6 +1370,67 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidStorageProfileMap(p) {
+      return p is map &&
+        p.keys().hasAll(['id', 'category', 'label', 'protocol', 'otherCloudProtocol', 'hostUrl', 'port', 'rootPath', 'usernameOrClientId', 'bucketOrContainer', 'region', 'useTls', 'allowLanHttp', 'syncMode']) &&
+        p.keys().hasOnly(['id', 'category', 'label', 'protocol', 'otherCloudProtocol', 'hostUrl', 'port', 'rootPath', 'usernameOrClientId', 'bucketOrContainer', 'region', 'useTls', 'allowLanHttp', 'syncMode']) &&
+        reqString(p, 'id', 1, 64) &&
+        p.category in ['DATABASE', 'FILES'] &&
+        reqString(p, 'label', 1, 80) &&
+        p.protocol in ['REST_API', 'WEBDAV', 'S3_COMPATIBLE', 'SFTP_FTP_GATEWAY'] &&
+        p.otherCloudProtocol in ['SUPABASE_REST', 'WEBHOOK_EXTERNAL_DB'] &&
+        optString(p, 'hostUrl', 400) &&
+        optString(p, 'port', 10) &&
+        reqString(p, 'rootPath', 1, 80) &&
+        optString(p, 'usernameOrClientId', 200) &&
+        optString(p, 'bucketOrContainer', 120) &&
+        optString(p, 'region', 64) &&
+        p.useTls is bool &&
+        p.allowLanHttp is bool &&
+        p.syncMode in ['ACTIVE_PRIMARY', 'LIVE_MIRROR', 'STANDBY'];
+    }
+
+    function isValidStorageSecretsMap(s) {
+      return s is map &&
+        s.keys().hasAll(['passwordOrToken', 'secretAccessKey', 'customHeadersJson']) &&
+        s.keys().hasOnly(['passwordOrToken', 'secretAccessKey', 'customHeadersJson']) &&
+        optString(s, 'passwordOrToken', 512) &&
+        optString(s, 'secretAccessKey', 512) &&
+        optString(s, 'customHeadersJson', 2000);
+    }
+
+    function isValidStoragePublicConfig(data) {
+      return data.activeDatabaseProvider in ['FIREBASE_PRIMARY', 'FIREBASE_CUSTOM', 'PRIVATE_SERVER', 'OTHER_CLOUD'] &&
+        data.activeFileProvider in ['GOOGLE_DRIVE', 'PRIVATE_SERVER', 'OTHER_CLOUD'] &&
+        data.databaseSyncMode in ['ACTIVE_PRIMARY', 'LIVE_MIRROR', 'STANDBY'] &&
+        data.fileSyncMode in ['ACTIVE_PRIMARY', 'LIVE_MIRROR', 'STANDBY'] &&
+        data.liveMirrorTarget in ['NONE', 'PRIVATE_SERVER', 'OTHER_CLOUD'] &&
+        data.allowLanHttp is bool &&
+        data.lanAllowlistHosts is list &&
+        data.lanAllowlistHosts.size() <= 30 &&
+        isValidStorageProfileMap(data.privateDatabaseProfile) &&
+        isValidStorageProfileMap(data.privateFilesProfile) &&
+        isValidStorageProfileMap(data.otherCloudDatabaseProfile) &&
+        isValidStorageProfileMap(data.otherCloudFilesProfile) &&
+        optString(data, 'updatedByName', 120) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStorageAdminSecrets(data) {
+      return isValidStorageSecretsMap(data.privateDatabaseSecrets) &&
+        isValidStorageSecretsMap(data.privateFilesSecrets) &&
+        isValidStorageSecretsMap(data.otherCloudDatabaseSecrets) &&
+        isValidStorageSecretsMap(data.otherCloudFilesSecrets) &&
+        optString(data, 'updatedByName', 120) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     function isValidAiLearningMemory(data) {
       return data.recordType in ['RULE', 'FEEDBACK'] &&
         data.category in ['SOP_RULE', 'TERMINOLOGY', 'REMARK_TEMPLATE', 'WORKFLOW_SHORTCUT', 'CORRECTION', 'FEEDBACK_LOG'] &&
@@ -1828,6 +1889,42 @@ service cloud.firestore {
             (docId != 'admin_key' &&
               isValidAiConfig(incoming()) &&
               incoming().keys().hasOnly(['sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']))
+          );
+        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // --- UNIVERSAL MULTI-STORAGE CONFIG (PUBLIC ROUTING) + ADMIN-ONLY SERVER SECRETS VAULT ---
+      match /storage_config/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (
+          isWorkspaceAdmin(workspaceId) ||
+          (docId == 'main' && isActiveMember(workspaceId))
+        );
+        allow list: if isSignedIn() && (
+          isWorkspaceAdmin(workspaceId) ||
+          (isActiveMember(workspaceId) && resource.id == 'main')
+        );
+        allow create: if isSignedIn() && isValidId(docId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          incoming().createdBy == request.auth.uid && (
+            (docId == 'admin_secrets' &&
+              incoming().keys().hasAll(['privateDatabaseSecrets', 'privateFilesSecrets', 'otherCloudDatabaseSecrets', 'otherCloudFilesSecrets', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+              incoming().keys().hasOnly(['privateDatabaseSecrets', 'privateFilesSecrets', 'otherCloudDatabaseSecrets', 'otherCloudFilesSecrets', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+              isValidStorageAdminSecrets(incoming())) ||
+            (docId == 'main' &&
+              incoming().keys().hasAll(['activeDatabaseProvider', 'activeFileProvider', 'databaseSyncMode', 'fileSyncMode', 'liveMirrorTarget', 'allowLanHttp', 'lanAllowlistHosts', 'privateDatabaseProfile', 'privateFilesProfile', 'otherCloudDatabaseProfile', 'otherCloudFilesProfile', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+              incoming().keys().hasOnly(['activeDatabaseProvider', 'activeFileProvider', 'databaseSyncMode', 'fileSyncMode', 'liveMirrorTarget', 'allowLanHttp', 'lanAllowlistHosts', 'privateDatabaseProfile', 'privateFilesProfile', 'otherCloudDatabaseProfile', 'otherCloudFilesProfile', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+              isValidStoragePublicConfig(incoming()))
+          );
+        allow update: if isSignedIn() && isValidId(docId) &&
+          isWorkspaceAdmin(workspaceId) &&
+          (!('createdBy' in existing()) || existing().createdBy == '' || incoming().createdBy == existing().createdBy) &&
+          (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt) && (
+            (docId == 'admin_secrets' &&
+              isValidStorageAdminSecrets(incoming()) &&
+              incoming().keys().hasOnly(['privateDatabaseSecrets', 'privateFilesSecrets', 'otherCloudDatabaseSecrets', 'otherCloudFilesSecrets', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt'])) ||
+            (docId == 'main' &&
+              isValidStoragePublicConfig(incoming()) &&
+              incoming().keys().hasOnly(['activeDatabaseProvider', 'activeFileProvider', 'databaseSyncMode', 'fileSyncMode', 'liveMirrorTarget', 'allowLanHttp', 'lanAllowlistHosts', 'privateDatabaseProfile', 'privateFilesProfile', 'otherCloudDatabaseProfile', 'otherCloudFilesProfile', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']))
           );
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }

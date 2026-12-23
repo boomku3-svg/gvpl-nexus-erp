@@ -15,8 +15,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -90,6 +93,9 @@ class ErpRepository(
 
     private val _isForceSyncing = MutableStateFlow(false)
     val isForceSyncing: StateFlow<Boolean> = _isForceSyncing.asStateFlow()
+
+    private val _savedDocumentEvents = MutableSharedFlow<Triple<String, String, Map<String, Any>>>(extraBufferCapacity = 32)
+    val savedDocumentEvents: SharedFlow<Triple<String, String, Map<String, Any>>> = _savedDocumentEvents.asSharedFlow()
 
     private val db: FirebaseFirestore get() = activeDbFlow.value ?: defaultDb
 
@@ -948,6 +954,217 @@ class ErpRepository(
         }
     }
 
+    private fun parseConnectionProfileMap(
+        raw: Any?,
+        fallback: StorageConnectionProfile
+    ): StorageConnectionProfile {
+        val m = raw as? Map<*, *> ?: return fallback
+        return fallback.copy(
+            id = (m["id"] as? String)?.ifBlank { fallback.id } ?: fallback.id,
+            category = runCatching { StorageDomainCategory.valueOf(m["category"] as? String ?: "") }
+                .getOrDefault(fallback.category),
+            label = (m["label"] as? String)?.ifBlank { fallback.label } ?: fallback.label,
+            protocol = runCatching { PrivateServerProtocol.valueOf(m["protocol"] as? String ?: "") }
+                .getOrDefault(fallback.protocol),
+            otherCloudProtocol = runCatching { OtherCloudProtocol.valueOf(m["otherCloudProtocol"] as? String ?: "") }
+                .getOrDefault(fallback.otherCloudProtocol),
+            hostUrl = (m["hostUrl"] as? String).orEmpty(),
+            port = (m["port"] as? String).orEmpty(),
+            rootPath = StoragePathBuilder.sanitizeRootFolder(m["rootPath"] as? String ?: fallback.rootPath),
+            usernameOrClientId = (m["usernameOrClientId"] as? String).orEmpty(),
+            bucketOrContainer = (m["bucketOrContainer"] as? String)?.ifBlank { fallback.bucketOrContainer }
+                ?: fallback.bucketOrContainer,
+            region = (m["region"] as? String)?.ifBlank { fallback.region } ?: fallback.region,
+            useTls = (m["useTls"] as? Boolean) ?: fallback.useTls,
+            allowLanHttp = (m["allowLanHttp"] as? Boolean) ?: fallback.allowLanHttp,
+            syncMode = runCatching { StorageSyncMode.valueOf(m["syncMode"] as? String ?: "") }
+                .getOrDefault(fallback.syncMode)
+        )
+    }
+
+    private fun parseSecretsMap(raw: Any?): StorageProfileSecrets {
+        val m = raw as? Map<*, *> ?: return StorageProfileSecrets()
+        return StorageProfileSecrets(
+            passwordOrToken = (m["passwordOrToken"] as? String).orEmpty(),
+            secretAccessKey = (m["secretAccessKey"] as? String).orEmpty(),
+            customHeadersJson = (m["customHeadersJson"] as? String)?.ifBlank { "{}" } ?: "{}"
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeUniversalStorageConfig(): Flow<UniversalStoragePublicConfig> = activeDbFlow.flatMapLatest { currentDb ->
+        if (currentDb == null) return@flatMapLatest emptyFlow()
+        flow {
+            val uid = requireUserId()
+            val path = "workspaces/${ErpConstants.WORKSPACE_ID}/${UniversalStorageEngine.COLLECTION_STORAGE_CONFIG}/${UniversalStorageEngine.DOC_PUBLIC_MAIN}"
+            emitAll(
+                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                    .collection(UniversalStorageEngine.COLLECTION_STORAGE_CONFIG)
+                    .document(UniversalStorageEngine.DOC_PUBLIC_MAIN)
+                    .snapshots()
+                    .map { snap ->
+                        if (!snap.exists()) {
+                            UniversalStoragePublicConfig()
+                        } else {
+                            val d = snap.data.orEmpty()
+                            val defaults = UniversalStoragePublicConfig()
+                            @Suppress("UNCHECKED_CAST")
+                            val allowHosts = (d["lanAllowlistHosts"] as? List<*>)
+                                ?.mapNotNull { it as? String }
+                                ?.map { it.trim() }
+                                ?.filter { it.isNotBlank() }
+                                ?: emptyList()
+                            UniversalStoragePublicConfig(
+                                activeDatabaseProvider = runCatching {
+                                    DatabaseProviderType.valueOf(d["activeDatabaseProvider"] as? String ?: "")
+                                }.getOrDefault(defaults.activeDatabaseProvider),
+                                activeFileProvider = runCatching {
+                                    FileProviderType.valueOf(d["activeFileProvider"] as? String ?: "")
+                                }.getOrDefault(defaults.activeFileProvider),
+                                databaseSyncMode = runCatching {
+                                    StorageSyncMode.valueOf(d["databaseSyncMode"] as? String ?: "")
+                                }.getOrDefault(defaults.databaseSyncMode),
+                                fileSyncMode = runCatching {
+                                    StorageSyncMode.valueOf(d["fileSyncMode"] as? String ?: "")
+                                }.getOrDefault(defaults.fileSyncMode),
+                                liveMirrorTarget = (d["liveMirrorTarget"] as? String)?.ifBlank { "NONE" } ?: "NONE",
+                                allowLanHttp = (d["allowLanHttp"] as? Boolean) ?: false,
+                                lanAllowlistHosts = allowHosts,
+                                privateDatabaseProfile = parseConnectionProfileMap(
+                                    d["privateDatabaseProfile"],
+                                    defaults.privateDatabaseProfile
+                                ),
+                                privateFilesProfile = parseConnectionProfileMap(
+                                    d["privateFilesProfile"],
+                                    defaults.privateFilesProfile
+                                ),
+                                otherCloudDatabaseProfile = parseConnectionProfileMap(
+                                    d["otherCloudDatabaseProfile"],
+                                    defaults.otherCloudDatabaseProfile
+                                ),
+                                otherCloudFilesProfile = parseConnectionProfileMap(
+                                    d["otherCloudFilesProfile"],
+                                    defaults.otherCloudFilesProfile
+                                ),
+                                updatedByName = (d["updatedByName"] as? String).orEmpty()
+                            )
+                        }
+                    }
+                    .catch { error ->
+                        val fsError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsError == null && error is CancellationException) throw error
+                        val toLog = fsError ?: (error as? Exception)
+                        if (toLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(toLog, OperationType.GET, path)
+                        }
+                        emit(UniversalStoragePublicConfig())
+                    }
+            )
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeUniversalStorageAdminSecrets(): Flow<UniversalStorageAdminSecrets> = activeDbFlow.flatMapLatest { currentDb ->
+        if (currentDb == null) return@flatMapLatest emptyFlow()
+        flow {
+            val uid = requireUserId()
+            val path = "workspaces/${ErpConstants.WORKSPACE_ID}/${UniversalStorageEngine.COLLECTION_STORAGE_CONFIG}/${UniversalStorageEngine.DOC_ADMIN_SECRETS}"
+            emitAll(
+                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                    .collection(UniversalStorageEngine.COLLECTION_STORAGE_CONFIG)
+                    .document(UniversalStorageEngine.DOC_ADMIN_SECRETS)
+                    .snapshots()
+                    .map { snap ->
+                        if (!snap.exists()) {
+                            UniversalStorageAdminSecrets()
+                        } else {
+                            val d = snap.data.orEmpty()
+                            UniversalStorageAdminSecrets(
+                                privateDatabaseSecrets = parseSecretsMap(d["privateDatabaseSecrets"]),
+                                privateFilesSecrets = parseSecretsMap(d["privateFilesSecrets"]),
+                                otherCloudDatabaseSecrets = parseSecretsMap(d["otherCloudDatabaseSecrets"]),
+                                otherCloudFilesSecrets = parseSecretsMap(d["otherCloudFilesSecrets"]),
+                                updatedByName = (d["updatedByName"] as? String).orEmpty()
+                            )
+                        }
+                    }
+                    .catch { error ->
+                        val fsError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (fsError == null && error is CancellationException) throw error
+                        val toLog = fsError ?: (error as? Exception)
+                        if (toLog != null && auth.currentUser?.uid == uid) {
+                            handleFirestoreError(toLog, OperationType.GET, path)
+                        }
+                        emit(UniversalStorageAdminSecrets())
+                    }
+            )
+        }
+    }
+
+    suspend fun saveUniversalStorageAdminSecrets(
+        secrets: UniversalStorageAdminSecrets,
+        updatedByName: String
+    ): Result<String> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/${UniversalStorageEngine.COLLECTION_STORAGE_CONFIG}/${UniversalStorageEngine.DOC_ADMIN_SECRETS}"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids().ifEmpty { listOf(uid) }
+            val cleanActor = updatedByName.trim().ifBlank { "Admin" }.take(120)
+            val docRef = workspaceRef.collection(UniversalStorageEngine.COLLECTION_STORAGE_CONFIG)
+                .document(UniversalStorageEngine.DOC_ADMIN_SECRETS)
+            val existingSnap = docRef.get().await()
+            val existingCreatedBy = existingSnap.getString("createdBy")?.takeIf {
+                existingSnap.exists() && existingSnap.getTimestamp("createdAt") != null
+            }
+            val payload = secrets.copy(updatedByName = cleanActor).toFirestoreMap(uid, members, existingCreatedBy)
+            if (existingCreatedBy != null) {
+                docRef.update(payload).await()
+            } else {
+                docRef.set(payload).await()
+            }
+            Result.success(UniversalStorageEngine.DOC_ADMIN_SECRETS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveUniversalStorageConfig(
+        config: UniversalStoragePublicConfig,
+        updatedByName: String
+    ): Result<String> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/${UniversalStorageEngine.COLLECTION_STORAGE_CONFIG}/${UniversalStorageEngine.DOC_PUBLIC_MAIN}"
+        return try {
+            val uid = requireUserId()
+            val members = getActiveMemberUids().ifEmpty { listOf(uid) }
+            val cleanActor = updatedByName.trim().ifBlank { "Admin" }.take(120)
+            val docRef = workspaceRef.collection(UniversalStorageEngine.COLLECTION_STORAGE_CONFIG)
+                .document(UniversalStorageEngine.DOC_PUBLIC_MAIN)
+            val existingSnap = docRef.get().await()
+            val existingCreatedBy = existingSnap.getString("createdBy")?.takeIf {
+                existingSnap.exists() && existingSnap.getTimestamp("createdAt") != null
+            }
+            val payload = config.copy(updatedByName = cleanActor).toFirestoreMap(uid, members, existingCreatedBy)
+            if (existingCreatedBy != null) {
+                docRef.update(payload).await()
+            } else {
+                docRef.set(payload).await()
+            }
+            Result.success(UniversalStorageEngine.DOC_PUBLIC_MAIN)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun applyDiagnosticPatchesBatch(patches: List<DiagnosticPatch>): Result<Int> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}/autofix"
         return try {
@@ -1309,6 +1526,9 @@ class ErpRepository(
                 val docRef = col.document()
                 val payload = createPayload(uid, members)
                 docRef.set(payload).await()
+                if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
+                    _savedDocumentEvents.tryEmit(Triple(collectionName, docRef.id, payload))
+                }
                 Result.success(docRef.id)
             } else {
                 val docRef = col.document(docId)
@@ -1331,8 +1551,15 @@ class ErpRepository(
                             throw e
                         }
                     }
+                    if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
+                        _savedDocumentEvents.tryEmit(Triple(collectionName, docId, safeUpdate))
+                    }
                 } else {
-                    docRef.set(createPayload(uid, members)).await()
+                    val createdPayload = createPayload(uid, members)
+                    docRef.set(createdPayload).await()
+                    if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
+                        _savedDocumentEvents.tryEmit(Triple(collectionName, docId, createdPayload))
+                    }
                 }
                 Result.success(docId)
             }

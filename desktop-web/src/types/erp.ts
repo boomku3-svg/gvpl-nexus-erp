@@ -70,6 +70,7 @@ export const FIRESTORE_COLLECTIONS = {
   TEAM_MESSAGES: 'team_messages',
   AI_CONFIG: 'ai_config',
   AI_LEARNING_MEMORY: 'ai_learning_memory',
+  STORAGE_CONFIG: 'storage_config',
   FINANCE_VOUCHERS: 'finance_vouchers',
   VALVE_SERIALS: 'valve_serials',
   BOM_DEFINITIONS: 'bom_definitions',

@@ -182,7 +182,81 @@ import {
   isPrimaryGvplDatabase,
   type ServerDeleteStatus,
 } from '../lib/cloudSyncParity';
-import { getPrimarySnapshotConfig, setActiveStorageProfile } from '../lib/storageTransfer';
+import {
+  getPrimarySnapshotConfig,
+  saveBackupFirebaseConfig,
+  savePrimarySnapshotConfig,
+  setActiveStorageProfile,
+  testSecondaryFirebaseConnection,
+  type StorageTransferProgress,
+} from '../lib/storageTransfer';
+import {
+  buildDriveAttachmentUrl,
+  formatStorageBytes,
+  hasActiveDriveRelay,
+  uploadFileToGoogleDrive,
+  uploadFileViaCompanyDriveRelay,
+} from '../lib/googleDrive';
+import {
+  buildStorageFileName,
+  buildStorageFilePath,
+  resolveErpTreeFolder,
+  sanitizePathSegment,
+  sanitizeRootFolder,
+} from '../lib/storagePathBuilder';
+import {
+  STORAGE_CONFIG_COLLECTION,
+  STORAGE_CONFIG_PUBLIC_DOC,
+  STORAGE_CONFIG_SECRETS_DOC,
+  buildUniversalAttachmentString,
+  createDefaultAdminStorageSecrets,
+  createDefaultPublicStorageConfig,
+  decryptStorageConfigBundleWeb,
+  encryptStorageConfigBundleWeb,
+  sha256HexWeb,
+  type ConnectionTestResult,
+  type DatabaseProviderType,
+  type DecryptedStorageBundle,
+  type FileProviderType,
+  type LiveMirrorStatus,
+  type MigrationCheckpoint,
+  type MigrationIntegrityReport,
+  type OfflineStorageQueueItem,
+  type OtherCloudProtocol,
+  type PrivateServerProtocol,
+  type StorageActivityEntry,
+  type StorageActivityTone,
+  type StorageConnectionProfile,
+  type StorageDomainCategory,
+  type StorageProfileSecrets,
+  type StorageSyncMode,
+  type UniversalStorageAdminSecrets,
+  type UniversalStoragePublicConfig,
+} from '../lib/universalStorageEngine';
+import {
+  buildMirrorEnvelopeJsonWeb,
+  mirrorRawJsonToRemoteWeb,
+  pullCollectionsWithIntegrityWeb,
+  pushCollectionsWithIntegrityWeb,
+  testStorageConnectionWeb,
+  uploadBytesToRemoteStorageWeb,
+  uploadFileToRemoteStorageWeb,
+} from '../lib/storageAdapters';
+import {
+  appendLocalStorageActivityWeb,
+  base64ToUint8ArrayWeb,
+  clearMigrationCheckpointWeb,
+  enqueueOfflineQueueItemWeb,
+  getLocalStorageActivitiesWeb,
+  getMigrationCheckpointWeb,
+  getOfflineQueueItemsWeb,
+  isMirrorInFailureStateWeb,
+  markOfflineQueueRetryFailedWeb,
+  removeOfflineQueueItemWeb,
+  saveMigrationCheckpointWeb,
+  setMirrorInFailureStateWeb,
+  uint8ArrayToBase64Web,
+} from '../lib/storageOfflineQueue';
 import { authenticConfigDefaults, authenticGvplParties, authenticItemMasterDefaults, DEFAULT_COMPANY_INFO } from '../data/gvplCatalogs';
 import { deterministicPartyDocId } from '../lib/accountValidation';
 import { deterministicItemDefaultId } from '../lib/itemValidation';
@@ -499,6 +573,65 @@ interface ErpContextValue {
   // Mutations
   saveCompanyInfo: (info: Omit<CompanyInfo, 'id' | 'memberUids' | 'createdBy'>) => Promise<void>;
   saveDriveRelayConfig: (patch: { driveRelayUrl: string; driveRelaySecret: string; driveRelayOwnerEmail: string }) => Promise<void>;
+
+  // Universal Multi-Storage & Private Server Manager
+  universalStorageConfig: UniversalStoragePublicConfig;
+  universalStorageSecrets: UniversalStorageAdminSecrets;
+  storageConnectionResults: Record<string, ConnectionTestResult>;
+  testingStorageProfileId: string | null;
+  liveMirrorStatus: LiveMirrorStatus;
+  universalTransferProgress: StorageTransferProgress | null;
+  offlineQueueItems: OfflineStorageQueueItem[];
+  offlineQueueSyncing: boolean;
+  migrationCheckpoint: MigrationCheckpoint | null;
+  migrationIntegrityReport: MigrationIntegrityReport | null;
+  storageActivityFeed: StorageActivityEntry[];
+  saveUniversalStorageSettings: (
+    config: UniversalStoragePublicConfig,
+    secrets?: UniversalStorageAdminSecrets
+  ) => Promise<void>;
+  testUniversalStorageConnection: (
+    profile: StorageConnectionProfile,
+    secrets: StorageProfileSecrets,
+    globalAllowLanHttp: boolean,
+    lanAllowlist: string[],
+    isOtherCloud?: boolean
+  ) => Promise<ConnectionTestResult>;
+  activateDatabaseProvider: (
+    provider: DatabaseProviderType,
+    customCfg?: FirebaseWebConfig
+  ) => Promise<void>;
+  activateFileProvider: (provider: FileProviderType) => Promise<void>;
+  runTwoWayStorageSync: (
+    direction: 'PUSH' | 'PULL',
+    isOtherCloud?: boolean,
+    resumeFromCheckpoint?: boolean
+  ) => Promise<number>;
+  discardMigrationCheckpoint: () => void;
+  confirmMigrationIntegritySafetyLock: () => Promise<void>;
+  flushOfflineStorageQueue: (manual?: boolean) => Promise<number>;
+  exportEncryptedStorageConfig: (
+    draftConfig: UniversalStoragePublicConfig,
+    draftSecrets: UniversalStorageAdminSecrets,
+    passphrase: string
+  ) => Promise<string>;
+  previewEncryptedStorageConfig: (
+    encryptedJsonText: string,
+    passphrase: string
+  ) => Promise<DecryptedStorageBundle>;
+  applyImportedStorageConfigBundle: (bundle: DecryptedStorageBundle) => Promise<void>;
+  uploadFileToActiveStorage: (
+    file: File,
+    opts?: { categoryPrefix?: string; refNo?: string }
+  ) => Promise<{
+    attachmentString: string;
+    name: string;
+    sizeBytes: number;
+    viewUrl: string;
+    providerLabel: string;
+    treePath: string;
+  }>;
+
   saveRecord: <T extends Record<string, unknown>>(
     collectionName: string,
     id: string | null,
@@ -932,6 +1065,110 @@ export function useErpToasts(): ToastMessage[] {
   return list;
 }
 
+function parseStorageProfileDoc(
+  raw: unknown,
+  fallback: StorageConnectionProfile
+): StorageConnectionProfile {
+  if (!raw || typeof raw !== 'object') return fallback;
+  const r = raw as Record<string, unknown>;
+  const category: StorageDomainCategory = r.category === 'DATABASE' ? 'DATABASE' : r.category === 'FILES' ? 'FILES' : fallback.category;
+  const protocol: PrivateServerProtocol =
+    r.protocol === 'WEBDAV' || r.protocol === 'S3_COMPATIBLE' || r.protocol === 'SFTP_FTP_GATEWAY' || r.protocol === 'REST_API'
+      ? r.protocol
+      : fallback.protocol;
+  const otherCloudProtocol: OtherCloudProtocol =
+    r.otherCloudProtocol === 'WEBHOOK_EXTERNAL_DB' || r.otherCloudProtocol === 'SUPABASE_REST'
+      ? r.otherCloudProtocol
+      : fallback.otherCloudProtocol;
+  const syncMode: StorageSyncMode =
+    r.syncMode === 'ACTIVE_PRIMARY' || r.syncMode === 'LIVE_MIRROR' || r.syncMode === 'STANDBY'
+      ? r.syncMode
+      : fallback.syncMode;
+  return {
+    id: typeof r.id === 'string' && r.id ? r.id : fallback.id,
+    category,
+    label: typeof r.label === 'string' && r.label ? r.label : fallback.label,
+    protocol,
+    otherCloudProtocol,
+    hostUrl: typeof r.hostUrl === 'string' ? r.hostUrl : fallback.hostUrl,
+    port: typeof r.port === 'string' ? r.port : fallback.port,
+    rootPath: typeof r.rootPath === 'string' && r.rootPath ? sanitizeRootFolder(r.rootPath) : fallback.rootPath,
+    usernameOrClientId: typeof r.usernameOrClientId === 'string' ? r.usernameOrClientId : fallback.usernameOrClientId,
+    bucketOrContainer: typeof r.bucketOrContainer === 'string' && r.bucketOrContainer ? r.bucketOrContainer : fallback.bucketOrContainer,
+    region: typeof r.region === 'string' && r.region ? r.region : fallback.region,
+    useTls: r.useTls === undefined ? fallback.useTls : Boolean(r.useTls),
+    allowLanHttp: r.allowLanHttp === undefined ? fallback.allowLanHttp : Boolean(r.allowLanHttp),
+    syncMode,
+  };
+}
+
+function parseUniversalPublicStorageConfig(raw: Record<string, unknown> | undefined | null): UniversalStoragePublicConfig {
+  const def = createDefaultPublicStorageConfig();
+  if (!raw) return def;
+  const activeDb: DatabaseProviderType =
+    raw.activeDatabaseProvider === 'FIREBASE_CUSTOM' ||
+    raw.activeDatabaseProvider === 'PRIVATE_SERVER' ||
+    raw.activeDatabaseProvider === 'OTHER_CLOUD' ||
+    raw.activeDatabaseProvider === 'FIREBASE_PRIMARY'
+      ? raw.activeDatabaseProvider
+      : def.activeDatabaseProvider;
+  const activeFile: FileProviderType =
+    raw.activeFileProvider === 'PRIVATE_SERVER' ||
+    raw.activeFileProvider === 'OTHER_CLOUD' ||
+    raw.activeFileProvider === 'GOOGLE_DRIVE'
+      ? raw.activeFileProvider
+      : def.activeFileProvider;
+  const dbSync: StorageSyncMode =
+    raw.databaseSyncMode === 'ACTIVE_PRIMARY' || raw.databaseSyncMode === 'LIVE_MIRROR' || raw.databaseSyncMode === 'STANDBY'
+      ? raw.databaseSyncMode
+      : def.databaseSyncMode;
+  const fileSync: StorageSyncMode =
+    raw.fileSyncMode === 'ACTIVE_PRIMARY' || raw.fileSyncMode === 'LIVE_MIRROR' || raw.fileSyncMode === 'STANDBY'
+      ? raw.fileSyncMode
+      : def.fileSyncMode;
+  const mirrorTarget =
+    raw.liveMirrorTarget === 'PRIVATE_SERVER' || raw.liveMirrorTarget === 'OTHER_CLOUD'
+      ? raw.liveMirrorTarget
+      : 'NONE';
+  return {
+    activeDatabaseProvider: activeDb,
+    activeFileProvider: activeFile,
+    databaseSyncMode: dbSync,
+    fileSyncMode: fileSync,
+    liveMirrorTarget: mirrorTarget,
+    allowLanHttp: Boolean(raw.allowLanHttp),
+    lanAllowlistHosts: Array.isArray(raw.lanAllowlistHosts)
+      ? (raw.lanAllowlistHosts as unknown[]).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 30)
+      : [],
+    privateDatabaseProfile: parseStorageProfileDoc(raw.privateDatabaseProfile, def.privateDatabaseProfile),
+    privateFilesProfile: parseStorageProfileDoc(raw.privateFilesProfile, def.privateFilesProfile),
+    otherCloudDatabaseProfile: parseStorageProfileDoc(raw.otherCloudDatabaseProfile, def.otherCloudDatabaseProfile),
+    otherCloudFilesProfile: parseStorageProfileDoc(raw.otherCloudFilesProfile, def.otherCloudFilesProfile),
+    updatedByName: typeof raw.updatedByName === 'string' ? raw.updatedByName : '',
+  };
+}
+
+function parseUniversalAdminStorageSecrets(raw: Record<string, unknown> | undefined | null): UniversalStorageAdminSecrets {
+  const def = createDefaultAdminStorageSecrets();
+  if (!raw) return def;
+  const parseSec = (val: unknown, fb: StorageProfileSecrets): StorageProfileSecrets => {
+    if (!val || typeof val !== 'object') return fb;
+    const v = val as Record<string, unknown>;
+    return {
+      passwordOrToken: typeof v.passwordOrToken === 'string' ? v.passwordOrToken : fb.passwordOrToken,
+      secretAccessKey: typeof v.secretAccessKey === 'string' ? v.secretAccessKey : fb.secretAccessKey,
+      customHeadersJson: typeof v.customHeadersJson === 'string' && v.customHeadersJson.trim() ? v.customHeadersJson : '{}',
+    };
+  };
+  return {
+    privateDatabaseSecrets: parseSec(raw.privateDatabaseSecrets, def.privateDatabaseSecrets),
+    privateFilesSecrets: parseSec(raw.privateFilesSecrets, def.privateFilesSecrets),
+    otherCloudDatabaseSecrets: parseSec(raw.otherCloudDatabaseSecrets, def.otherCloudDatabaseSecrets),
+    otherCloudFilesSecrets: parseSec(raw.otherCloudFilesSecrets, def.otherCloudFilesSecrets),
+    updatedByName: typeof raw.updatedByName === 'string' ? raw.updatedByName : '',
+  };
+}
+
 export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialPrefs = useMemo(loadPrefs, []);
   const initialAiPrefs = useMemo(loadAiPrefs, []);
@@ -1052,6 +1289,54 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [aiKeyPreference, setAiKeyPreference] = useState<AiKeyPreference>(initialAiPrefs.preference);
   const [sharedAiConfig, setSharedAiConfig] = useState<SharedAiConfig | null>(null);
   const [adminSharedAiKey, setAdminSharedAiKey] = useState<string>('');
+  const [universalStorageConfig, setUniversalStorageConfig] = useState<UniversalStoragePublicConfig>(() =>
+    createDefaultPublicStorageConfig()
+  );
+  const universalStorageConfigRef = useRef<UniversalStoragePublicConfig>(universalStorageConfig);
+  useEffect(() => {
+    universalStorageConfigRef.current = universalStorageConfig;
+  }, [universalStorageConfig]);
+
+  const [universalStorageSecrets, setUniversalStorageSecrets] = useState<UniversalStorageAdminSecrets>(() =>
+    createDefaultAdminStorageSecrets()
+  );
+  const universalStorageSecretsRef = useRef<UniversalStorageAdminSecrets>(universalStorageSecrets);
+  useEffect(() => {
+    universalStorageSecretsRef.current = universalStorageSecrets;
+  }, [universalStorageSecrets]);
+
+  const [storageConnectionResults, setStorageConnectionResults] = useState<Record<string, ConnectionTestResult>>({});
+  const [testingStorageProfileId, setTestingStorageProfileId] = useState<string | null>(null);
+  const [liveMirrorStatus, setLiveMirrorStatus] = useState<LiveMirrorStatus>({
+    pendingCount: 0,
+    lastMirrorAt: '',
+    lastMirrorOk: true,
+    lastMessage: 'Live Mirror idle',
+  });
+  const [universalTransferProgress, setUniversalTransferProgress] = useState<StorageTransferProgress | null>(null);
+  const [offlineQueueItems, setOfflineQueueItems] = useState<OfflineStorageQueueItem[]>([]);
+  const offlineQueueRef = useRef<OfflineStorageQueueItem[]>([]);
+  useEffect(() => {
+    offlineQueueRef.current = offlineQueueItems;
+  }, [offlineQueueItems]);
+  const [offlineQueueSyncing, setOfflineQueueSyncing] = useState(false);
+  const offlineQueueSyncingRef = useRef(false);
+  const [migrationCheckpoint, setMigrationCheckpoint] = useState<MigrationCheckpoint | null>(() =>
+    getMigrationCheckpointWeb()
+  );
+  const [migrationIntegrityReport, setMigrationIntegrityReport] = useState<MigrationIntegrityReport | null>(null);
+  const [localStorageActivities, setLocalStorageActivities] = useState<StorageActivityEntry[]>(() =>
+    getLocalStorageActivitiesWeb()
+  );
+  useEffect(() => {
+    let active = true;
+    void getOfflineQueueItemsWeb().then((items) => {
+      if (active) setOfflineQueueItems(items);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [autoFixOpen, setAutoFixOpen] = useState(false);
   const [screenCopilotOpen, setScreenCopilotOpen] = useState(false);
   const toggleScreenCopilot = useCallback(() => setScreenCopilotOpen((prev) => !prev), []);
@@ -1784,6 +2069,22 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (err) => recordSyncErr(FIRESTORE_COLLECTIONS.AI_CONFIG, err)
         )
       );
+
+      // Workspace Universal Storage Public Config (storage_config/main)
+      unsubsRef.current.push(
+        onSnapshot(
+          doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, STORAGE_CONFIG_COLLECTION, STORAGE_CONFIG_PUBLIC_DOC),
+          (snap) => {
+            if (snap.exists()) {
+              setUniversalStorageConfig(parseUniversalPublicStorageConfig(snap.data() as Record<string, unknown>));
+            } else {
+              setUniversalStorageConfig(createDefaultPublicStorageConfig());
+            }
+            recordSyncOk(STORAGE_CONFIG_COLLECTION);
+          },
+          (err) => recordSyncErr(STORAGE_CONFIG_COLLECTION, err)
+        )
+      );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Failed to connect to GVPL cloud workspace.');
       setAccessStatus('SIGNED_OUT');
@@ -1872,6 +2173,35 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       () => {
         setAdminSharedAiKey('');
+      }
+    );
+    return () => unsub();
+  }, [handles, user, accessStatus, isAdmin]);
+
+  // Admin-only listener for storage_config/admin_secrets (private server tokens, passwords & S3 secret keys)
+  useEffect(() => {
+    if (!handles || !user || accessStatus !== 'ACTIVE' || !isAdmin) {
+      setUniversalStorageSecrets(createDefaultAdminStorageSecrets());
+      return;
+    }
+    const secRef = doc(
+      handles.db,
+      'workspaces',
+      ERP_CONSTANTS.WORKSPACE_ID,
+      STORAGE_CONFIG_COLLECTION,
+      STORAGE_CONFIG_SECRETS_DOC
+    );
+    const unsub = onSnapshot(
+      secRef,
+      (snap) => {
+        if (snap.exists()) {
+          setUniversalStorageSecrets(parseUniversalAdminStorageSecrets(snap.data() as Record<string, unknown>));
+        } else {
+          setUniversalStorageSecrets(createDefaultAdminStorageSecrets());
+        }
+      },
+      () => {
+        setUniversalStorageSecrets(createDefaultAdminStorageSecrets());
       }
     );
     return () => unsub();
@@ -2332,6 +2662,942 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const serializeUniversalProfileForFirestore = (p: StorageConnectionProfile) => ({
+    id: p.id,
+    category: p.category,
+    label: p.label.trim().slice(0, 80) || 'Server Profile',
+    protocol: p.protocol,
+    otherCloudProtocol: p.otherCloudProtocol,
+    hostUrl: p.hostUrl.trim().slice(0, 400),
+    port: p.port.trim().slice(0, 10),
+    rootPath: sanitizeRootFolder(p.rootPath),
+    usernameOrClientId: p.usernameOrClientId.trim().slice(0, 200),
+    bucketOrContainer: p.bucketOrContainer.trim().slice(0, 120) || 'gvpl-erp',
+    region: p.region.trim().slice(0, 64) || 'us-east-1',
+    useTls: Boolean(p.useTls),
+    allowLanHttp: Boolean(p.allowLanHttp),
+    syncMode: p.syncMode,
+  });
+
+  const toFirestoreAuditActionWeb = (actionTag: string): AuditLogRecord['action'] => {
+    if (actionTag === 'CONFIG_EXPORT') return 'EXPORT';
+    if (actionTag === 'SYNC_PULL') return 'RESTORE';
+    if (actionTag === 'SYNC_PUSH' || actionTag === 'QUEUE_FLUSH') return 'TRANSFER';
+    if (actionTag === 'INTEGRITY_VERIFIED') return 'APPROVE';
+    return 'SETTINGS';
+  };
+
+  const inferStorageToneWeb = (actionTag: string, summary: string): StorageActivityTone => {
+    if (actionTag === 'MIRROR_FAIL' || /failed/i.test(summary)) return 'DANGER';
+    if (actionTag === 'QUEUE_ENQUEUED' || /warning/i.test(summary)) return 'WARNING';
+    if (
+      actionTag === 'MIRROR_RECOVERED' ||
+      actionTag === 'QUEUE_FLUSH' ||
+      actionTag === 'INTEGRITY_VERIFIED' ||
+      actionTag === 'SWITCH' ||
+      actionTag === 'CONFIG_EXPORT' ||
+      actionTag === 'CONFIG_IMPORT' ||
+      actionTag === 'SYNC_PUSH' ||
+      actionTag === 'SYNC_PULL'
+    ) {
+      return 'SUCCESS';
+    }
+    return 'INFO';
+  };
+
+  const recordStorageActivityWeb = (opts: {
+    actionTag: string;
+    targetLabel: string;
+    summary: string;
+    tone?: StorageActivityTone;
+    writeFirestore?: boolean;
+  }) => {
+    const actorName = currentMember?.displayName || user?.displayName || user?.email || 'GVPL Admin';
+    const entry: StorageActivityEntry = {
+      id: `st_${Date.now()}_${Math.floor(Math.random() * 900 + 100)}`,
+      timestamp: nowDisplayTime(),
+      actorName,
+      action: opts.actionTag,
+      targetLabel: opts.targetLabel.slice(0, 80),
+      summary: opts.summary.slice(0, 260),
+      tone: opts.tone || inferStorageToneWeb(opts.actionTag, opts.summary),
+    };
+    setLocalStorageActivities(appendLocalStorageActivityWeb(entry));
+    if (opts.writeFirestore !== false && handles && user) {
+      void writeAudit(
+        handles.db,
+        user,
+        'Cloud Storage',
+        toFirestoreAuditActionWeb(opts.actionTag),
+        `[${opts.actionTag}] ${opts.targetLabel}`.slice(0, 80),
+        opts.summary
+      );
+    }
+  };
+
+  const flushOfflineStorageQueue = async (manual = true): Promise<number> => {
+    if (offlineQueueSyncingRef.current) return 0;
+    const items = await getOfflineQueueItemsWeb();
+    setOfflineQueueItems(items);
+    if (!items.length) {
+      if (manual) notify('Offline storage queue is already empty.', 'info');
+      return 0;
+    }
+    offlineQueueSyncingRef.current = true;
+    setOfflineQueueSyncing(true);
+    let syncedCount = 0;
+    let failedCount = 0;
+    let lastErr = '';
+    const cfg = universalStorageConfigRef.current;
+    const secs = universalStorageSecretsRef.current;
+
+    try {
+      for (const item of items) {
+        const pair =
+          item.profileId === cfg.privateDatabaseProfile.id
+            ? { profile: cfg.privateDatabaseProfile, secrets: secs.privateDatabaseSecrets }
+            : item.profileId === cfg.otherCloudDatabaseProfile.id
+              ? { profile: cfg.otherCloudDatabaseProfile, secrets: secs.otherCloudDatabaseSecrets }
+              : item.profileId === cfg.privateFilesProfile.id
+                ? { profile: cfg.privateFilesProfile, secrets: secs.privateFilesSecrets }
+                : item.profileId === cfg.otherCloudFilesProfile.id
+                  ? { profile: cfg.otherCloudFilesProfile, secrets: secs.otherCloudFilesSecrets }
+                  : item.kind === 'MIRROR_DOC'
+                    ? {
+                        profile: item.isOtherCloud ? cfg.otherCloudDatabaseProfile : cfg.privateDatabaseProfile,
+                        secrets: item.isOtherCloud ? secs.otherCloudDatabaseSecrets : secs.privateDatabaseSecrets,
+                      }
+                    : {
+                        profile: item.isOtherCloud ? cfg.otherCloudFilesProfile : cfg.privateFilesProfile,
+                        secrets: item.isOtherCloud ? secs.otherCloudFilesSecrets : secs.privateFilesSecrets,
+                      };
+
+        if (!pair.profile.hostUrl.trim()) {
+          failedCount += 1;
+          lastErr = `Host URL empty for ${pair.profile.label}`;
+          await markOfflineQueueRetryFailedWeb(item.id, lastErr);
+          continue;
+        }
+        try {
+          if (item.kind === 'MIRROR_DOC') {
+            await mirrorRawJsonToRemoteWeb({
+              collectionName: item.collectionName,
+              docId: item.docId,
+              rawJson: item.payloadJson,
+              profile: pair.profile,
+              secrets: pair.secrets,
+              globalAllowLanHttp: cfg.allowLanHttp,
+              lanAllowlist: cfg.lanAllowlistHosts,
+              isOtherCloud: item.isOtherCloud,
+            });
+          } else {
+            const bytes = base64ToUint8ArrayWeb(item.payloadJson);
+            await uploadBytesToRemoteStorageWeb({
+              profile: pair.profile,
+              secrets: pair.secrets,
+              globalAllowLanHttp: cfg.allowLanHttp,
+              lanAllowlist: cfg.lanAllowlistHosts,
+              relativePathInsideRoot: item.relativeTreePath,
+              fileName: item.fileName,
+              bytes,
+              mimeType: item.mimeType,
+              isOtherCloud: item.isOtherCloud,
+            });
+          }
+          await removeOfflineQueueItemWeb(item.id);
+          syncedCount += 1;
+        } catch (err) {
+          failedCount += 1;
+          lastErr = err instanceof Error ? err.message : 'Unreachable';
+          await markOfflineQueueRetryFailedWeb(item.id, lastErr);
+        }
+      }
+
+      const remaining = await getOfflineQueueItemsWeb();
+      setOfflineQueueItems(remaining);
+      if (syncedCount > 0) {
+        const wasFailing = isMirrorInFailureStateWeb();
+        if (remaining.length === 0 && wasFailing) {
+          setMirrorInFailureStateWeb(false);
+          recordStorageActivityWeb({
+            actionTag: 'MIRROR_RECOVERED',
+            targetLabel: 'Offline Queue',
+            summary: `Reconnected & auto-synced all ${syncedCount} cached item(s).`,
+            tone: 'SUCCESS',
+          });
+        } else {
+          recordStorageActivityWeb({
+            actionTag: 'QUEUE_FLUSH',
+            targetLabel: 'Offline Queue',
+            summary: `Synced ${syncedCount} cached item(s) to target server (${remaining.length} remaining).`,
+            tone: remaining.length === 0 ? 'SUCCESS' : 'WARNING',
+          });
+        }
+        setLiveMirrorStatus((prev) => ({
+          ...prev,
+          lastMirrorAt: nowDisplayTime(),
+          lastMirrorOk: remaining.length === 0,
+          lastMessage: remaining.length === 0
+            ? `All ${syncedCount} queued items synced`
+            : `Synced ${syncedCount}; ${remaining.length} pending`,
+        }));
+        if (manual) {
+          notify(`Auto-Sync flushed ${syncedCount} item(s). ${remaining.length} remaining.`, 'success');
+        }
+      } else if (manual && failedCount > 0) {
+        notify(`Queue sync deferred (${failedCount} unreachable): ${lastErr}`, 'error');
+      }
+      return syncedCount;
+    } finally {
+      offlineQueueSyncingRef.current = false;
+      setOfflineQueueSyncing(false);
+    }
+  };
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (offlineQueueRef.current.length > 0 && !offlineQueueSyncingRef.current) {
+        void flushOfflineStorageQueue(false);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    const timer = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine && offlineQueueRef.current.length > 0 && !offlineQueueSyncingRef.current) {
+        void flushOfflineStorageQueue(false);
+      }
+    }, 30_000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const mirrorRecordNonBlockingWeb = async (
+    collectionName: string,
+    docId: string,
+    payload: Record<string, unknown>
+  ): Promise<void> => {
+    const cfg = universalStorageConfigRef.current;
+    const secs = universalStorageSecretsRef.current;
+    const mirrorIsOther =
+      cfg.liveMirrorTarget === 'OTHER_CLOUD' ||
+      (cfg.liveMirrorTarget === 'NONE' && cfg.otherCloudDatabaseProfile.syncMode === 'LIVE_MIRROR');
+    const mirrorIsPrivate =
+      cfg.liveMirrorTarget === 'PRIVATE_SERVER' ||
+      (cfg.liveMirrorTarget === 'NONE' && cfg.privateDatabaseProfile.syncMode === 'LIVE_MIRROR');
+    if (!mirrorIsOther && !mirrorIsPrivate) return;
+    const targetProfile = mirrorIsOther ? cfg.otherCloudDatabaseProfile : cfg.privateDatabaseProfile;
+    const targetSecrets = mirrorIsOther ? secs.otherCloudDatabaseSecrets : secs.privateDatabaseSecrets;
+    if (!targetProfile.hostUrl.trim()) return;
+    setLiveMirrorStatus((prev) => ({ ...prev, pendingCount: prev.pendingCount + 1 }));
+    const rawJson = buildMirrorEnvelopeJsonWeb(collectionName, docId, payload);
+    try {
+      await mirrorRawJsonToRemoteWeb({
+        collectionName,
+        docId,
+        rawJson,
+        profile: targetProfile,
+        secrets: targetSecrets,
+        globalAllowLanHttp: cfg.allowLanHttp,
+        lanAllowlist: cfg.lanAllowlistHosts,
+        isOtherCloud: mirrorIsOther,
+      });
+      if (isMirrorInFailureStateWeb()) {
+        setMirrorInFailureStateWeb(false);
+        recordStorageActivityWeb({
+          actionTag: 'MIRROR_RECOVERED',
+          targetLabel: targetProfile.label,
+          summary: `Live Mirror recovered on ${collectionName}/${docId} -> ${targetProfile.label}`,
+          tone: 'SUCCESS',
+        });
+      }
+      setLiveMirrorStatus((prev) => ({
+        pendingCount: Math.max(0, prev.pendingCount - 1),
+        lastMirrorAt: nowDisplayTime(),
+        lastMirrorOk: true,
+        lastMessage: `Mirrored ${collectionName}/${docId} to ${targetProfile.label}`,
+      }));
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Mirror failed';
+      const payloadBytes = new TextEncoder().encode(rawJson);
+      const qItem: OfflineStorageQueueItem = {
+        id: `q_doc_${Date.now()}_${Math.floor(Math.random() * 900 + 100)}`,
+        kind: 'MIRROR_DOC',
+        profileId: targetProfile.id,
+        isOtherCloud: mirrorIsOther,
+        collectionName,
+        docId,
+        payloadJson: rawJson,
+        relativeTreePath: `System_Backups/Database_JSON_Snapshots/live_docs/${sanitizePathSegment(collectionName, 'collection')}/${sanitizePathSegment(docId, 'doc')}.json`,
+        fileName: `${sanitizePathSegment(docId, 'doc')}.json`,
+        mimeType: 'application/json',
+        sizeBytes: payloadBytes.byteLength,
+        sha256Hex: await sha256HexWeb(payloadBytes).catch(() => ''),
+        createdAtIso: nowDisplayTime(),
+        retryCount: 1,
+        lastError: errMsg.slice(0, 220),
+      };
+      const updated = await enqueueOfflineQueueItemWeb(qItem);
+      setOfflineQueueItems(updated);
+      if (!isMirrorInFailureStateWeb()) {
+        setMirrorInFailureStateWeb(true);
+        recordStorageActivityWeb({
+          actionTag: 'MIRROR_FAIL',
+          targetLabel: targetProfile.label,
+          summary: `Live Mirror unreachable (${errMsg}). Cached in encrypted offline queue (${updated.length} pending).`,
+          tone: 'DANGER',
+        });
+      }
+      setLiveMirrorStatus((prev) => ({
+        pendingCount: Math.max(0, prev.pendingCount - 1),
+        lastMirrorAt: nowDisplayTime(),
+        lastMirrorOk: false,
+        lastMessage: `Queued offline (${updated.length} pending): ${errMsg.slice(0, 90)}`,
+      }));
+    }
+  };
+
+  const saveUniversalStorageSettings = async (
+    config: UniversalStoragePublicConfig,
+    secrets?: UniversalStorageAdminSecrets
+  ): Promise<void> => {
+    if (!handles || !user) {
+      const msg = 'Not connected to GVPL Cloud. Please sign in and retry.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    if (!isAdmin) {
+      const msg = 'Only GVPL Workspace Administrators can modify Universal Storage settings.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    const actorName = currentMember?.displayName || user.displayName || 'GVPL Admin';
+    const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+    try {
+      const pubRef = doc(
+        handles.db,
+        'workspaces',
+        ERP_CONSTANTS.WORKSPACE_ID,
+        STORAGE_CONFIG_COLLECTION,
+        STORAGE_CONFIG_PUBLIC_DOC
+      );
+      const existingPub = await getDoc(pubRef);
+      const pubPayload: Record<string, unknown> = {
+        activeDatabaseProvider: config.activeDatabaseProvider,
+        activeFileProvider: config.activeFileProvider,
+        databaseSyncMode: config.databaseSyncMode,
+        fileSyncMode: config.fileSyncMode,
+        liveMirrorTarget: config.liveMirrorTarget,
+        allowLanHttp: Boolean(config.allowLanHttp),
+        lanAllowlistHosts: config.lanAllowlistHosts.map((h) => h.trim()).filter(Boolean).slice(0, 30),
+        privateDatabaseProfile: serializeUniversalProfileForFirestore(config.privateDatabaseProfile),
+        privateFilesProfile: serializeUniversalProfileForFirestore(config.privateFilesProfile),
+        otherCloudDatabaseProfile: serializeUniversalProfileForFirestore(config.otherCloudDatabaseProfile),
+        otherCloudFilesProfile: serializeUniversalProfileForFirestore(config.otherCloudFilesProfile),
+        updatedByName: actorName.slice(0, 120),
+        memberUids: membersList,
+        updatedAt: serverTimestamp(),
+      };
+      if (existingPub.exists()) {
+        await updateDoc(pubRef, pubPayload);
+      } else {
+        await setDoc(pubRef, {
+          ...pubPayload,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (secrets) {
+        const secRef = doc(
+          handles.db,
+          'workspaces',
+          ERP_CONSTANTS.WORKSPACE_ID,
+          STORAGE_CONFIG_COLLECTION,
+          STORAGE_CONFIG_SECRETS_DOC
+        );
+        const cleanSec = (s: StorageProfileSecrets) => ({
+          passwordOrToken: s.passwordOrToken.trim().slice(0, 512),
+          secretAccessKey: s.secretAccessKey.trim().slice(0, 512),
+          customHeadersJson: s.customHeadersJson.trim().slice(0, 2000) || '{}',
+        });
+        const existingSec = await getDoc(secRef);
+        const secPayload: Record<string, unknown> = {
+          privateDatabaseSecrets: cleanSec(secrets.privateDatabaseSecrets),
+          privateFilesSecrets: cleanSec(secrets.privateFilesSecrets),
+          otherCloudDatabaseSecrets: cleanSec(secrets.otherCloudDatabaseSecrets),
+          otherCloudFilesSecrets: cleanSec(secrets.otherCloudFilesSecrets),
+          updatedByName: actorName.slice(0, 120),
+          memberUids: membersList,
+          updatedAt: serverTimestamp(),
+        };
+        if (existingSec.exists()) {
+          await updateDoc(secRef, secPayload);
+        } else {
+          await setDoc(secRef, {
+            ...secPayload,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
+      recordStorageActivityWeb({
+        actionTag: 'SETTINGS_SAVED',
+        targetLabel: 'Universal Storage',
+        summary: `Saved storage config (DB=${config.activeDatabaseProvider}, Files=${config.activeFileProvider}, Mirror=${config.liveMirrorTarget})`,
+        tone: 'INFO',
+      });
+      notify('Universal Multi-Storage settings saved.', 'success');
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to save Universal Multi-Storage settings.');
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+  };
+
+  const exportEncryptedStorageConfig = async (
+    draftConfig: UniversalStoragePublicConfig,
+    draftSecrets: UniversalStorageAdminSecrets,
+    passphrase: string
+  ): Promise<string> => {
+    if (!isAdmin) {
+      const msg = 'Only GVPL Workspace Admin can export encrypted storage settings & secrets.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    const actorName = currentMember?.displayName || user?.displayName || 'GVPL Admin';
+    const jsonText = await encryptStorageConfigBundleWeb({
+      config: draftConfig,
+      secrets: draftSecrets,
+      passphrase,
+      exportedBy: actorName,
+    });
+    recordStorageActivityWeb({
+      actionTag: 'CONFIG_EXPORT',
+      targetLabel: 'AES-256 Vault',
+      summary: `Exported password-encrypted storage & secret vault (.gvplcfg.json) by ${actorName}`,
+      tone: 'SUCCESS',
+    });
+    notify('Encrypted storage configuration exported (.gvplcfg.json).', 'success');
+    return jsonText;
+  };
+
+  const previewEncryptedStorageConfig = async (
+    encryptedJsonText: string,
+    passphrase: string
+  ): Promise<DecryptedStorageBundle> => {
+    if (!isAdmin) {
+      throw new Error('Only GVPL Workspace Admin can import encrypted storage settings.');
+    }
+    return decryptStorageConfigBundleWeb(encryptedJsonText, passphrase);
+  };
+
+  const applyImportedStorageConfigBundle = async (bundle: DecryptedStorageBundle): Promise<void> => {
+    await saveUniversalStorageSettings(bundle.config, bundle.secrets);
+    recordStorageActivityWeb({
+      actionTag: 'CONFIG_IMPORT',
+      targetLabel: bundle.config.privateDatabaseProfile.label,
+      summary: `Imported encrypted config (exported by ${bundle.exportedBy || 'Admin'}); DB=${bundle.config.activeDatabaseProvider}, Files=${bundle.config.activeFileProvider}`,
+      tone: 'SUCCESS',
+    });
+    notify('Imported & activated encrypted storage configuration.', 'success');
+  };
+
+  const testUniversalStorageConnection = async (
+    profile: StorageConnectionProfile,
+    secrets: StorageProfileSecrets,
+    globalAllowLanHttp: boolean,
+    lanAllowlist: string[],
+    isOtherCloud = false
+  ): Promise<ConnectionTestResult> => {
+    setTestingStorageProfileId(profile.id);
+    try {
+      const res = await testStorageConnectionWeb(profile, secrets, globalAllowLanHttp, lanAllowlist, isOtherCloud);
+      setStorageConnectionResults((prev) => ({ ...prev, [profile.id]: res }));
+      notify(res.message, res.status === 'CONNECTED' ? 'success' : 'error');
+      if (res.status === 'CONNECTED' && offlineQueueRef.current.length > 0) {
+        void flushOfflineStorageQueue(false);
+      }
+      return res;
+    } finally {
+      setTestingStorageProfileId(null);
+    }
+  };
+
+  const activateDatabaseProvider = async (
+    provider: DatabaseProviderType,
+    customCfg?: FirebaseWebConfig
+  ): Promise<void> => {
+    if (!isAdmin) {
+      notify('Only GVPL Admin can hot-swap the active Database provider.', 'error');
+      return;
+    }
+    const cfg = universalStorageConfigRef.current;
+    const secs = universalStorageSecretsRef.current;
+    if (provider === 'FIREBASE_PRIMARY') {
+      const primarySnap = getPrimarySnapshotConfig();
+      setActiveStorageProfile('PRIMARY');
+      if (primarySnap) {
+        await configureFirebase(primarySnap);
+      }
+      await saveUniversalStorageSettings({
+        ...cfg,
+        activeDatabaseProvider: 'FIREBASE_PRIMARY',
+        databaseSyncMode: 'ACTIVE_PRIMARY',
+      });
+      recordStorageActivityWeb({
+        actionTag: 'SWITCH',
+        targetLabel: 'Firebase Primary',
+        summary: 'Hot-swapped active Database to Primary Firebase',
+        tone: 'SUCCESS',
+      });
+      notify('Hot-swapped active Database to Primary Firebase. Google Sign-In & Gemini AI stay active.', 'success');
+      return;
+    }
+    if (provider === 'FIREBASE_CUSTOM') {
+      if (!customCfg?.projectId?.trim() || !customCfg?.apiKey?.trim()) {
+        notify('Enter Custom Firebase Project ID & API Key first.', 'error');
+        return;
+      }
+      if (firebaseConfig && isPrimaryGvplDatabase(firebaseConfig.projectId)) {
+        savePrimarySnapshotConfig(firebaseConfig);
+      }
+      await testSecondaryFirebaseConnection(customCfg);
+      saveBackupFirebaseConfig(customCfg);
+      setActiveStorageProfile('CUSTOM_BACKUP');
+      await configureFirebase({
+        ...customCfg,
+        authDomain: (customCfg.authDomain || `${customCfg.projectId.trim()}.firebaseapp.com`).trim(),
+        storageBucket: (customCfg.storageBucket || `${customCfg.projectId.trim()}.firebasestorage.app`).trim(),
+        databaseId: customCfg.databaseId?.trim() || '(default)',
+      });
+      await saveUniversalStorageSettings({
+        ...cfg,
+        activeDatabaseProvider: 'FIREBASE_CUSTOM',
+        databaseSyncMode: 'ACTIVE_PRIMARY',
+      });
+      recordStorageActivityWeb({
+        actionTag: 'SWITCH',
+        targetLabel: customCfg.projectId,
+        summary: `Hot-swapped active Database to Custom Backup Firebase (${customCfg.projectId})`,
+        tone: 'SUCCESS',
+      });
+      notify(`Hot-swapped active Database to Custom Firebase (${customCfg.projectId}).`, 'success');
+      return;
+    }
+
+    const isOther = provider === 'OTHER_CLOUD';
+    const profile = isOther ? cfg.otherCloudDatabaseProfile : cfg.privateDatabaseProfile;
+    const sec = isOther ? secs.otherCloudDatabaseSecrets : secs.privateDatabaseSecrets;
+    const probe = await testUniversalStorageConnection(
+      profile,
+      sec,
+      cfg.allowLanHttp,
+      cfg.lanAllowlistHosts,
+      isOther
+    );
+    if (probe.status !== 'CONNECTED') {
+      notify(`Cannot switch Database: ${probe.message}`, 'error');
+      return;
+    }
+    await saveUniversalStorageSettings({
+      ...cfg,
+      activeDatabaseProvider: provider,
+      databaseSyncMode: 'ACTIVE_PRIMARY',
+    });
+    recordStorageActivityWeb({
+      actionTag: 'SWITCH',
+      targetLabel: profile.label,
+      summary: `Hot-swapped active Database to ${profile.label} (${provider})`,
+      tone: 'SUCCESS',
+    });
+    notify(`Hot-swapped active Database to ${profile.label}. Google Sign-In & Gemini AI stay active.`, 'success');
+  };
+
+  const activateFileProvider = async (provider: FileProviderType): Promise<void> => {
+    if (!isAdmin) {
+      notify('Only GVPL Admin can hot-swap the active File Vault provider.', 'error');
+      return;
+    }
+    const cfg = universalStorageConfigRef.current;
+    const secs = universalStorageSecretsRef.current;
+    if (provider !== 'GOOGLE_DRIVE') {
+      const isOther = provider === 'OTHER_CLOUD';
+      const profile = isOther ? cfg.otherCloudFilesProfile : cfg.privateFilesProfile;
+      const sec = isOther ? secs.otherCloudFilesSecrets : secs.privateFilesSecrets;
+      const probe = await testUniversalStorageConnection(
+        profile,
+        sec,
+        cfg.allowLanHttp,
+        cfg.lanAllowlistHosts,
+        isOther
+      );
+      if (probe.status !== 'CONNECTED') {
+        notify(`Cannot switch File Vault: ${probe.message}`, 'error');
+        return;
+      }
+    }
+    await saveUniversalStorageSettings({
+      ...cfg,
+      activeFileProvider: provider,
+      fileSyncMode: 'ACTIVE_PRIMARY',
+    });
+    recordStorageActivityWeb({
+      actionTag: 'SWITCH',
+      targetLabel: provider,
+      summary: `Hot-swapped active File Vault to ${provider}`,
+      tone: 'SUCCESS',
+    });
+    notify(`Hot-swapped File Vault to ${provider}. All future PDFs & MTCs save inside GVPL_ERP/ tree folders.`, 'success');
+  };
+
+  const runTwoWayStorageSync = async (
+    direction: 'PUSH' | 'PULL',
+    isOtherCloud = false,
+    resumeFromCheckpoint = true
+  ): Promise<number> => {
+    if (!handles || !user || !isAdmin) {
+      notify('Admin login & active Firestore connection required for 2-Way Storage Sync.', 'error');
+      return 0;
+    }
+    const cfg = universalStorageConfigRef.current;
+    const secs = universalStorageSecretsRef.current;
+    const profile = isOtherCloud ? cfg.otherCloudDatabaseProfile : cfg.privateDatabaseProfile;
+    const secrets = isOtherCloud ? secs.otherCloudDatabaseSecrets : secs.privateDatabaseSecrets;
+    const existingChk = resumeFromCheckpoint
+      ? migrationCheckpoint
+      : (() => {
+          clearMigrationCheckpointWeb();
+          setMigrationCheckpoint(null);
+          return null;
+        })();
+
+    const saveChk = (chk: MigrationCheckpoint) => {
+      saveMigrationCheckpointWeb(chk);
+      setMigrationCheckpoint(chk);
+    };
+    const clearChk = () => {
+      clearMigrationCheckpointWeb();
+      setMigrationCheckpoint(null);
+    };
+
+    try {
+      const report =
+        direction === 'PULL'
+          ? await pullCollectionsWithIntegrityWeb({
+              targetDb: handles.db,
+              profile,
+              secrets,
+              globalAllowLanHttp: cfg.allowLanHttp,
+              lanAllowlist: cfg.lanAllowlistHosts,
+              isOtherCloud,
+              existingCheckpoint: existingChk,
+              onCheckpointSaved: saveChk,
+              onCheckpointCleared: clearChk,
+              onProgress: setUniversalTransferProgress,
+            })
+          : await pushCollectionsWithIntegrityWeb({
+              sourceDb: handles.db,
+              profile,
+              secrets,
+              globalAllowLanHttp: cfg.allowLanHttp,
+              lanAllowlist: cfg.lanAllowlistHosts,
+              isOtherCloud,
+              existingCheckpoint: existingChk,
+              onCheckpointSaved: saveChk,
+              onCheckpointCleared: clearChk,
+              onProgress: setUniversalTransferProgress,
+            });
+      setMigrationIntegrityReport(report);
+      const actionTag = direction === 'PULL' ? 'SYNC_PULL' : 'SYNC_PUSH';
+      recordStorageActivityWeb({
+        actionTag,
+        targetLabel: profile.label,
+        summary: `Verified ${report.direction}: ${report.totalDocs} docs across ${report.verifiedCollections}/${report.totalCollections} collections (SHA-256 ${report.manifestSha256.slice(0, 12)}). Source preserved by Safety Lock.`,
+        tone: 'SUCCESS',
+      });
+      if (direction === 'PULL') {
+        await resyncAll();
+      }
+      notify(
+        `2-Way ${report.direction} verified (${report.verifiedCollections}/${report.totalCollections} SHA-256 matched). Source data protected.`,
+        'success'
+      );
+      return report.totalDocs;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '2-Way Sync failed';
+      const chkCount = getMigrationCheckpointWeb()?.completedCollections.length || 0;
+      recordStorageActivityWeb({
+        actionTag: direction === 'PULL' ? 'SYNC_PULL' : 'SYNC_PUSH',
+        targetLabel: profile.label,
+        summary: `2-Way ${direction} paused at ${chkCount}/36 collections (resume checkpoint saved): ${msg}`,
+        tone: 'WARNING',
+      });
+      notify(msg, 'error');
+      throw err;
+    }
+  };
+
+  const discardMigrationCheckpoint = () => {
+    clearMigrationCheckpointWeb();
+    setMigrationCheckpoint(null);
+    notify('Cleared saved migration resume checkpoint.', 'info');
+  };
+
+  const confirmMigrationIntegritySafetyLock = async (): Promise<void> => {
+    if (!isAdmin) {
+      notify('Only Workspace Admin can confirm migration integrity verification.', 'error');
+      return;
+    }
+    const current = migrationIntegrityReport;
+    if (!current) return;
+    const adminName = currentMember?.displayName || user?.displayName || 'GVPL Admin';
+    const ts = nowDisplayTime();
+    setMigrationIntegrityReport({
+      ...current,
+      adminVerifiedSafetyUnlock: true,
+      verifiedByAdmin: adminName,
+      verifiedAtIso: ts,
+    });
+    recordStorageActivityWeb({
+      actionTag: 'INTEGRITY_VERIFIED',
+      targetLabel: current.profileLabel,
+      summary: `Admin ${adminName} verified ${current.direction} SHA-256 manifest (${current.manifestSha256.slice(0, 12)}) for ${current.totalDocs} docs. Source preserved.`,
+      tone: 'SUCCESS',
+    });
+    notify(`Integrity verification recorded by ${adminName}. Source data remains safely untouched.`, 'success');
+  };
+
+  const uploadFileToActiveStorage = async (
+    file: File,
+    opts?: { categoryPrefix?: string; refNo?: string }
+  ) => {
+    const cfg = universalStorageConfigRef.current;
+    const secs = universalStorageSecretsRef.current;
+    const activeProvider = cfg.activeFileProvider;
+    const categoryPrefix = opts?.categoryPrefix || 'PDF_VAULT';
+    const refNo = opts?.refNo || '';
+
+    if (activeProvider === 'PRIVATE_SERVER' || activeProvider === 'OTHER_CLOUD') {
+      const isOther = activeProvider === 'OTHER_CLOUD';
+      const profile = isOther ? cfg.otherCloudFilesProfile : cfg.privateFilesProfile;
+      const secrets = isOther ? secs.otherCloudFilesSecrets : secs.privateFilesSecrets;
+      try {
+        const remote = await uploadFileToRemoteStorageWeb({
+          file,
+          profile,
+          secrets,
+          globalAllowLanHttp: cfg.allowLanHttp,
+          lanAllowlist: cfg.lanAllowlistHosts,
+          categoryPrefix,
+          refNo,
+          isOtherCloud: isOther,
+        });
+        notify(`Saved to ${profile.label}: ${remote.name} (${formatStorageBytes(remote.sizeBytes)})`, 'success');
+        return {
+          attachmentString: remote.attachmentString,
+          name: remote.name,
+          sizeBytes: remote.sizeBytes,
+          viewUrl: remote.viewUrl,
+          providerLabel: profile.label,
+          treePath: remote.treePath,
+        };
+      } catch (uploadErr) {
+        if (file.size <= 10 * 1024 * 1024) {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const folder = resolveErpTreeFolder(categoryPrefix, refNo);
+          const safeFileName = buildStorageFileName(file.name, categoryPrefix, refNo);
+          const relPath = `${folder.relativePath}/${safeFileName}`;
+          const cleanRoot = sanitizeRootFolder(profile.rootPath);
+          const fullTreePath = `${cleanRoot}/${relPath}`;
+          const mimeType = file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream');
+          const queueItem: OfflineStorageQueueItem = {
+            id: `q_file_${Date.now()}_${Math.floor(Math.random() * 900 + 100)}`,
+            kind: 'FILE_UPLOAD',
+            profileId: profile.id,
+            isOtherCloud: isOther,
+            collectionName: '',
+            docId: '',
+            payloadJson: uint8ArrayToBase64Web(bytes),
+            relativeTreePath: relPath,
+            fileName: safeFileName,
+            mimeType,
+            sizeBytes: bytes.byteLength,
+            sha256Hex: await sha256HexWeb(bytes).catch(() => ''),
+            createdAtIso: nowDisplayTime(),
+            retryCount: 1,
+            lastError: uploadErr instanceof Error ? uploadErr.message.slice(0, 220) : 'Unreachable',
+          };
+          const updated = await enqueueOfflineQueueItemWeb(queueItem);
+          setOfflineQueueItems(updated);
+          recordStorageActivityWeb({
+            actionTag: 'QUEUE_ENQUEUED',
+            targetLabel: profile.label,
+            summary: `Cached ${safeFileName} (${formatStorageBytes(bytes.byteLength)}) in encrypted offline queue (${updated.length} pending)`,
+            tone: 'WARNING',
+          });
+          const queuedAttachment = buildUniversalAttachmentString({
+            providerType: activeProvider,
+            providerLabel: `${profile.label} (Queued Offline)`,
+            fileId: fullTreePath,
+            name: safeFileName,
+            sizeBytes: bytes.byteLength,
+            mimeType,
+            viewUrl: `queued://${fullTreePath}`,
+            treePath: fullTreePath,
+          });
+          notify(`Server unreachable. Cached ${safeFileName} in encrypted offline queue (${updated.length} pending).`, 'info');
+          return {
+            attachmentString: queuedAttachment,
+            name: safeFileName,
+            sizeBytes: bytes.byteLength,
+            viewUrl: `queued://${fullTreePath}`,
+            providerLabel: `${profile.label} (Queued Offline)`,
+            treePath: fullTreePath,
+          };
+        }
+        throw uploadErr;
+      }
+    }
+
+    // GOOGLE_DRIVE primary path (Company 5 TB Relay -> Personal Drive OAuth)
+    const relayActive = hasActiveDriveRelay(companyInfo);
+    let uploaded;
+    if (relayActive && companyInfo?.driveRelayUrl && companyInfo?.driveRelaySecret) {
+      uploaded = await uploadFileViaCompanyDriveRelay(
+        companyInfo.driveRelayUrl,
+        companyInfo.driveRelaySecret,
+        file,
+        { categoryPrefix, refNo }
+      );
+    } else {
+      let session = driveSession?.accessToken ? driveSession : await connectGoogleDrive();
+      try {
+        uploaded = await uploadFileToGoogleDrive(session.accessToken, file, {
+          categoryPrefix,
+          refNo,
+        });
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+        if (msg.includes('expired') || msg.includes('401')) {
+          session = await connectGoogleDrive();
+          uploaded = await uploadFileToGoogleDrive(session.accessToken, file, {
+            categoryPrefix,
+            refNo,
+          });
+        } else {
+          throw firstErr;
+        }
+      }
+    }
+
+    const attachmentString = buildDriveAttachmentUrl(uploaded);
+    const treePath = buildStorageFilePath({
+      categoryPrefix,
+      refNo,
+      originalFileName: uploaded.name,
+    });
+    const destLabel = relayActive ? 'Company 5 TB Google Drive' : 'Google Drive';
+    notify(`Saved to ${destLabel}: ${uploaded.name} (${formatStorageBytes(uploaded.sizeBytes)})`, 'success');
+
+    // Non-blocking Live Mirror copy to Private Server / Other Cloud when enabled
+    const mirrorIsOther =
+      cfg.liveMirrorTarget === 'OTHER_CLOUD' ||
+      (cfg.liveMirrorTarget === 'NONE' && cfg.otherCloudFilesProfile.syncMode === 'LIVE_MIRROR');
+    const mirrorIsPrivate =
+      cfg.liveMirrorTarget === 'PRIVATE_SERVER' ||
+      (cfg.liveMirrorTarget === 'NONE' && cfg.privateFilesProfile.syncMode === 'LIVE_MIRROR');
+    if (mirrorIsOther || mirrorIsPrivate) {
+      const mProfile = mirrorIsOther ? cfg.otherCloudFilesProfile : cfg.privateFilesProfile;
+      const mSecrets = mirrorIsOther ? secs.otherCloudFilesSecrets : secs.privateFilesSecrets;
+      if (mProfile.hostUrl.trim()) {
+        setLiveMirrorStatus((prev) => ({ ...prev, pendingCount: prev.pendingCount + 1 }));
+        void uploadFileToRemoteStorageWeb({
+          file,
+          profile: mProfile,
+          secrets: mSecrets,
+          globalAllowLanHttp: cfg.allowLanHttp,
+          lanAllowlist: cfg.lanAllowlistHosts,
+          categoryPrefix,
+          refNo,
+          isOtherCloud: mirrorIsOther,
+        })
+          .then((mirrored) => {
+            if (isMirrorInFailureStateWeb()) {
+              setMirrorInFailureStateWeb(false);
+              recordStorageActivityWeb({
+                actionTag: 'MIRROR_RECOVERED',
+                targetLabel: mProfile.label,
+                summary: `File Live Mirror recovered on ${mirrored.name}`,
+                tone: 'SUCCESS',
+              });
+            }
+            setLiveMirrorStatus((prev) => ({
+              pendingCount: Math.max(0, prev.pendingCount - 1),
+              lastMirrorAt: nowDisplayTime(),
+              lastMirrorOk: true,
+              lastMessage: `Mirrored ${mirrored.name} to ${mProfile.label}`,
+            }));
+          })
+          .catch(async (mirrorErr) => {
+            const errMsg = mirrorErr instanceof Error ? mirrorErr.message : 'Mirror failed';
+            let qSize = offlineQueueRef.current.length;
+            if (file.size <= 10 * 1024 * 1024) {
+              const bytes = new Uint8Array(await file.arrayBuffer());
+              const folder = resolveErpTreeFolder(categoryPrefix, refNo);
+              const safeFileName = buildStorageFileName(file.name, categoryPrefix, refNo);
+              const relPath = `${folder.relativePath}/${safeFileName}`;
+              const qItem: OfflineStorageQueueItem = {
+                id: `q_mfile_${Date.now()}_${Math.floor(Math.random() * 900 + 100)}`,
+                kind: 'FILE_UPLOAD',
+                profileId: mProfile.id,
+                isOtherCloud: mirrorIsOther,
+                collectionName: '',
+                docId: '',
+                payloadJson: uint8ArrayToBase64Web(bytes),
+                relativeTreePath: relPath,
+                fileName: safeFileName,
+                mimeType: file.type || 'application/octet-stream',
+                sizeBytes: bytes.byteLength,
+                sha256Hex: await sha256HexWeb(bytes).catch(() => ''),
+                createdAtIso: nowDisplayTime(),
+                retryCount: 1,
+                lastError: errMsg.slice(0, 220),
+              };
+              const updated = await enqueueOfflineQueueItemWeb(qItem);
+              setOfflineQueueItems(updated);
+              qSize = updated.length;
+              if (!isMirrorInFailureStateWeb()) {
+                setMirrorInFailureStateWeb(true);
+                recordStorageActivityWeb({
+                  actionTag: 'MIRROR_FAIL',
+                  targetLabel: mProfile.label,
+                  summary: `File mirror unreachable (${errMsg}). Cached ${safeFileName} in offline queue (${qSize} pending).`,
+                  tone: 'DANGER',
+                });
+              }
+            }
+            setLiveMirrorStatus((prev) => ({
+              pendingCount: Math.max(0, prev.pendingCount - 1),
+              lastMirrorAt: nowDisplayTime(),
+              lastMirrorOk: false,
+              lastMessage: `File mirror queued (${qSize} pending): ${errMsg.slice(0, 80)}`,
+            }));
+          });
+      }
+    }
+
+    return {
+      attachmentString,
+      name: uploaded.name,
+      sizeBytes: uploaded.sizeBytes,
+      viewUrl: uploaded.webViewLink,
+      providerLabel: destLabel,
+      treePath,
+    };
+  };
+
   const saveRecord = async <T extends Record<string, unknown>>(
     collectionName: string,
     id: string | null,
@@ -2567,6 +3833,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             // ignore secondary member sync error if member doc missing
           }
         }
+      }
+      if (
+        collectionName !== STORAGE_CONFIG_COLLECTION &&
+        collectionName !== FIRESTORE_COLLECTIONS.AUDIT_LOGS &&
+        collectionName !== FIRESTORE_COLLECTIONS.AI_CONFIG
+      ) {
+        void mirrorRecordNonBlockingWeb(collectionName, targetId, clean);
       }
       return targetId;
     } catch (err) {
@@ -2808,6 +4081,35 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => sortAuditLogsNewestFirst(rawAuditLogs.filter((a) => belongsToFy(financialYear, a.docRef, a.logTime, legacyAll))),
     [rawAuditLogs, financialYear, legacyAll]
   );
+
+  const storageActivityFeed = useMemo(() => {
+    const fromAudits: StorageActivityEntry[] = sortAuditLogsNewestFirst(rawAuditLogs)
+      .filter((a) => a.module === 'Cloud Storage' || a.module === 'Backup')
+      .map((a) => {
+        const match = String(a.docRef || '').trim().match(/^\[([A-Z0-9_]+)\]\s*(.*)$/);
+        const actionTag = match?.[1] || a.action;
+        const targetLabel = match?.[2] || a.docRef || 'Universal Storage';
+        return {
+          id: `aud_${a.id}`,
+          timestamp: a.logTime,
+          actorName: a.actorName || a.actorEmail?.split('@')[0] || 'Admin',
+          action: actionTag,
+          targetLabel,
+          summary: a.summary,
+          tone: inferStorageToneWeb(actionTag, a.summary),
+        };
+      });
+    const merged: StorageActivityEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of [...localStorageActivities, ...fromAudits]) {
+      const k = `${item.action}|${item.targetLabel}|${item.summary.slice(0, 70)}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        merged.push(item);
+      }
+    }
+    return merged.slice(0, 40);
+  }, [rawAuditLogs, localStorageActivities]);
   const financeVouchers = useMemo(
     () => visibleRawFinanceVouchers.filter((v) => belongsToFy(financialYear, v.voucherNo, v.voucherDate, legacyAll)),
     [visibleRawFinanceVouchers, financialYear, legacyAll]
@@ -5817,6 +7119,29 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     executeFyCarryForward,
     saveCompanyInfo,
     saveDriveRelayConfig,
+    universalStorageConfig,
+    universalStorageSecrets,
+    storageConnectionResults,
+    testingStorageProfileId,
+    liveMirrorStatus,
+    universalTransferProgress,
+    offlineQueueItems,
+    offlineQueueSyncing,
+    migrationCheckpoint,
+    migrationIntegrityReport,
+    storageActivityFeed,
+    saveUniversalStorageSettings,
+    testUniversalStorageConnection,
+    activateDatabaseProvider,
+    activateFileProvider,
+    runTwoWayStorageSync,
+    discardMigrationCheckpoint,
+    confirmMigrationIntegritySafetyLock,
+    flushOfflineStorageQueue,
+    exportEncryptedStorageConfig,
+    previewEncryptedStorageConfig,
+    applyImportedStorageConfigBundle,
+    uploadFileToActiveStorage,
     saveRecord,
     logAdminAudit,
     deleteRecord,

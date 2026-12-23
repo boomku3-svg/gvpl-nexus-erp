@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -33,12 +35,40 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.FileProviderType
 import com.example.data.GoogleDriveService
 import com.example.data.Phase3Engines
+import com.example.data.UniversalStorageEngine
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
+
+fun openUniversalAttachmentUrl(
+    context: Context,
+    rawUrl: String,
+    allowLanHttp: Boolean
+): Result<Unit> {
+    val clean = rawUrl.trim()
+    if (clean.startsWith("https://", ignoreCase = true)) {
+        return GoogleDriveService.openDriveUrl(context, clean)
+    }
+    return runCatching {
+        val uri = Uri.parse(clean)
+        val host = uri.host.orEmpty()
+        require(
+            allowLanHttp &&
+                uri.scheme.equals("http", ignoreCase = true) &&
+                UniversalStorageEngine.isPrivateLanHost(host)
+        ) {
+            "Insecure HTTP URL blocked unless LAN HTTP is enabled for a private local server."
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}
 
 @Composable
 fun DriveAttachmentPickerField(
@@ -47,7 +77,7 @@ fun DriveAttachmentPickerField(
     onValueChange: (String) -> Unit,
     categoryPrefix: String,
     refNo: String = "",
-    label: String = "PDF / Certificate / Drawing (5 TB Google Drive)",
+    label: String = "PDF / Certificate / Drawing (Cloud / Server Vault)",
     allowInlinePhotoFallback: Boolean = true,
     testTagPrefix: String = "drive_attach"
 ) {
@@ -55,9 +85,12 @@ fun DriveAttachmentPickerField(
     val context = LocalContext.current
     val companyInfo by viewModel.companyInfo.collectAsStateWithLifecycle()
     val driveState by viewModel.driveVaultState.collectAsStateWithLifecycle()
+    val storageCfg by viewModel.universalStorageConfig.collectAsStateWithLifecycle()
 
+    val activeFileProvider = storageCfg.activeFileProvider
+    val usesRemoteFileServer = activeFileProvider != FileProviderType.GOOGLE_DRIVE
     val relayActive = GoogleDriveService.hasActiveRelay(companyInfo)
-    val parsedDrive = GoogleDriveService.parseDriveAttachment(value)
+    val parsedAttachment = UniversalStorageEngine.parseUniversalAttachment(value)
     val hasInlineImage = value.startsWith("data:image/")
 
     val driveDocLauncher = rememberLauncherForActivityResult(
@@ -110,7 +143,17 @@ fun DriveAttachmentPickerField(
                 color = t.textSecondary
             )
 
-            if (relayActive) {
+            if (usesRemoteFileServer) {
+                val activeLabel = if (activeFileProvider == FileProviderType.OTHER_CLOUD) {
+                    storageCfg.otherCloudFilesProfile.label.ifBlank { "Other Cloud Vault" }
+                } else {
+                    storageCfg.privateFilesProfile.label.ifBlank { "Private Server Vault" }
+                }
+                StatusBadge(
+                    label = "Active Vault: $activeLabel",
+                    tone = BadgeTone.INFO
+                )
+            } else if (relayActive) {
                 StatusBadge(
                     label = buildString {
                         append("Company 5 TB Vault")
@@ -128,7 +171,7 @@ fun DriveAttachmentPickerField(
             ) {
                 Button(
                     onClick = {
-                        if (relayActive || GoogleDriveService.getValidAccessToken() != null) {
+                        if (usesRemoteFileServer || relayActive || GoogleDriveService.getValidAccessToken() != null) {
                             driveDocLauncher.launch(arrayOf("application/pdf", "image/*"))
                         } else {
                             viewModel.connectGoogleDrive(
@@ -146,13 +189,14 @@ fun DriveAttachmentPickerField(
                     shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
                 ) {
-                    Icon(GvplIcons.DownloadCloud, contentDescription = "Upload PDF or Photo to Google Drive", modifier = Modifier.size(16.dp))
+                    Icon(GvplIcons.DownloadCloud, contentDescription = "Upload PDF or Photo to storage vault", modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
                         when {
                             driveState.uploading -> "Uploading..."
                             driveState.connecting -> "Connecting..."
-                            parsedDrive != null -> "Replace Drive PDF"
+                            parsedAttachment != null -> "Replace Attached File"
+                            usesRemoteFileServer -> "Upload PDF / Photo to Server"
                             relayActive -> "Upload PDF / Photo"
                             else -> "Upload PDF (Drive)"
                         }
@@ -176,7 +220,7 @@ fun DriveAttachmentPickerField(
                 }
             }
 
-            if (parsedDrive != null) {
+            if (parsedAttachment != null) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = t.cardSurface,
@@ -190,15 +234,18 @@ fun DriveAttachmentPickerField(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                             Text(
-                                text = parsedDrive.name,
+                                text = parsedAttachment.name,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = t.successInk
                             )
                             Text(
                                 text = buildString {
-                                    append("5 TB Google Drive")
-                                    if (parsedDrive.sizeBytes > 0L) {
-                                        append(" • ${GoogleDriveService.formatStorageBytes(parsedDrive.sizeBytes)}")
+                                    append(parsedAttachment.providerLabel)
+                                    if (parsedAttachment.sizeBytes > 0L) {
+                                        append(" • ${GoogleDriveService.formatStorageBytes(parsedAttachment.sizeBytes)}")
+                                    }
+                                    if (parsedAttachment.treePath.isNotBlank()) {
+                                        append(" • ${parsedAttachment.treePath}")
                                     }
                                 },
                                 style = MonoCodeStyle,
@@ -206,16 +253,22 @@ fun DriveAttachmentPickerField(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(
-                                onClick = {
-                                    GoogleDriveService.openDriveUrl(context, parsedDrive.viewUrl).onFailure {
-                                        viewModel.showMessage(it.localizedMessage ?: "Cannot open PDF")
-                                    }
-                                },
-                                modifier = Modifier.heightIn(min = 40.dp).testTag("${testTagPrefix}_open_pdf_btn"),
-                                contentPadding = PaddingValues(horizontal = 10.dp)
-                            ) {
-                                Text("Open PDF", style = MaterialTheme.typography.labelSmall)
+                            if (parsedAttachment.viewUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        openUniversalAttachmentUrl(
+                                            context = context,
+                                            rawUrl = parsedAttachment.viewUrl,
+                                            allowLanHttp = storageCfg.allowLanHttp
+                                        ).onFailure {
+                                            viewModel.showMessage(it.localizedMessage ?: "Cannot open file")
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("${testTagPrefix}_open_pdf_btn"),
+                                    contentPadding = PaddingValues(horizontal = 10.dp)
+                                ) {
+                                    Text("Open PDF", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                             IconButton(
                                 onClick = { onValueChange("") },
@@ -245,26 +298,31 @@ fun DriveAttachmentPickerField(
 @Composable
 fun DriveAttachmentCardViewer(
     value: String,
-    onOpenError: (String) -> Unit
+    onOpenError: (String) -> Unit,
+    allowLanHttp: Boolean = true
 ) {
     val context = LocalContext.current
     val t = LocalGvplTheme.current
-    val parsed = GoogleDriveService.parseDriveAttachment(value)
+    val parsed = UniversalStorageEngine.parseUniversalAttachment(value)
     if (parsed != null) {
         OutlinedButton(
             onClick = {
-                GoogleDriveService.openDriveUrl(context, parsed.viewUrl).onFailure {
-                    onOpenError(it.localizedMessage ?: "Cannot open PDF in Google Drive")
+                if (parsed.viewUrl.isBlank()) {
+                    onOpenError("File saved at ${parsed.treePath} (${parsed.providerLabel})")
+                } else {
+                    openUniversalAttachmentUrl(context, parsed.viewUrl, allowLanHttp).onFailure {
+                        onOpenError(it.localizedMessage ?: "Cannot open attached file")
+                    }
                 }
             },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             shape = RoundedCornerShape(6.dp),
             border = BorderStroke(1.dp, t.successInk.copy(alpha = 0.6f))
         ) {
-            Icon(GvplIcons.AuditHistory, contentDescription = "Open PDF in Drive", tint = t.successInk, modifier = Modifier.size(16.dp))
+            Icon(GvplIcons.AuditHistory, contentDescription = "Open attached file", tint = t.successInk, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "Open PDF: ${parsed.name}${if (parsed.sizeBytes > 0) " (${GoogleDriveService.formatStorageBytes(parsed.sizeBytes)})" else ""}",
+                text = "Open (${parsed.providerLabel}): ${parsed.name}${if (parsed.sizeBytes > 0) " (${GoogleDriveService.formatStorageBytes(parsed.sizeBytes)})" else ""}",
                 color = t.successInk,
                 style = MaterialTheme.typography.labelMedium
             )

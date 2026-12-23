@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { StatusBadge } from '../components/UiPrimitives';
+import { UniversalStorageManagerPanel } from '../components/UniversalStorageManagerPanel';
 import { ERP_CONSTANTS } from '../types/erp';
 import type { FirebaseWebConfig } from '../lib/firebase';
 import {
@@ -79,6 +80,8 @@ export const StorageHubSection: React.FC = () => {
     notify,
     resolvedAiKey,
     resyncAll,
+    universalStorageConfig,
+    uploadFileToActiveStorage,
   } = useErp();
 
   const [profileMode, setProfileMode] = useState<StorageProfileMode>(() => getActiveStorageProfile());
@@ -124,7 +127,7 @@ export const StorageHubSection: React.FC = () => {
     running: false,
     phase: '',
     collectionIndex: 0,
-    totalCollections: 18,
+    totalCollections: 36,
     copiedDocs: 0,
   });
   const [lastTransfer, setLastTransfer] = useState<string>(() => getLastTransferSummary());
@@ -222,6 +225,10 @@ export const StorageHubSection: React.FC = () => {
     if (!file) return;
     setDriveUploading(true);
     try {
+      if (universalStorageConfig.activeFileProvider !== 'GOOGLE_DRIVE') {
+        await uploadFileToActiveStorage(file, { categoryPrefix: driveCategory });
+        return;
+      }
       if (relayActive && companyInfo?.driveRelayUrl && companyInfo?.driveRelaySecret) {
         const uploaded = await uploadFileViaCompanyDriveRelay(
           companyInfo.driveRelayUrl,
@@ -243,7 +250,7 @@ export const StorageHubSection: React.FC = () => {
         await loadDriveVault(session.accessToken);
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Google Drive upload failed.', 'error');
+      notify(err instanceof Error ? err.message : 'File upload failed.', 'error');
     } finally {
       setDriveUploading(false);
     }
@@ -474,7 +481,7 @@ export const StorageHubSection: React.FC = () => {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       setLastBackup(getLastJsonBackupTime());
-      notify('Exported full 18-collection GVPL ERP JSON backup.', 'success');
+      notify('Exported full 36-collection GVPL ERP JSON backup.', 'success');
     } catch (e) {
       notify(`JSON export failed: ${e instanceof Error ? e.message : 'Unknown error'}`, 'error');
     }
@@ -592,6 +599,9 @@ export const StorageHubSection: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* 1A. Universal Multi-Storage & Private Server Manager */}
+      <UniversalStorageManagerPanel />
 
       {/* 1B. Google Drive (5 TB) PDF & Engineering Vault */}
       <div className="rounded-lg border border-emerald-500/40 bg-[var(--gvpl-card)] p-5 space-y-4">
@@ -1013,7 +1023,7 @@ export const StorageHubSection: React.FC = () => {
             <StatusBadge label={isAdmin ? 'ADMIN' : 'READ ONLY'} />
           </div>
           <p className="text-xs text-[var(--gvpl-text-sec)]">
-            Enter your own secondary Firebase project API credentials to automatically copy all 18 ERP collections and switch active storage directly from Settings.
+            Enter your own secondary Firebase project API credentials to automatically copy all 36 ERP collections and switch active storage directly from Settings.
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
@@ -1135,7 +1145,7 @@ export const StorageHubSection: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50"
             >
               <ArrowRightLeft className="w-3.5 h-3.5" />
-              {progress.running ? 'Transferring...' : 'Auto-Transfer All 18 Collections'}
+              {progress.running ? 'Transferring...' : 'Auto-Transfer All 36 Collections'}
             </button>
           </div>
         </div>
@@ -1180,7 +1190,7 @@ export const StorageHubSection: React.FC = () => {
 
           <div className="pt-4 border-t border-[var(--gvpl-border)] space-y-2.5">
             <h4 className="text-sm font-bold text-[var(--gvpl-text)]">
-              Disaster Recovery: Full 18-Collection JSON Backup &amp; Restore
+              Disaster Recovery: Full 36-Collection JSON Backup &amp; Restore
             </h4>
             <p className="text-xs text-[var(--gvpl-text-sec)]">
               Download a portable JSON snapshot of every GVPL collection (Items, Accounts, PRCs, QC, Store, Purchase, Users, Permissions) or restore it into any active Firebase database.
@@ -1286,7 +1296,7 @@ export const StorageHubSection: React.FC = () => {
                   <div className="text-sm font-bold text-[var(--gvpl-text)]">Custom Backup Project</div>
                   <div className="font-mono text-xs text-[var(--gvpl-accent)]">Dedicated Cloud</div>
                   <p className="text-xs text-[var(--gvpl-text-sec)]">
-                    Connect your own secondary Firebase project in Settings for 1-click Auto Data Transfer and failover continuity.
+                    Connect your own secondary Firebase project in Settings for 1-click Auto Data Transfer and failover continuity across all 36 collections.
                   </p>
                 </div>
                 <button
