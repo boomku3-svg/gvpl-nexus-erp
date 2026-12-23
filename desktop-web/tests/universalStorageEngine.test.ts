@@ -7,20 +7,43 @@ import {
 } from '../src/lib/storagePathBuilder.ts';
 import {
   CONFIG_ENC_FORMAT,
+  DEFAULT_LAN_ALLOWLIST_HOSTS,
+  SECRET_MASK,
+  buildNormalizedBaseUrl,
+  buildS3ObjectUrlWeb,
   buildSelfHostedGatewayStarterKit,
   buildUniversalAttachmentString,
+  classifyStorageErrorWeb,
   computeCollectionManifestSha256Web,
   createDefaultAdminStorageSecrets,
   createDefaultPublicStorageConfig,
   decryptStorageConfigBundleWeb,
   encryptStorageConfigBundleWeb,
   isPrivateLanHost,
+  isVirtualHostedS3Url,
+  mergePreservingMaskedSecretsWeb,
+  normalizeAllowlistHost,
+  normalizePublicStorageConfig,
   parseCustomHeadersJson,
   parseUniversalAttachment,
   parseWebDavQuotaXml,
   signS3RequestWeb,
   validateStorageEndpoint,
 } from '../src/lib/universalStorageEngine.ts';
+
+test('default LAN allowlist includes 127.0.0.1 and localhost', () => {
+  assert.deepEqual(DEFAULT_LAN_ALLOWLIST_HOSTS, ['127.0.0.1', 'localhost']);
+  assert.deepEqual(createDefaultPublicStorageConfig().lanAllowlistHosts, ['127.0.0.1', 'localhost']);
+  assert.deepEqual(normalizePublicStorageConfig({}).lanAllowlistHosts, ['127.0.0.1', 'localhost']);
+
+  const loopbackAllowed = validateStorageEndpoint(
+    { hostUrl: 'http://127.0.0.1', port: '8787', useTls: false, allowLanHttp: true },
+    true,
+    createDefaultPublicStorageConfig().lanAllowlistHosts
+  );
+  assert.equal(loopbackAllowed.valid, true);
+  assert.equal(loopbackAllowed.normalizedBaseUrl, 'http://127.0.0.1:8787');
+});
 
 test('CANONICAL_ERP_TREE_FOLDERS defines all 14 canonical GVPL_ERP paths', () => {
   assert.equal(CANONICAL_ERP_TREE_FOLDERS.length, 14);
@@ -61,13 +84,14 @@ test('CANONICAL_ERP_TREE_FOLDERS defines all 14 canonical GVPL_ERP paths', () =>
   );
 });
 
-test('validateStorageEndpoint enforces HTTPS on public hosts and LAN HTTP allowlist', () => {
+test('validateStorageEndpoint enforces HTTPS on public hosts, IPv6 brackets, quotes, and LAN HTTP allowlist', () => {
   assert.equal(isPrivateLanHost('192.168.1.50'), true);
   assert.equal(isPrivateLanHost('10.0.0.12'), true);
   assert.equal(isPrivateLanHost('172.16.4.8'), true);
   assert.equal(isPrivateLanHost('100.80.12.5'), true);
   assert.equal(isPrivateLanHost('raspberrypi.local'), true);
   assert.equal(isPrivateLanHost('gvpl-pi.tail123.ts.net'), true);
+  assert.equal(isPrivateLanHost('[::1]'), true);
   assert.equal(isPrivateLanHost('storage.gvpl.in'), false);
   assert.equal(isPrivateLanHost('8.8.8.8'), false);
 
@@ -100,9 +124,19 @@ test('validateStorageEndpoint enforces HTTPS on public hosts and LAN HTTP allowl
   );
   assert.equal(lanDeniedAllowlist.valid, false);
   assert.match(lanDeniedAllowlist.reason, /Allowlist/i);
+
+  assert.equal(normalizeAllowlistHost('http://[::1]:8787/api'), '::1');
+  assert.equal(buildNormalizedBaseUrl(' "192.168.1.60" ', '8787', true, true), 'http://192.168.1.60:8787');
+  const ipv6Loopback = validateStorageEndpoint(
+    { hostUrl: 'http://[::1]', port: '8787', useTls: false, allowLanHttp: true },
+    true,
+    ['[::1]']
+  );
+  assert.equal(ipv6Loopback.valid, true);
+  assert.equal(ipv6Loopback.normalizedBaseUrl, 'http://[::1]:8787');
 });
 
-test('signS3RequestWeb generates deterministic AWS SigV4 authorization headers', async () => {
+test('signS3RequestWeb generates deterministic AWS SigV4 authorization headers and virtual-hosted URLs', async () => {
   const fixedDate = new Date(1766448000000);
   const payload = new TextEncoder().encode('{"ok":true}');
   const sig1 = await signS3RequestWeb({
@@ -131,9 +165,30 @@ test('signS3RequestWeb generates deterministic AWS SigV4 authorization headers',
   assert.ok(sig1.authorization.startsWith('AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/'));
   assert.equal(sig1.host, 'minio.gvpl.in:9000');
   assert.equal(sig1.contentSha256.length, 64);
+
+  assert.equal(isVirtualHostedS3Url('https://minio.gvpl.in:9000', 'gvpl-erp'), false);
+  assert.equal(
+    buildS3ObjectUrlWeb({
+      endpointBaseUrl: 'https://minio.gvpl.in:9000',
+      bucket: 'gvpl-erp',
+      objectKey: 'GVPL_ERP/test.pdf',
+    }),
+    'https://minio.gvpl.in:9000/gvpl-erp/GVPL_ERP/test.pdf'
+  );
+
+  assert.equal(isVirtualHostedS3Url('https://gvpl-erp.s3.ap-south-1.amazonaws.com', 'gvpl-erp'), true);
+  assert.equal(
+    buildS3ObjectUrlWeb({
+      endpointBaseUrl: 'https://gvpl-erp.s3.ap-south-1.amazonaws.com',
+      bucket: 'gvpl-erp',
+      objectKey: 'GVPL_ERP/test.pdf',
+      queryString: 'list-type=2',
+    }),
+    'https://gvpl-erp.s3.ap-south-1.amazonaws.com/GVPL_ERP/test.pdf?list-type=2'
+  );
 });
 
-test('parseWebDavQuotaXml, parseCustomHeadersJson, and attachment round-trip work', () => {
+test('parseWebDavQuotaXml, parseCustomHeadersJson, Starter Kit CORS order, and attachment round-trip work', () => {
   const quota = parseWebDavQuotaXml(
     '<d:multistatus><d:quota-available-bytes>987654321000</d:quota-available-bytes><d:quota-used-bytes>123456</d:quota-used-bytes></d:multistatus>'
   );
@@ -167,6 +222,50 @@ test('parseWebDavQuotaXml, parseCustomHeadersJson, and attachment round-trip wor
   assert.ok(kit.includes('/api/health'));
   assert.ok(kit.includes('sha256'));
   assert.ok(kit.includes('sizeBytes'));
+  assert.ok(kit.includes('X-Storage-Free-Bytes'));
+  const corsIdx = kit.indexOf("app.options('*', cors(corsOptions));");
+  const authIdx = kit.indexOf('return res.status(401)');
+  assert.ok(corsIdx > 0 && authIdx > corsIdx);
+});
+
+test('mergePreservingMaskedSecretsWeb and classifyStorageErrorWeb cover all diagnostic categories', () => {
+  const existing = createDefaultAdminStorageSecrets();
+  existing.privateDatabaseSecrets = {
+    passwordOrToken: 'real_token',
+    secretAccessKey: 'real_s3',
+    customHeadersJson: '{"X-Plant":"P1"}',
+  };
+
+  const incoming = createDefaultAdminStorageSecrets();
+  incoming.privateDatabaseSecrets = {
+    passwordOrToken: SECRET_MASK,
+    secretAccessKey: '',
+    customHeadersJson: '{}',
+  };
+
+  const mergedStrict = mergePreservingMaskedSecretsWeb(incoming, existing, false);
+  assert.equal(mergedStrict.privateDatabaseSecrets.passwordOrToken, 'real_token');
+  assert.equal(mergedStrict.privateDatabaseSecrets.secretAccessKey, '');
+
+  const mergedPreload = mergePreservingMaskedSecretsWeb(incoming, existing, true);
+  assert.equal(mergedPreload.privateDatabaseSecrets.passwordOrToken, 'real_token');
+  assert.equal(mergedPreload.privateDatabaseSecrets.secretAccessKey, 'real_s3');
+  assert.equal(mergedPreload.privateDatabaseSecrets.customHeadersJson, '{"X-Plant":"P1"}');
+
+  assert.equal(
+    classifyStorageErrorWeb('Save', 'PERMISSION_DENIED: Missing or insufficient permissions.').category,
+    'FIRESTORE_PERMISSION'
+  );
+  assert.equal(
+    classifyStorageErrorWeb('Probe', 'CORS preflight blocked Access-Control-Allow-Origin').category,
+    'CORS_BLOCKED'
+  );
+  assert.equal(classifyStorageErrorWeb('Probe', 'Request timed out (aborted)').category, 'TIMEOUT');
+  assert.equal(classifyStorageErrorWeb('Probe', 'HTTP 401 Unauthorized').category, 'AUTH_REJECTED');
+  assert.equal(classifyStorageErrorWeb('Probe', 'Host is not in LAN HTTP Allowlist').category, 'LAN_POLICY_BLOCKED');
+  assert.equal(classifyStorageErrorWeb('Probe', 'SSL certificate handshake failed').category, 'SSL_CERTIFICATE');
+  assert.equal(classifyStorageErrorWeb('Save', 'Enter a valid server host or URL').category, 'VALIDATION');
+  assert.equal(classifyStorageErrorWeb('Probe', 'Failed to fetch (unreachable)').category, 'NETWORK_UNREACHABLE');
 });
 
 test('encryptStorageConfigBundleWeb and decryptStorageConfigBundleWeb round-trip and reject wrong passwords or tampering', async () => {

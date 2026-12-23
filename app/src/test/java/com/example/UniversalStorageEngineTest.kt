@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.CloudStorageManager
 import com.example.data.CollectionIntegrityCheck
+import com.example.data.ConnectionProbeStatus
 import com.example.data.DatabaseProviderType
 import com.example.data.ErpTreeFolder
 import com.example.data.FileProviderType
@@ -11,13 +12,17 @@ import com.example.data.OfflineStorageQueueItem
 import com.example.data.PrivateServerProtocol
 import com.example.data.StorageActivityEntry
 import com.example.data.StorageActivityTone
+import com.example.data.StorageAdapters
 import com.example.data.StorageConnectionProfile
+import com.example.data.StorageDiagnosticCategory
 import com.example.data.StorageOfflineQueue
 import com.example.data.StoragePathBuilder
 import com.example.data.StorageProfileSecrets
 import com.example.data.UniversalStorageAdminSecrets
 import com.example.data.UniversalStorageEngine
 import com.example.data.UniversalStoragePublicConfig
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,6 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.net.InetSocketAddress
 import java.util.Date
 
 @RunWith(RobolectricTestRunner::class)
@@ -99,6 +105,7 @@ class UniversalStorageEngineTest {
         assertTrue(UniversalStorageEngine.isPrivateLanHost("100.80.12.5"))
         assertTrue(UniversalStorageEngine.isPrivateLanHost("raspberrypi.local"))
         assertTrue(UniversalStorageEngine.isPrivateLanHost("gvpl-pi.tail123.ts.net"))
+        assertTrue(UniversalStorageEngine.isPrivateLanHost("[::1]"))
         assertFalse(UniversalStorageEngine.isPrivateLanHost("storage.gvpl.in"))
         assertFalse(UniversalStorageEngine.isPrivateLanHost("8.8.8.8"))
 
@@ -145,10 +152,61 @@ class UniversalStorageEngineTest {
         val publicHttpsRes = UniversalStorageEngine.validateEndpoint(publicHttps, globalAllowLanHttp = false)
         assertTrue(publicHttpsRes.valid)
         assertEquals("https://nas.gvpl.in", publicHttpsRes.normalizedBaseUrl)
+
+        val defaultConfig = UniversalStoragePublicConfig()
+        assertEquals(listOf("127.0.0.1", "localhost"), defaultConfig.lanAllowlistHosts)
+        val localhostAllowed = UniversalStorageEngine.validateEndpoint(
+            StorageConnectionProfile(hostUrl = "http://127.0.0.1", port = "8787", useTls = false, allowLanHttp = true),
+            globalAllowLanHttp = true,
+            allowlistHosts = defaultConfig.lanAllowlistHosts
+        )
+        assertTrue(localhostAllowed.valid)
+        assertEquals("http://127.0.0.1:8787", localhostAllowed.normalizedBaseUrl)
+
+        // Smart LAN HTTP inference + quote stripping + IPv6 bracket allowlist matching
+        val quotedLan = StorageConnectionProfile(
+            hostUrl = " \"192.168.1.60\" ",
+            port = "8787",
+            useTls = true,
+            allowLanHttp = true
+        )
+        val quotedLanRes = UniversalStorageEngine.validateEndpoint(
+            quotedLan,
+            globalAllowLanHttp = true,
+            allowlistHosts = listOf("http://192.168.1.60:8787/dav")
+        )
+        assertTrue(quotedLanRes.valid)
+        assertEquals("http://192.168.1.60:8787", quotedLanRes.normalizedBaseUrl)
+
+        assertEquals("::1", UniversalStorageEngine.normalizeAllowlistHost("http://[::1]:8787/api"))
+        val ipv6LoopbackRes = UniversalStorageEngine.validateEndpoint(
+            StorageConnectionProfile(hostUrl = "http://[::1]", port = "8787", useTls = false, allowLanHttp = true),
+            globalAllowLanHttp = true,
+            allowlistHosts = listOf("[::1]")
+        )
+        assertTrue(ipv6LoopbackRes.valid)
+        assertEquals("http://[::1]:8787", ipv6LoopbackRes.normalizedBaseUrl)
+
+        val blankProfileConfig = UniversalStoragePublicConfig(
+            privateDatabaseProfile = StorageConnectionProfile(id = "", label = "   ", bucketOrContainer = "")
+        )
+        val blankConfigMap = blankProfileConfig.toFirestoreMap("uid_1", listOf("uid_1"))
+        @Suppress("UNCHECKED_CAST")
+        val blankProfileMap = blankConfigMap["privateDatabaseProfile"] as Map<String, Any>
+        assertEquals("private_server", blankProfileMap["id"])
+        assertEquals("Private Server", blankProfileMap["label"])
+        assertEquals("gvpl-erp", blankProfileMap["bucketOrContainer"])
+
+        // Legacy JSON missing lanAllowlistHosts keeps defaults
+        val legacyJson = JSONObject().put("activeDatabaseProvider", "FIREBASE_PRIMARY")
+        assertEquals(
+            listOf("127.0.0.1", "localhost"),
+            UniversalStorageEngine.publicConfigFromJson(legacyJson).lanAllowlistHosts
+        )
     }
 
     @Test
-    fun signS3Request_producesDeterministicAwsSigV4Headers() {
+    fun signS3Request_producesDeterministicAwsSigV4HeadersAndHandlesVirtualHostedUrls() {
         val fixedDate = Date(1766448000000L) // Fixed UTC timestamp
         val payload = "{\"ok\":true}".toByteArray(Charsets.UTF_8)
         val signed1 = UniversalStorageEngine.signS3Request(
@@ -178,6 +236,26 @@ class UniversalStorageEngineTest {
         assertTrue(signed1.authorization.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date"))
         assertEquals("minio.gvpl.in:9000", signed1.host)
         assertEquals(64, signed1.contentSha256.length)
+
+        // Path-style URL builder
+        assertFalse(UniversalStorageEngine.isVirtualHostedS3Url("https://minio.gvpl.in:9000", "gvpl-erp"))
+        assertEquals(
+            "https://minio.gvpl.in:9000/gvpl-erp/GVPL_ERP/test.pdf",
+            UniversalStorageEngine.buildS3ObjectUrl("https://minio.gvpl.in:9000", "gvpl-erp", "GVPL_ERP/test.pdf")
+        )
+
+        // Virtual-hosted S3 URL builder must NOT duplicate bucket segment in URL
+        assertTrue(UniversalStorageEngine.isVirtualHostedS3Url("https://gvpl-erp.s3.ap-south-1.amazonaws.com", "gvpl-erp"))
+        assertTrue(UniversalStorageEngine.isVirtualHostedS3Url("https://gvpl-erp.r2.cloudflarestorage.com", "gvpl-erp"))
+        assertEquals(
+            "https://gvpl-erp.s3.ap-south-1.amazonaws.com/GVPL_ERP/test.pdf?list-type=2",
+            UniversalStorageEngine.buildS3ObjectUrl(
+                "https://gvpl-erp.s3.ap-south-1.amazonaws.com",
+                "gvpl-erp",
+                "GVPL_ERP/test.pdf",
+                "list-type=2"
+            )
+        )
     }
 
     @Test
@@ -237,7 +315,7 @@ class UniversalStorageEngineTest {
     }
 
     @Test
-    fun starterKitAndCollectionInventory_stayConsistent() {
+    fun starterKitAndCollectionInventory_stayConsistentAndOrderOptionsBeforeAuth() {
         val kit = UniversalStorageEngine.buildSelfHostedGatewayStarterKit("GVPL_PLANT_1")
         assertTrue(kit.contains("GVPL_PLANT_1"))
         assertTrue(kit.contains("/api/health"))
@@ -245,7 +323,81 @@ class UniversalStorageEngineTest {
         assertTrue(kit.contains("/api/db/collections/:name"))
         assertTrue(kit.contains("sha256"))
         assertTrue(kit.contains("sizeBytes"))
+        assertTrue(kit.contains("X-Storage-Free-Bytes"))
+        val corsIdx = kit.indexOf("app.options('*', cors(corsOptions));")
+        val authIdx = kit.indexOf("return res.status(401)")
+        assertTrue(corsIdx > 0 && authIdx > corsIdx)
         assertEquals(36, CloudStorageManager.WORKSPACE_COLLECTIONS.size)
+    }
+
+    @Test
+    fun mergePreservingMaskedSecrets_andClassifyStorageError_handleEdgeCases() {
+        val existing = UniversalStorageAdminSecrets(
+            privateDatabaseSecrets = StorageProfileSecrets(
+                passwordOrToken = "real_db_token",
+                secretAccessKey = "real_s3_secret",
+                customHeadersJson = """{"X-Auth":"keep"}"""
+            ),
+            privateFilesSecrets = StorageProfileSecrets(passwordOrToken = "real_file_token")
+        )
+        val maskedIncoming = UniversalStorageAdminSecrets(
+            privateDatabaseSecrets = StorageProfileSecrets(
+                passwordOrToken = UniversalStorageEngine.SECRET_MASK,
+                secretAccessKey = "",
+                customHeadersJson = "{}"
+            ),
+            privateFilesSecrets = StorageProfileSecrets(passwordOrToken = "new_file_token")
+        )
+        val mergedStrict = UniversalStorageEngine.mergePreservingMaskedSecrets(
+            incoming = maskedIncoming,
+            existing = existing,
+            preserveBlankFromExisting = false
+        )
+        assertEquals("real_db_token", mergedStrict.privateDatabaseSecrets.passwordOrToken)
+        assertEquals("", mergedStrict.privateDatabaseSecrets.secretAccessKey)
+        assertEquals("new_file_token", mergedStrict.privateFilesSecrets.passwordOrToken)
+
+        val mergedPreloadSafe = UniversalStorageEngine.mergePreservingMaskedSecrets(
+            incoming = maskedIncoming,
+            existing = existing,
+            preserveBlankFromExisting = true
+        )
+        assertEquals("real_db_token", mergedPreloadSafe.privateDatabaseSecrets.passwordOrToken)
+        assertEquals("real_s3_secret", mergedPreloadSafe.privateDatabaseSecrets.secretAccessKey)
+        assertEquals("""{"X-Auth":"keep"}""", mergedPreloadSafe.privateDatabaseSecrets.customHeadersJson)
+
+        assertEquals(
+            StorageDiagnosticCategory.FIRESTORE_PERMISSION,
+            UniversalStorageEngine.classifyStorageError("Save", "PERMISSION_DENIED: Missing or insufficient permissions.").category
+        )
+        assertEquals(
+            StorageDiagnosticCategory.CORS_BLOCKED,
+            UniversalStorageEngine.classifyStorageError("Test", "CORS preflight Access-Control-Allow-Origin blocked").category
+        )
+        assertEquals(
+            StorageDiagnosticCategory.TIMEOUT,
+            UniversalStorageEngine.classifyStorageError("Test", "Connection timed out after 30s").category
+        )
+        assertEquals(
+            StorageDiagnosticCategory.AUTH_REJECTED,
+            UniversalStorageEngine.classifyStorageError("Test", "HTTP 401 Unauthorized").category
+        )
+        assertEquals(
+            StorageDiagnosticCategory.LAN_POLICY_BLOCKED,
+            UniversalStorageEngine.classifyStorageError("Test", "Host is not in LAN HTTP Allowlist").category
+        )
+        assertEquals(
+            StorageDiagnosticCategory.SSL_CERTIFICATE,
+            UniversalStorageEngine.classifyStorageError("Test", "SSLHandshakeException: PKIX path building failed").category
+        )
+        assertEquals(
+            StorageDiagnosticCategory.VALIDATION,
+            UniversalStorageEngine.classifyStorageError("Save", "Enter a valid server host or URL").category
+        )
+        assertEquals(
+            StorageDiagnosticCategory.NETWORK_UNREACHABLE,
+            UniversalStorageEngine.classifyStorageError("Test", "Network unreachable (ECONNREFUSED)").category
+        )
     }
 
     @Test
@@ -348,10 +500,40 @@ class UniversalStorageEngineTest {
     }
 
     @Test
-    fun offlineQueueAndLocalActivity_encryptDeduplicateRetryAndPersist() {
+    fun offlineQueueAndLocalEncryptedCache_persistCorrectly() {
         val ctx = RuntimeEnvironment.getApplication()
         StorageOfflineQueue.clearQueue(ctx)
         StorageOfflineQueue.clearCheckpoint(ctx)
+        StorageOfflineQueue.clearCachedStorageSecrets(ctx)
+
+        val cachedCfg = UniversalStoragePublicConfig(
+            activeDatabaseProvider = DatabaseProviderType.PRIVATE_SERVER,
+            allowLanHttp = true,
+            lanAllowlistHosts = listOf("127.0.0.1", "localhost", "192.168.1.50"),
+            privateDatabaseProfile = StorageConnectionProfile(
+                id = "private_db",
+                label = "Office Server",
+                hostUrl = "http://192.168.1.50",
+                port = "8787",
+                useTls = false,
+                allowLanHttp = true
+            )
+        )
+        val cachedSecs = UniversalStorageAdminSecrets(
+            privateDatabaseSecrets = StorageProfileSecrets(passwordOrToken = "local_cache_secret_88")
+        )
+        StorageOfflineQueue.saveCachedStorageConfig(ctx, cachedCfg)
+        StorageOfflineQueue.saveCachedStorageSecrets(ctx, cachedSecs)
+
+        val loadedCfg = StorageOfflineQueue.loadCachedStorageConfig(ctx)
+        val loadedSecs = StorageOfflineQueue.loadCachedStorageSecrets(ctx)
+        assertNotNull(loadedCfg)
+        assertNotNull(loadedSecs)
+        assertEquals("http://192.168.1.50", loadedCfg!!.privateDatabaseProfile.hostUrl)
+        assertEquals("local_cache_secret_88", loadedSecs!!.privateDatabaseSecrets.passwordOrToken)
+
+        StorageOfflineQueue.clearCachedStorageSecrets(ctx)
+        assertNull(StorageOfflineQueue.loadCachedStorageSecrets(ctx))
 
         val firstMirror = OfflineStorageQueueItem(
             id = "q_1",
@@ -417,5 +599,114 @@ class UniversalStorageEngineTest {
 
         StorageOfflineQueue.clearQueue(ctx)
         assertTrue(StorageOfflineQueue.getItems(ctx).isEmpty())
+    }
+
+    @Test
+    fun storageAdapters_webDavAndRestLiveProbesReportAccurateReadWriteAndAuth() = runBlocking {
+        var allowMkcol = false
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            when (ex.requestMethod.uppercase()) {
+                "GET" -> {
+                    if (ex.requestURI.path == "/api/health") {
+                        val auth = ex.requestHeaders.getFirst("Authorization").orEmpty()
+                        if (auth != "Bearer valid_token") {
+                            val bytes = """{"ok":false}""".toByteArray()
+                            ex.sendResponseHeaders(401, bytes.size.toLong())
+                            ex.responseBody.use { it.write(bytes) }
+                        } else {
+                            ex.responseHeaders.add("X-Storage-Free-Bytes", "536870912000")
+                            val bytes = """{"ok":true,"canRead":true,"canWrite":true,"freeBytes":536870912000}""".toByteArray()
+                            ex.sendResponseHeaders(200, bytes.size.toLong())
+                            ex.responseBody.use { it.write(bytes) }
+                        }
+                    } else {
+                        ex.sendResponseHeaders(404, -1)
+                    }
+                }
+                "PROPFIND" -> {
+                    val xml = """<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:prop><d:quota-available-bytes>1099511627776</d:quota-available-bytes></d:prop></d:propstat></d:response></d:multistatus>""".toByteArray()
+                    ex.sendResponseHeaders(207, xml.size.toLong())
+                    ex.responseBody.use { it.write(xml) }
+                }
+                "MKCOL" -> {
+                    val code = if (allowMkcol) 201 else 403
+                    ex.sendResponseHeaders(code, -1)
+                }
+                else -> ex.sendResponseHeaders(405, -1)
+            }
+            ex.close()
+        }
+        server.start()
+        try {
+            val port = server.address.port.toString()
+
+            // REST 401 test
+            val restProfile = StorageConnectionProfile(
+                id = "rest_local",
+                label = "Local Gateway",
+                protocol = PrivateServerProtocol.REST_API,
+                hostUrl = "http://127.0.0.1",
+                port = port,
+                useTls = false,
+                allowLanHttp = true
+            )
+            val restUnauth = StorageAdapters.testLiveConnection(
+                restProfile,
+                StorageProfileSecrets(passwordOrToken = "wrong_token"),
+                globalAllowLanHttp = true,
+                lanAllowlist = UniversalStorageEngine.DEFAULT_LAN_ALLOWLIST_HOSTS
+            )
+            assertEquals(ConnectionProbeStatus.AUTH_ERROR, restUnauth.status)
+
+            // REST 200 + freeBytes header test
+            val restOk = StorageAdapters.testLiveConnection(
+                restProfile,
+                StorageProfileSecrets(passwordOrToken = "valid_token"),
+                globalAllowLanHttp = true,
+                lanAllowlist = UniversalStorageEngine.DEFAULT_LAN_ALLOWLIST_HOSTS
+            )
+            assertEquals(ConnectionProbeStatus.CONNECTED, restOk.status)
+            assertTrue(restOk.canRead)
+            assertTrue(restOk.canWrite)
+            assertEquals(536870912000L, restOk.freeBytes)
+
+            // WebDAV MKCOL 403 -> canWrite MUST be false!
+            val webDavProfile = StorageConnectionProfile(
+                id = "dav_local",
+                label = "Local WebDAV",
+                protocol = PrivateServerProtocol.WEBDAV,
+                hostUrl = "http://127.0.0.1",
+                port = port,
+                rootPath = "GVPL_ERP",
+                useTls = false,
+                allowLanHttp = true
+            )
+            allowMkcol = false
+            val davReadOnly = StorageAdapters.testLiveConnection(
+                webDavProfile,
+                StorageProfileSecrets(),
+                globalAllowLanHttp = true,
+                lanAllowlist = UniversalStorageEngine.DEFAULT_LAN_ALLOWLIST_HOSTS
+            )
+            assertEquals(ConnectionProbeStatus.CONNECTED, davReadOnly.status)
+            assertTrue(davReadOnly.canRead)
+            assertFalse(davReadOnly.canWrite)
+            assertEquals(1099511627776L, davReadOnly.freeBytes)
+
+            // WebDAV MKCOL 201 -> canWrite MUST be true!
+            allowMkcol = true
+            val davRw = StorageAdapters.testLiveConnection(
+                webDavProfile,
+                StorageProfileSecrets(),
+                globalAllowLanHttp = true,
+                lanAllowlist = UniversalStorageEngine.DEFAULT_LAN_ALLOWLIST_HOSTS
+            )
+            assertEquals(ConnectionProbeStatus.CONNECTED, davRw.status)
+            assertTrue(davRw.canRead)
+            assertTrue(davRw.canWrite)
+        } finally {
+            server.stop(0)
+        }
     }
 }

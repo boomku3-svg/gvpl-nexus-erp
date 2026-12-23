@@ -51,47 +51,49 @@ service cloud.firestore {
       );
     }
 
+    function isWorkspaceOwner(workspaceId) {
+      let wsPath = /databases/$(database)/documents/workspaces/$(workspaceId);
+      return isSignedIn() && exists(wsPath) && get(wsPath).data.ownerUid == request.auth.uid;
+    }
+
     function isWorkspaceAdmin(workspaceId) {
       let path = memberDocPath(workspaceId);
       return isBootstrappedAdmin() || (
-        isSignedIn() &&
-        exists(path) &&
-        memberHasActiveRole(path, ['admin'])
+        isSignedIn() && (
+          (exists(path) && memberHasActiveRole(path, ['admin'])) ||
+          isWorkspaceOwner(workspaceId)
+        )
       );
-    }
-
-    function permKeyVal(perms, k) {
-      return (k in perms && perms[k] is string) ? perms[k] : '';
     }
 
     function modulePermStr(perms, moduleKey, actionChar) {
       return moduleKey == 'Quality & NDT'
         ? (
-          permKeyVal(perms, 'Quality & NDT') + ',' +
-          permKeyVal(perms, 'gen:quality:inward_qc') + ',' +
-          permKeyVal(perms, 'gen:quality:final_inspection') + ',' +
-          permKeyVal(perms, 'gen:quality:hydro_ndt') + ',' +
-          permKeyVal(perms, 'gen:quality:vendor_inspection') + ',' +
-          permKeyVal(perms, 'gen:quality:line_inspection') +
-          (actionChar != 'D' ? (',' + permKeyVal(perms, 'quality')) : '')
+          perms.get('Quality & NDT', '') + ',' +
+          perms.get('gen:quality:inward_qc', '') + ',' +
+          perms.get('gen:quality:final_inspection', '') + ',' +
+          perms.get('gen:quality:hydro_ndt', '') + ',' +
+          perms.get('gen:quality:vendor_inspection', '') + ',' +
+          perms.get('gen:quality:line_inspection', '') +
+          (actionChar != 'D' ? (',' + perms.get('quality', '')) : '')
         )
         : moduleKey == 'Store'
           ? (
-            permKeyVal(perms, 'Store') + ',' +
-            permKeyVal(perms, 'gen:store:grn') + ',' +
-            permKeyVal(perms, 'gen:store:inspection') + ',' +
-            permKeyVal(perms, 'gen:store:rm_issue') + ',' +
-            permKeyVal(perms, 'gen:store:stock_register') + ',' +
-            permKeyVal(perms, 'gen:store:tool_issue') +
-            (actionChar != 'D' ? (',' + permKeyVal(perms, 'store')) : '')
+            perms.get('Store', '') + ',' +
+            perms.get('gen:store:grn', '') + ',' +
+            perms.get('gen:store:inspection', '') + ',' +
+            perms.get('gen:store:rm_issue', '') + ',' +
+            perms.get('gen:store:stock_register', '') + ',' +
+            perms.get('gen:store:tool_issue', '') +
+            (actionChar != 'D' ? (',' + perms.get('store', '')) : '')
           )
           : moduleKey == 'Purchase'
-            ? (permKeyVal(perms, 'Purchase') + ',' + permKeyVal(perms, 'gen:purchase:po') + ',' + permKeyVal(perms, 'gen:purchase:indent'))
+            ? (perms.get('Purchase', '') + ',' + perms.get('gen:purchase:po', '') + ',' + perms.get('gen:purchase:indent', ''))
             : moduleKey == 'Production'
-              ? (permKeyVal(perms, 'Production') + ',' + permKeyVal(perms, 'gen:production:prc') + ',' + permKeyVal(perms, 'gen:production:outsource'))
+              ? (perms.get('Production', '') + ',' + perms.get('gen:production:prc', '') + ',' + perms.get('gen:production:outsource', ''))
               : moduleKey == 'Packing & Dispatch'
-                ? (permKeyVal(perms, 'Packing & Dispatch') + ',' + permKeyVal(perms, 'gen:sales:sales_order') + ',' + permKeyVal(perms, 'gen:sales:delivery_challan'))
-                : permKeyVal(perms, moduleKey);
+                ? (perms.get('Packing & Dispatch', '') + ',' + perms.get('gen:sales:sales_order', '') + ',' + perms.get('gen:sales:delivery_challan', ''))
+                : perms.get(moduleKey, '');
     }
 
     function permFlagMatches(perms, isGranular, moduleKey, actionChar) {
@@ -227,17 +229,17 @@ service cloud.firestore {
       return m.active == true && (
         r == 'admin' || (
           r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
-            permFlagMatches(perms, isGranular, 'Configuration', actionChar) ||
-            (actionChar != 'D' && (
-              permFlagMatches(perms, isGranular, 'Item Master', actionChar) ||
-              permFlagMatches(perms, isGranular, 'User Master', actionChar)
-            )) ||
             (masterType in ['MAINTENANCE_ACTIVITY', 'IDLE_REASON', 'MACHINE'] &&
               permFlagMatches(perms, isGranular, 'Maintenance', actionChar)) ||
             (masterType == 'TRANSPORT' &&
               permFlagMatches(perms, isGranular, 'Packing & Dispatch', actionChar)) ||
             (masterType == 'NON_FEASIBILITY_REASON' &&
-              permFlagMatches(perms, isGranular, 'NPD', actionChar))
+              permFlagMatches(perms, isGranular, 'NPD', actionChar)) ||
+            permFlagMatches(perms, isGranular, 'Configuration', actionChar) ||
+            (actionChar != 'D' && (
+              permFlagMatches(perms, isGranular, 'Item Master', actionChar) ||
+              permFlagMatches(perms, isGranular, 'User Master', actionChar)
+            ))
           )
         )
       );
@@ -252,6 +254,14 @@ service cloud.firestore {
       );
     }
 
+    function permAllowsWM(perms, isGranular, moduleKey) {
+      let p = modulePermStr(perms, moduleKey, 'W');
+      let hasAny = p.matches('.*[RWMDA].*');
+      return isGranular
+        ? p.matches('.*[WM].*')
+        : (!hasAny || p.matches('.*[WM].*'));
+    }
+
     function memberDocCanUpdateItem(m) {
       let perms = m.get('permissions', {});
       let isGranular = perms is map && perms.get('_granular', '') == '1';
@@ -261,19 +271,13 @@ service cloud.firestore {
         r == 'admin' || (
           r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
             permFlagMatches(perms, isGranular, 'Item Master', 'M') ||
-            permFlagMatches(perms, isGranular, 'Store', 'W') ||
-            permFlagMatches(perms, isGranular, 'Store', 'M') ||
-            permFlagMatches(perms, isGranular, 'Purchase', 'W') ||
-            permFlagMatches(perms, isGranular, 'Purchase', 'M') ||
-            permFlagMatches(perms, isGranular, 'Production', 'W') ||
-            permFlagMatches(perms, isGranular, 'Production', 'M') ||
-            permFlagMatches(perms, isGranular, 'Quality & NDT', 'W') ||
-            permFlagMatches(perms, isGranular, 'Quality & NDT', 'M') ||
-            permFlagMatches(perms, isGranular, 'Maintenance', 'W') ||
-            permFlagMatches(perms, isGranular, 'Maintenance', 'M') ||
-            permFlagMatches(perms, isGranular, 'Packing & Dispatch', 'W') ||
-            permFlagMatches(perms, isGranular, 'Packing & Dispatch', 'M') ||
-            permFlagMatches(perms, isGranular, 'NPD', 'M')
+            permFlagMatches(perms, isGranular, 'NPD', 'M') ||
+            permAllowsWM(perms, isGranular, 'Store') ||
+            permAllowsWM(perms, isGranular, 'Purchase') ||
+            permAllowsWM(perms, isGranular, 'Production') ||
+            permAllowsWM(perms, isGranular, 'Quality & NDT') ||
+            permAllowsWM(perms, isGranular, 'Maintenance') ||
+            permAllowsWM(perms, isGranular, 'Packing & Dispatch')
           )
         )
       );
@@ -540,33 +544,21 @@ service cloud.firestore {
           'NON_FEASIBILITY_REASON', 'UOM', 'MFG_STATUS', 'PACKING_TYPE',
           'MAINTENANCE_ACTIVITY'
         ] &&
-        optString(data, 'code', 64) &&
-        reqString(data, 'name', 1, 180) &&
-        optString(data, 'subtitle', 200) &&
-        optString(data, 'category', 100) &&
         data.status in ['ACTIVE', 'INACTIVE'] &&
-        optNumber(data, 'numericA') &&
-        optNumber(data, 'numericB') &&
-        optNumber(data, 'numericC') &&
-        optBool(data, 'flagA') &&
-        optBool(data, 'flagB') &&
-        optString(data, 'colorCode', 40) &&
-        optString(data, 'refCode', 120) &&
-        optString(data, 'details', 2500) &&
-        optString(data, 'entryType', 40) &&
-        optString(data, 'calcType', 40) &&
-        optString(data, 'calcOn', 40) &&
-        optString(data, 'amountEffect', 24) &&
-        optString(data, 'position', 32) &&
-        optString(data, 'ledgerName', 160) &&
-        optString(data, 'parentGroup', 120) &&
-        optString(data, 'nature', 40) &&
-        optString(data, 'effectIn', 60) &&
-        optString(data, 'taxNames', 500) &&
-        optString(data, 'expenseNames', 500) &&
-        optString(data, 'symbol', 16) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+        data.get('code', '') is string &&
+        data.get('subtitle', '') is string &&
+        data.get('category', '') is string &&
+        data.get('numericA', 0) is number &&
+        data.get('numericB', 0) is number &&
+        data.get('numericC', 0) is number &&
+        data.get('flagA', false) is bool &&
+        data.get('flagB', false) is bool &&
+        data.get('details', '') is string && data.get('details', '').size() <= 2500 &&
+        data.get('taxNames', '') is string && data.get('taxNames', '').size() <= 500 &&
+        data.get('expenseNames', '') is string && data.get('expenseNames', '').size() <= 500 &&
         isValidMemberUids(data.memberUids) &&
-        reqString(data, 'createdBy', 2, 128) &&
+        data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -634,32 +626,27 @@ service cloud.firestore {
 
     function isValidItem(data) {
       return data.itemType in ['FINISH_GOODS', 'RAW_MATERIAL', 'SEMI_FINISH', 'CONSUMABLE', 'PACKING_MATERIAL', 'PRODUCT_GROUP'] &&
-        optString(data, 'itemCode', 60) &&
-        reqString(data, 'itemName', 1, 220) &&
-        optString(data, 'category', 100) &&
-        optString(data, 'groupName', 1000) &&
-        optString(data, 'materialGrade', 100) &&
-        reqString(data, 'uom', 1, 24) &&
-        optString(data, 'hsnCode', 24) &&
-        optNumber(data, 'gstPercent') &&
-        optNumber(data, 'price') &&
-        optNumber(data, 'weightKg') &&
-        optNumber(data, 'minStockQty') &&
-        optNumber(data, 'stockQty') &&
-        optNumber(data, 'wipQty') &&
-        optNumber(data, 'demandQty') &&
-        optNumber(data, 'poQty') &&
-        optNumber(data, 'pendingQcQty') &&
-        optString(data, 'mfgStatus', 40) &&
-        optString(data, 'makeBrand', 80) &&
-        optString(data, 'packingType', 40) &&
-        optString(data, 'customerName', 180) &&
-        optString(data, 'enquiryStatus', 24) &&
-        optString(data, 'imageThumb', 85000) &&
-        optString(data, 'bomSummary', 8000) &&
-        optString(data, 'remark', 400) &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 220 &&
+        data.uom is string && data.uom.size() >= 1 && data.uom.size() <= 24 &&
+        data.get('itemCode', '') is string &&
+        data.get('category', '') is string &&
+        data.get('groupName', '') is string && data.get('groupName', '').size() <= 1000 &&
+        data.get('materialGrade', '') is string &&
+        data.get('gstPercent', 0) is number &&
+        data.get('price', 0) is number &&
+        data.get('weightKg', 0) is number &&
+        data.get('minStockQty', 0) is number &&
+        data.get('stockQty', 0) is number &&
+        data.get('wipQty', 0) is number &&
+        data.get('demandQty', 0) is number &&
+        data.get('poQty', 0) is number &&
+        data.get('pendingQcQty', 0) is number &&
+        data.get('enquiryStatus', '') is string &&
+        data.get('imageThumb', '') is string && data.get('imageThumb', '').size() <= 85000 &&
+        data.get('bomSummary', '') is string && data.get('bomSummary', '').size() <= 8000 &&
+        data.get('remark', '') is string && data.get('remark', '').size() <= 400 &&
         isValidMemberUids(data.memberUids) &&
-        reqString(data, 'createdBy', 2, 128) &&
+        data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -828,42 +815,26 @@ service cloud.firestore {
     }
 
     function isValidQcRecord(data) {
-      return reqString(data, 'reportNo', 1, 60) &&
-        reqString(data, 'inspectionDate', 4, 32) &&
-        optString(data, 'prcNo', 60) &&
-        optString(data, 'batchNo', 60) &&
-        optString(data, 'heatNo', 60) &&
-        reqString(data, 'productName', 1, 220) &&
-        optString(data, 'customerName', 180) &&
-        data.testCategory in ['NDT', 'LINE_INSPECTION', 'FINAL_INSPECTION', 'HYDRO_PNEUMATIC', 'INWARD_QC', 'TP_QC', 'REJECTION_REVIEW', 'SAR', 'IPR', 'VENDOR_INSPECTION', 'PDI', 'GAUGE_STOCK', 'QC_CHALLAN'] &&
-        reqString(data, 'testMethod', 1, 80) &&
-        optString(data, 'standardSpec', 120) &&
-        optNumber(data, 'shellPressureBar') &&
-        optNumber(data, 'seatPressureBar') &&
-        optNumber(data, 'pneumaticPressureBar') &&
-        optInt(data, 'holdTimeSec') &&
-        optNumber(data, 'inspectedQty') &&
-        optNumber(data, 'acceptedQty') &&
-        optNumber(data, 'rejectedQty') &&
-        optString(data, 'inspectorName', 120) &&
+      return data.testCategory in ['NDT', 'LINE_INSPECTION', 'FINAL_INSPECTION', 'HYDRO_PNEUMATIC', 'INWARD_QC', 'TP_QC', 'REJECTION_REVIEW', 'SAR', 'IPR', 'VENDOR_INSPECTION', 'PDI', 'GAUGE_STOCK', 'QC_CHALLAN'] &&
         data.result in ['PASS', 'FAIL', 'PENDING', 'HOLD'] &&
-        optString(data, 'remarks', 500) &&
-        optString(data, 'qcModule', 40) &&
-        optString(data, 'subStatus', 40) &&
-        optString(data, 'refDocNo', 80) &&
-        optString(data, 'partyName', 180) &&
-        optString(data, 'processName', 80) &&
-        optString(data, 'machineName', 100) &&
-        optString(data, 'operatorName', 120) &&
-        optString(data, 'inspectionTime', 24) &&
-        optNumber(data, 'samplingQty') &&
-        optString(data, 'decision', 60) &&
-        optString(data, 'detailsJson', 16000) &&
-        optString(data, 'reportImageThumb', 150000) &&
-        optString(data, 'photoProofDataUrl', 150000) &&
-        optString(data, 'photoCaption', 200) &&
+        data.reportNo is string && data.reportNo.size() >= 1 && data.reportNo.size() <= 60 &&
+        data.inspectionDate is string && data.inspectionDate.size() >= 4 && data.inspectionDate.size() <= 32 &&
+        data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 220 &&
+        data.testMethod is string && data.testMethod.size() >= 1 && data.testMethod.size() <= 80 &&
+        data.get('shellPressureBar', 0) is number &&
+        data.get('seatPressureBar', 0) is number &&
+        data.get('pneumaticPressureBar', 0) is number &&
+        data.get('holdTimeSec', 0) is int &&
+        data.get('inspectedQty', 0) is number &&
+        data.get('acceptedQty', 0) is number &&
+        data.get('rejectedQty', 0) is number &&
+        data.get('samplingQty', 0) is number &&
+        data.get('remarks', '') is string && data.get('remarks', '').size() <= 500 &&
+        data.get('detailsJson', '') is string && data.get('detailsJson', '').size() <= 16000 &&
+        data.get('reportImageThumb', '') is string && data.get('reportImageThumb', '').size() <= 150000 &&
+        data.get('photoProofDataUrl', '') is string && data.get('photoProofDataUrl', '').size() <= 150000 &&
         isValidMemberUids(data.memberUids) &&
-        reqString(data, 'createdBy', 2, 128) &&
+        data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -1372,19 +1343,14 @@ service cloud.firestore {
 
     function isValidStorageProfileMap(p) {
       return p is map &&
-        p.keys().hasAll(['id', 'category', 'label', 'protocol', 'otherCloudProtocol', 'hostUrl', 'port', 'rootPath', 'usernameOrClientId', 'bucketOrContainer', 'region', 'useTls', 'allowLanHttp', 'syncMode']) &&
-        p.keys().hasOnly(['id', 'category', 'label', 'protocol', 'otherCloudProtocol', 'hostUrl', 'port', 'rootPath', 'usernameOrClientId', 'bucketOrContainer', 'region', 'useTls', 'allowLanHttp', 'syncMode']) &&
-        reqString(p, 'id', 1, 64) &&
+        p.keys().size() <= 14 &&
+        p.id is string && p.id.size() >= 1 && p.id.size() <= 64 &&
         p.category in ['DATABASE', 'FILES'] &&
-        reqString(p, 'label', 1, 80) &&
+        p.label is string && p.label.size() >= 1 && p.label.size() <= 80 &&
         p.protocol in ['REST_API', 'WEBDAV', 'S3_COMPATIBLE', 'SFTP_FTP_GATEWAY'] &&
         p.otherCloudProtocol in ['SUPABASE_REST', 'WEBHOOK_EXTERNAL_DB'] &&
-        optString(p, 'hostUrl', 400) &&
-        optString(p, 'port', 10) &&
-        reqString(p, 'rootPath', 1, 80) &&
-        optString(p, 'usernameOrClientId', 200) &&
-        optString(p, 'bucketOrContainer', 120) &&
-        optString(p, 'region', 64) &&
+        p.hostUrl is string && p.hostUrl.size() <= 400 &&
+        p.rootPath is string && p.rootPath.size() >= 1 &&
         p.useTls is bool &&
         p.allowLanHttp is bool &&
         p.syncMode in ['ACTIVE_PRIMARY', 'LIVE_MIRROR', 'STANDBY'];
@@ -1394,9 +1360,9 @@ service cloud.firestore {
       return s is map &&
         s.keys().hasAll(['passwordOrToken', 'secretAccessKey', 'customHeadersJson']) &&
         s.keys().hasOnly(['passwordOrToken', 'secretAccessKey', 'customHeadersJson']) &&
-        optString(s, 'passwordOrToken', 512) &&
-        optString(s, 'secretAccessKey', 512) &&
-        optString(s, 'customHeadersJson', 2000);
+        s.passwordOrToken is string && s.passwordOrToken.size() <= 512 &&
+        s.secretAccessKey is string && s.secretAccessKey.size() <= 512 &&
+        s.customHeadersJson is string && s.customHeadersJson.size() <= 2000;
     }
 
     function isValidStoragePublicConfig(data) {
@@ -1414,7 +1380,7 @@ service cloud.firestore {
         isValidStorageProfileMap(data.otherCloudFilesProfile) &&
         optString(data, 'updatedByName', 120) &&
         isValidMemberUids(data.memberUids) &&
-        reqString(data, 'createdBy', 2, 128) &&
+        data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -1426,7 +1392,7 @@ service cloud.firestore {
         isValidStorageSecretsMap(data.otherCloudFilesSecrets) &&
         optString(data, 'updatedByName', 120) &&
         isValidMemberUids(data.memberUids) &&
-        reqString(data, 'createdBy', 2, 128) &&
+        data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -1894,39 +1860,40 @@ service cloud.firestore {
       }
 
       // --- UNIVERSAL MULTI-STORAGE CONFIG (PUBLIC ROUTING) + ADMIN-ONLY SERVER SECRETS VAULT ---
+      match /storage_config/admin_secrets {
+        allow get: if isWorkspaceAdmin(workspaceId);
+        allow create: if isWorkspaceAdmin(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['privateDatabaseSecrets', 'privateFilesSecrets', 'otherCloudDatabaseSecrets', 'otherCloudFilesSecrets', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['privateDatabaseSecrets', 'privateFilesSecrets', 'otherCloudDatabaseSecrets', 'otherCloudFilesSecrets', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidStorageAdminSecrets(incoming());
+        allow update: if isWorkspaceAdmin(workspaceId) &&
+          (!('createdBy' in existing()) || existing().createdBy == '' || incoming().createdBy == existing().createdBy) &&
+          (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt) &&
+          incoming().keys().hasOnly(['privateDatabaseSecrets', 'privateFilesSecrets', 'otherCloudDatabaseSecrets', 'otherCloudFilesSecrets', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidStorageAdminSecrets(incoming());
+        allow delete: if isWorkspaceAdmin(workspaceId);
+      }
+
+      match /storage_config/main {
+        allow get: if isSignedIn() && (isActiveMember(workspaceId) || isWorkspaceAdmin(workspaceId));
+        allow create: if isWorkspaceAdmin(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasOnly(['activeDatabaseProvider', 'activeFileProvider', 'databaseSyncMode', 'fileSyncMode', 'liveMirrorTarget', 'allowLanHttp', 'lanAllowlistHosts', 'privateDatabaseProfile', 'privateFilesProfile', 'otherCloudDatabaseProfile', 'otherCloudFilesProfile', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidStoragePublicConfig(incoming());
+        allow update: if isWorkspaceAdmin(workspaceId) &&
+          (!('createdBy' in existing()) || existing().createdBy == '' || incoming().createdBy == existing().createdBy) &&
+          (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt) &&
+          incoming().keys().hasOnly(['activeDatabaseProvider', 'activeFileProvider', 'databaseSyncMode', 'fileSyncMode', 'liveMirrorTarget', 'allowLanHttp', 'lanAllowlistHosts', 'privateDatabaseProfile', 'privateFilesProfile', 'otherCloudDatabaseProfile', 'otherCloudFilesProfile', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidStoragePublicConfig(incoming());
+        allow delete: if isWorkspaceAdmin(workspaceId);
+      }
+
       match /storage_config/{docId} {
-        allow get: if isSignedIn() && isValidId(docId) && (
-          isWorkspaceAdmin(workspaceId) ||
-          (docId == 'main' && isActiveMember(workspaceId))
-        );
-        allow list: if isSignedIn() && (
+        allow list: if isSignedIn() && isValidId(docId) && (
           isWorkspaceAdmin(workspaceId) ||
           (isActiveMember(workspaceId) && resource.id == 'main')
         );
-        allow create: if isSignedIn() && isValidId(docId) &&
-          isWorkspaceAdmin(workspaceId) &&
-          incoming().createdBy == request.auth.uid && (
-            (docId == 'admin_secrets' &&
-              incoming().keys().hasAll(['privateDatabaseSecrets', 'privateFilesSecrets', 'otherCloudDatabaseSecrets', 'otherCloudFilesSecrets', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-              incoming().keys().hasOnly(['privateDatabaseSecrets', 'privateFilesSecrets', 'otherCloudDatabaseSecrets', 'otherCloudFilesSecrets', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-              isValidStorageAdminSecrets(incoming())) ||
-            (docId == 'main' &&
-              incoming().keys().hasAll(['activeDatabaseProvider', 'activeFileProvider', 'databaseSyncMode', 'fileSyncMode', 'liveMirrorTarget', 'allowLanHttp', 'lanAllowlistHosts', 'privateDatabaseProfile', 'privateFilesProfile', 'otherCloudDatabaseProfile', 'otherCloudFilesProfile', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-              incoming().keys().hasOnly(['activeDatabaseProvider', 'activeFileProvider', 'databaseSyncMode', 'fileSyncMode', 'liveMirrorTarget', 'allowLanHttp', 'lanAllowlistHosts', 'privateDatabaseProfile', 'privateFilesProfile', 'otherCloudDatabaseProfile', 'otherCloudFilesProfile', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-              isValidStoragePublicConfig(incoming()))
-          );
-        allow update: if isSignedIn() && isValidId(docId) &&
-          isWorkspaceAdmin(workspaceId) &&
-          (!('createdBy' in existing()) || existing().createdBy == '' || incoming().createdBy == existing().createdBy) &&
-          (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt) && (
-            (docId == 'admin_secrets' &&
-              isValidStorageAdminSecrets(incoming()) &&
-              incoming().keys().hasOnly(['privateDatabaseSecrets', 'privateFilesSecrets', 'otherCloudDatabaseSecrets', 'otherCloudFilesSecrets', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt'])) ||
-            (docId == 'main' &&
-              isValidStoragePublicConfig(incoming()) &&
-              incoming().keys().hasOnly(['activeDatabaseProvider', 'activeFileProvider', 'databaseSyncMode', 'fileSyncMode', 'liveMirrorTarget', 'allowLanHttp', 'lanAllowlistHosts', 'privateDatabaseProfile', 'privateFilesProfile', 'otherCloudDatabaseProfile', 'otherCloudFilesProfile', 'updatedByName', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']))
-          );
-        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
 
       // --- WORKSPACE TRAIN MY AI LEARNING MEMORY & FEEDBACK ---
@@ -2080,7 +2047,7 @@ service cloud.firestore {
         );
         allow list: if isSignedIn() && (
           isHrOrAdmin(workspaceId) ||
-          (isActiveMember(workspaceId) && resource.data.get('createdBy', '') == request.auth.uid)
+          (isActiveMember(workspaceId) && resource.data.createdBy == request.auth.uid)
         );
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&

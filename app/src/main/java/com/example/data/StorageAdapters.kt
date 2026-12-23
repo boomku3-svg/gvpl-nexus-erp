@@ -45,8 +45,8 @@ object StorageAdapters {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(90, TimeUnit.SECONDS)
             .build()
     }
@@ -183,8 +183,14 @@ object StorageAdapters {
                     accessKeyId = accessKey,
                     secretAccessKey = secretKey
                 )
+                val targetUrl = UniversalStorageEngine.buildS3ObjectUrl(
+                    endpointBaseUrl = baseUrl,
+                    bucket = bucket,
+                    objectKey = "",
+                    queryString = query
+                )
                 val req = Request.Builder()
-                    .url("$baseUrl/${encodePathSegments(bucket)}?$query")
+                    .url(targetUrl)
                     .get()
                     .header("Host", signed.host)
                     .header("x-amz-date", signed.amzDate)
@@ -252,11 +258,15 @@ object StorageAdapters {
                         )
                         resp.code == 200 || resp.code == 207 -> {
                             val quota = UniversalStorageEngine.parseWebDavQuotaXml(body)
-                            val rootWritable = runCatching {
-                                val rootClean = StoragePathBuilder.sanitizeRootFolder(profile.rootPath)
+                            val rootClean = StoragePathBuilder.sanitizeRootFolder(profile.rootPath)
+                            val writeProbe = runCatching {
                                 ensureWebDavFolderPath(baseUrl, rootClean, profile, secrets)
-                                true
-                            }.getOrDefault(true)
+                            }
+                            val rootWritable = writeProbe.isSuccess
+                            val writeErrNote = writeProbe.exceptionOrNull()?.localizedMessage
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { " | Write probe: ${it.take(100)}" }
+                                .orEmpty()
                             val freeLabel = quota.availableBytes?.let { " | Free: ${GoogleDriveService.formatStorageBytes(it)}" }.orEmpty()
                             ConnectionTestResult(
                                 status = ConnectionProbeStatus.CONNECTED,
@@ -267,7 +277,7 @@ object StorageAdapters {
                                 totalBytes = if (quota.availableBytes != null && quota.usedBytes != null) {
                                     quota.availableBytes + quota.usedBytes
                                 } else null,
-                                message = "WebDAV connected in $latency ms$freeLabel",
+                                message = "WebDAV connected in $latency ms$freeLabel$writeErrNote",
                                 testedAt = nowIso()
                             )
                         }
@@ -332,10 +342,16 @@ object StorageAdapters {
         } catch (e: Exception) {
             val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             val rawMsg = e.localizedMessage.orEmpty()
-            val friendly = if (rawMsg.contains("CLEARTEXT", ignoreCase = true)) {
-                "Android OS blocked cleartext HTTP for raw IP. Use .local mDNS hostname (e.g. http://raspberrypi.local:8787) or HTTPS via Cloudflare Tunnel / Tailscale."
-            } else {
-                rawMsg.ifBlank { "Unable to reach server." }
+            val friendly = when {
+                rawMsg.contains("CLEARTEXT", ignoreCase = true) ->
+                    "Android OS blocked cleartext HTTP for this host. Check Allow LAN HTTP and network security settings or use HTTPS."
+                e is java.net.SocketTimeoutException || rawMsg.contains("timeout", ignoreCase = true) ->
+                    "Connection timed out waiting for server response (${rawMsg.ifBlank { "timeout" }})."
+                e is javax.net.ssl.SSLException || rawMsg.contains("cert", ignoreCase = true) || rawMsg.contains("ssl", ignoreCase = true) ->
+                    "SSL/TLS certificate verification failed: ${rawMsg.ifBlank { "untrusted certificate" }}"
+                e is java.net.UnknownHostException || e is java.net.ConnectException ->
+                    "Server unreachable (${e.javaClass.simpleName}): ${rawMsg.ifBlank { "unable to connect" }}"
+                else -> rawMsg.ifBlank { "Unable to reach server." }
             }
             ConnectionTestResult(
                 status = ConnectionProbeStatus.FAILED,
@@ -362,12 +378,27 @@ object StorageAdapters {
                 .apply { applyAuthAndCustomHeaders(this, profile, secrets) }
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful && resp.code != 405 && resp.code != 301 && resp.code != 302) {
+                if (resp.code == 409) {
+                    val verifyReq = Request.Builder()
+                        .url("$current/")
+                        .method("PROPFIND", ByteArray(0).toRequestBody(null))
+                        .header("Depth", "0")
+                        .apply { applyAuthAndCustomHeaders(this, profile, secrets) }
+                        .build()
+                    client.newCall(verifyReq).execute().use { verifyResp ->
+                        if (verifyResp.code == 401 || verifyResp.code == 403) {
+                            error("WebDAV folder auth failed (${verifyResp.code}) at $seg")
+                        }
+                        if (verifyResp.code !in listOf(200, 207)) {
+                            error("WebDAV folder conflict (MKCOL 409, PROPFIND ${verifyResp.code}) at $seg")
+                        }
+                    }
+                } else if (!resp.isSuccessful && resp.code != 405 && resp.code != 301 && resp.code != 302) {
                     val body = resp.body?.string().orEmpty()
                     if (resp.code == 401 || resp.code == 403) {
                         error("WebDAV folder auth failed (${resp.code}) at $seg")
                     }
-                    if (resp.code >= 400 && resp.code != 409) {
+                    if (resp.code >= 400) {
                         error("WebDAV MKCOL failed (${resp.code}) at $seg: ${body.take(120)}")
                     }
                 }
@@ -497,7 +528,11 @@ object StorageAdapters {
                         secretAccessKey = secretKey,
                         payloadBytes = bytes
                     )
-                    val targetUrl = "$baseUrl/${encodePathSegments(bucket)}/${encodePathSegments(fullTreePath)}"
+                    val targetUrl = UniversalStorageEngine.buildS3ObjectUrl(
+                        endpointBaseUrl = baseUrl,
+                        bucket = bucket,
+                        objectKey = fullTreePath
+                    )
                     val req = Request.Builder()
                         .url(targetUrl)
                         .put(bytes.toRequestBody(mimeType.toMediaTypeOrNull()))
@@ -669,13 +704,23 @@ object StorageAdapters {
                     accessKeyId = accessKey,
                     secretAccessKey = secretKey
                 )
+                val targetUrl = UniversalStorageEngine.buildS3ObjectUrl(
+                    endpointBaseUrl = baseUrl,
+                    bucket = bucket,
+                    objectKey = fullColPath
+                )
                 val req = Request.Builder()
-                    .url("$baseUrl/${encodePathSegments(bucket)}/${encodePathSegments(fullColPath)}")
+                    .url(targetUrl)
                     .get()
                     .header("Host", signed.host)
                     .header("x-amz-date", signed.amzDate)
                     .header("x-amz-content-sha256", signed.contentSha256)
                     .header("Authorization", signed.authorization)
+                    .apply {
+                        UniversalStorageEngine.parseCustomHeaders(secrets.customHeadersJson).forEach { (k, v) ->
+                            header(k, v)
+                        }
+                    }
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 404) null else if (!resp.isSuccessful) {

@@ -85,6 +85,8 @@ export const UniversalStorageManagerPanel: React.FC = () => {
     universalStorageSecrets,
     storageConnectionResults,
     testingStorageProfileId,
+    switchingStorageProvider,
+    storageLastDiagnostic,
     liveMirrorStatus,
     universalTransferProgress,
     offlineQueueItems,
@@ -92,6 +94,8 @@ export const UniversalStorageManagerPanel: React.FC = () => {
     migrationCheckpoint,
     migrationIntegrityReport,
     storageActivityFeed,
+    clearStorageDiagnostic,
+    retryLastStorageOperation,
     saveUniversalStorageSettings,
     testUniversalStorageConnection,
     activateDatabaseProvider,
@@ -135,13 +139,20 @@ export const UniversalStorageManagerPanel: React.FC = () => {
   const [previewedBundle, setPreviewedBundle] = useState<DecryptedStorageBundle | null>(null);
   const [applyingImport, setApplyingImport] = useState(false);
 
+  const hasDirtyConfigRef = useRef(false);
+  const hasDirtySecretsRef = useRef(false);
+
   useEffect(() => {
-    setDraftConfig(universalStorageConfig);
-    setAllowlistText(universalStorageConfig.lanAllowlistHosts.join(', '));
+    if (!hasDirtyConfigRef.current) {
+      setDraftConfig(universalStorageConfig);
+      setAllowlistText(universalStorageConfig.lanAllowlistHosts.join(', '));
+    }
   }, [universalStorageConfig]);
 
   useEffect(() => {
-    setDraftSecrets(universalStorageSecrets);
+    if (!hasDirtySecretsRef.current) {
+      setDraftSecrets(universalStorageSecrets);
+    }
   }, [universalStorageSecrets]);
 
   const isDbTab = activeTab === 'DATABASE';
@@ -164,6 +175,7 @@ export const UniversalStorageManagerPanel: React.FC = () => {
       : draftSecrets.privateFilesSecrets;
 
   const updateCurrentProfile = (updater: (p: StorageConnectionProfile) => StorageConnectionProfile) => {
+    hasDirtyConfigRef.current = true;
     setDraftConfig((prev) => {
       if (isDbTab && !isOtherCloud) {
         return { ...prev, privateDatabaseProfile: updater(prev.privateDatabaseProfile) };
@@ -179,6 +191,7 @@ export const UniversalStorageManagerPanel: React.FC = () => {
   };
 
   const updateCurrentSecrets = (updater: (s: StorageProfileSecrets) => StorageProfileSecrets) => {
+    hasDirtySecretsRef.current = true;
     setDraftSecrets((prev) => {
       if (isDbTab && !isOtherCloud) {
         return { ...prev, privateDatabaseSecrets: updater(prev.privateDatabaseSecrets) };
@@ -208,7 +221,7 @@ export const UniversalStorageManagerPanel: React.FC = () => {
   const cleanRoot = sanitizeRootFolder(currentProfile.rootPath);
   const starterKitText = buildSelfHostedGatewayStarterKit(currentProfile.rootPath);
 
-  const handleSaveProfile = async () => {
+  const handleSaveProfile = async (): Promise<boolean> => {
     const finalCfg: UniversalStoragePublicConfig = {
       ...draftConfig,
       lanAllowlistHosts: parseAllowlist(),
@@ -217,6 +230,12 @@ export const UniversalStorageManagerPanel: React.FC = () => {
     setSaving(true);
     try {
       await saveUniversalStorageSettings(finalCfg, isAdmin ? draftSecrets : undefined);
+      hasDirtyConfigRef.current = false;
+      hasDirtySecretsRef.current = false;
+      return true;
+    } catch {
+      // Error toast is already displayed by saveUniversalStorageSettings; keep draft inputs intact.
+      return false;
     } finally {
       setSaving(false);
     }
@@ -382,13 +401,20 @@ export const UniversalStorageManagerPanel: React.FC = () => {
                   <button
                     key={p.id}
                     type="button"
-                    disabled={!isAdmin}
+                    disabled={!isAdmin || switchingStorageProvider || Boolean(universalTransferProgress?.running)}
                     data-testid={`hotswap_db_${p.id.toLowerCase()}`}
                     onClick={() => {
                       if (p.id === 'PRIVATE_SERVER') setEditingTarget('PRIVATE_SERVER');
                       if (p.id === 'OTHER_CLOUD') setEditingTarget('OTHER_CLOUD');
                       const customCfg = p.id === 'FIREBASE_CUSTOM' ? getSavedBackupFirebaseConfig() : undefined;
-                      void activateDatabaseProvider(p.id, customCfg);
+                      const draftOverride =
+                        hasDirtyConfigRef.current || hasDirtySecretsRef.current
+                          ? {
+                              config: { ...draftConfig, lanAllowlistHosts: parseAllowlist() },
+                              secrets: isAdmin ? draftSecrets : undefined,
+                            }
+                          : undefined;
+                      void activateDatabaseProvider(p.id, customCfg, draftOverride);
                     }}
                     className={`p-2.5 rounded-md border text-left transition-colors ${
                       active
@@ -410,12 +436,19 @@ export const UniversalStorageManagerPanel: React.FC = () => {
                   <button
                     key={p.id}
                     type="button"
-                    disabled={!isAdmin}
+                    disabled={!isAdmin || switchingStorageProvider || Boolean(universalTransferProgress?.running)}
                     data-testid={`hotswap_files_${p.id.toLowerCase()}`}
                     onClick={() => {
                       if (p.id === 'PRIVATE_SERVER') setEditingTarget('PRIVATE_SERVER');
                       if (p.id === 'OTHER_CLOUD') setEditingTarget('OTHER_CLOUD');
-                      void activateFileProvider(p.id);
+                      const draftOverride =
+                        hasDirtyConfigRef.current || hasDirtySecretsRef.current
+                          ? {
+                              config: { ...draftConfig, lanAllowlistHosts: parseAllowlist() },
+                              secrets: isAdmin ? draftSecrets : undefined,
+                            }
+                          : undefined;
+                      void activateFileProvider(p.id, draftOverride);
                     }}
                     className={`p-2.5 rounded-md border text-left transition-colors ${
                       active
@@ -568,6 +601,7 @@ export const UniversalStorageManagerPanel: React.FC = () => {
               value={currentProfile.syncMode}
               onChange={(e) => {
                 const mode = e.target.value as StorageSyncMode;
+                hasDirtyConfigRef.current = true;
                 updateCurrentProfile((p) => ({ ...p, syncMode: mode }));
                 setDraftConfig((prev) => ({
                   ...prev,
@@ -625,7 +659,10 @@ export const UniversalStorageManagerPanel: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             <label className="space-y-1">
               <span className="font-medium text-[var(--gvpl-text-sec)] flex items-center gap-1">
-                <Lock className="w-3 h-3" /> Password / Bearer Token / API Key (Admin Vault)
+                <Lock className="w-3 h-3" />{' '}
+                {currentSecrets.passwordOrToken.trim()
+                  ? 'Password / API Token (Saved in Vault)'
+                  : 'Password / Bearer Token / API Key (Admin Vault)'}
               </span>
               <div className="flex items-center gap-1.5">
                 <input
@@ -707,6 +744,7 @@ export const UniversalStorageManagerPanel: React.FC = () => {
               checked={draftConfig.allowLanHttp || currentProfile.allowLanHttp}
               onChange={(e) => {
                 const checked = e.target.checked;
+                hasDirtyConfigRef.current = true;
                 setDraftConfig((prev) => ({ ...prev, allowLanHttp: checked }));
                 updateCurrentProfile((p) => ({ ...p, allowLanHttp: checked }));
               }}
@@ -725,8 +763,11 @@ export const UniversalStorageManagerPanel: React.FC = () => {
               type="text"
               disabled={!isAdmin}
               value={allowlistText}
-              onChange={(e) => setAllowlistText(e.target.value)}
-              placeholder="192.168.1.50, raspberrypi.local, gvpl-nas.local"
+              onChange={(e) => {
+                hasDirtyConfigRef.current = true;
+                setAllowlistText(e.target.value);
+              }}
+              placeholder="127.0.0.1, localhost, 192.168.1.50, raspberrypi.local"
               className="w-full px-2.5 py-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] font-mono"
             />
           </label>
@@ -779,11 +820,50 @@ export const UniversalStorageManagerPanel: React.FC = () => {
             </div>
           )}
 
+        {/* Categorized Diagnostic Card */}
+        {storageLastDiagnostic && (
+          <div
+            data-testid="universal_diagnostic_card"
+            className="p-3 rounded-md border border-rose-500/50 bg-rose-500/10 space-y-2 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <StatusBadge label={storageLastDiagnostic.title.toUpperCase()} />
+              <span className="font-mono text-[10px] text-[var(--gvpl-text-sec)]">
+                {storageLastDiagnostic.operationLabel} • {storageLastDiagnostic.timestamp}
+              </span>
+            </div>
+            <div className="font-medium text-rose-700 dark:text-rose-200">{storageLastDiagnostic.detail}</div>
+            <div className="text-[11px] text-[var(--gvpl-text)]">
+              <span className="font-semibold">Fix:</span> {storageLastDiagnostic.suggestedFix}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!isAdmin || saving || switchingStorageProvider || Boolean(universalTransferProgress?.running)}
+                onClick={retryLastStorageOperation}
+                data-testid="universal_diagnostic_retry_btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--gvpl-accent)] text-white font-semibold hover:opacity-95 disabled:opacity-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={clearStorageDiagnostic}
+                data-testid="universal_diagnostic_dismiss_btn"
+                className="px-3 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] font-semibold text-[var(--gvpl-text)]"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button
             type="button"
-            disabled={!isAdmin || isTestingThis}
+            disabled={!isAdmin || isTestingThis || switchingStorageProvider}
             onClick={() =>
               void testUniversalStorageConnection(
                 currentProfile,
@@ -802,7 +882,7 @@ export const UniversalStorageManagerPanel: React.FC = () => {
 
           <button
             type="button"
-            disabled={!isAdmin || saving}
+            disabled={!isAdmin || saving || switchingStorageProvider}
             onClick={() => void handleSaveProfile()}
             data-testid="universal_save_profile_btn"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[var(--gvpl-accent)] text-white font-semibold hover:opacity-95 disabled:opacity-50"
@@ -813,8 +893,12 @@ export const UniversalStorageManagerPanel: React.FC = () => {
 
           <button
             type="button"
-            disabled={!isAdmin || universalTransferProgress?.running}
-            onClick={() => void runTwoWayStorageSync('PUSH', isOtherCloud, false)}
+            disabled={!isAdmin || saving || switchingStorageProvider || Boolean(universalTransferProgress?.running)}
+            onClick={() => {
+              void handleSaveProfile().then((ok) => {
+                if (ok) void runTwoWayStorageSync('PUSH', isOtherCloud, false);
+              });
+            }}
             data-testid="universal_push_sync_btn"
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-indigo-500/40 bg-[var(--gvpl-card)] font-semibold text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/10 disabled:opacity-50"
           >
@@ -824,8 +908,12 @@ export const UniversalStorageManagerPanel: React.FC = () => {
 
           <button
             type="button"
-            disabled={!isAdmin || universalTransferProgress?.running}
-            onClick={() => void runTwoWayStorageSync('PULL', isOtherCloud, false)}
+            disabled={!isAdmin || saving || switchingStorageProvider || Boolean(universalTransferProgress?.running)}
+            onClick={() => {
+              void handleSaveProfile().then((ok) => {
+                if (ok) void runTwoWayStorageSync('PULL', isOtherCloud, false);
+              });
+            }}
             data-testid="universal_pull_sync_btn"
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-amber-500/40 bg-[var(--gvpl-card)] font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 disabled:opacity-50"
           >
@@ -1264,6 +1352,8 @@ export const UniversalStorageManagerPanel: React.FC = () => {
                   setApplyingImport(true);
                   void applyImportedStorageConfigBundle(previewedBundle)
                     .then(() => {
+                      hasDirtyConfigRef.current = false;
+                      hasDirtySecretsRef.current = false;
                       setPendingImportJson(null);
                       setPreviewedBundle(null);
                       setImportPassphrase('');

@@ -1,7 +1,11 @@
 import {
+  normalizeAdminStorageSecrets,
+  normalizePublicStorageConfig,
   type MigrationCheckpoint,
   type OfflineStorageQueueItem,
   type StorageActivityEntry,
+  type UniversalStorageAdminSecrets,
+  type UniversalStoragePublicConfig,
 } from './universalStorageEngine';
 
 const QUEUE_STORAGE_KEY = 'gvpl_offline_storage_queue_enc_v1';
@@ -9,6 +13,8 @@ const QUEUE_KEY_SEED = 'gvpl_offline_queue_seed_v1';
 const CHECKPOINT_KEY = 'gvpl_migration_checkpoint_v1';
 const ACTIVITY_RING_KEY = 'gvpl_storage_activity_ring_v1';
 const MIRROR_FAIL_STREAK_KEY = 'gvpl_mirror_fail_streak_v1';
+const CACHE_CONFIG_KEY = 'gvpl_storage_config_cache_enc_v1';
+const CACHE_SECRETS_KEY = 'gvpl_storage_secrets_cache_enc_v1';
 const MAX_QUEUE_ITEMS = 60;
 const MAX_QUEUE_TOTAL_CHARS = 18 * 1024 * 1024;
 const MAX_ACTIVITY_ENTRIES = 50;
@@ -81,11 +87,13 @@ async function encryptQueueJsonWeb(plainText: string): Promise<string> {
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const ivCopy = new Uint8Array(iv.byteLength);
   ivCopy.set(iv);
-  const plainBytes = new TextEncoder().encode(plainText);
+  const plainRaw = new TextEncoder().encode(plainText);
+  const plainBytes = new Uint8Array(plainRaw.byteLength);
+  plainBytes.set(plainRaw);
   const ctBuf = await globalThis.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: ivCopy.buffer, tagLength: 128 },
     key,
-    plainBytes
+    plainBytes.buffer
   );
   return JSON.stringify({
     v: 1,
@@ -228,4 +236,42 @@ export function uint8ArrayToBase64Web(bytes: Uint8Array): string {
 
 export function base64ToUint8ArrayWeb(b64: string): Uint8Array {
   return b64ToBytes(b64);
+}
+
+export async function saveCachedStorageConfigWeb(config: UniversalStoragePublicConfig): Promise<void> {
+  const encrypted = await encryptQueueJsonWeb(JSON.stringify(normalizePublicStorageConfig(config)));
+  safeSetLocalStorage(CACHE_CONFIG_KEY, encrypted);
+}
+
+export async function loadCachedStorageConfigWeb(): Promise<UniversalStoragePublicConfig | null> {
+  const raw = safeGetLocalStorage(CACHE_CONFIG_KEY);
+  if (!raw) return null;
+  const plain = await decryptQueueJsonWeb(raw);
+  if (!plain) return null;
+  try {
+    return normalizePublicStorageConfig(JSON.parse(plain) as Partial<UniversalStoragePublicConfig>);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedStorageSecretsWeb(secrets: UniversalStorageAdminSecrets): Promise<void> {
+  const encrypted = await encryptQueueJsonWeb(JSON.stringify(normalizeAdminStorageSecrets(secrets)));
+  safeSetLocalStorage(CACHE_SECRETS_KEY, encrypted);
+}
+
+export async function loadCachedStorageSecretsWeb(): Promise<UniversalStorageAdminSecrets | null> {
+  const raw = safeGetLocalStorage(CACHE_SECRETS_KEY);
+  if (!raw) return null;
+  const plain = await decryptQueueJsonWeb(raw);
+  if (!plain) return null;
+  try {
+    return normalizeAdminStorageSecrets(JSON.parse(plain) as Partial<UniversalStorageAdminSecrets>);
+  } catch {
+    return null;
+  }
+}
+
+export function clearCachedStorageSecretsWeb(): void {
+  safeRemoveLocalStorage(CACHE_SECRETS_KEY);
 }

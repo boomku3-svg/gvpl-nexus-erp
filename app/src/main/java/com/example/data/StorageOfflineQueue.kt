@@ -27,6 +27,8 @@ import javax.crypto.spec.SecretKeySpec
 object StorageOfflineQueue {
     private const val KEYSTORE_ALIAS = "gvpl_offline_queue_aes_v1"
     private const val QUEUE_FILE_NAME = "gvpl_offline_storage_queue_v1.enc"
+    private const val CACHE_CONFIG_FILE_NAME = "gvpl_storage_config_cache_v1.enc"
+    private const val CACHE_SECRETS_FILE_NAME = "gvpl_storage_secrets_cache_v1.enc"
     private const val PREFS_NAME = "gvpl_universal_storage_local_v1"
     private const val PREF_FALLBACK_KEY = "queue_aes_seed_b64"
     private const val PREF_CHECKPOINT = "migration_checkpoint_v1"
@@ -209,4 +211,42 @@ object StorageOfflineQueue {
 
     fun nowTimestamp(): String =
         SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.US).format(Date())
+
+    // -------------------------------------------------------------------------
+    // Encrypted Local Cache for Storage Config & Admin Secrets Vault
+    // -------------------------------------------------------------------------
+    fun saveCachedStorageConfig(context: Context, config: UniversalStoragePublicConfig) = synchronized(lock) {
+        val file = File(context.applicationContext.filesDir, CACHE_CONFIG_FILE_NAME)
+        val encrypted = encryptText(context, UniversalStorageEngine.publicConfigToJson(config).toString())
+        file.writeText(encrypted, Charsets.UTF_8)
+    }
+
+    fun loadCachedStorageConfig(context: Context): UniversalStoragePublicConfig? = synchronized(lock) {
+        val file = File(context.applicationContext.filesDir, CACHE_CONFIG_FILE_NAME)
+        if (!file.exists()) return@synchronized null
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@synchronized null
+        val plain = decryptText(context, raw) ?: return@synchronized null
+        val obj = runCatching { JSONObject(plain) }.getOrNull() ?: return@synchronized null
+        UniversalStorageEngine.publicConfigFromJson(obj)
+    }
+
+    fun saveCachedStorageSecrets(context: Context, secrets: UniversalStorageAdminSecrets) = synchronized(lock) {
+        val file = File(context.applicationContext.filesDir, CACHE_SECRETS_FILE_NAME)
+        val encrypted = encryptText(context, UniversalStorageEngine.adminSecretsToJson(secrets).toString())
+        file.writeText(encrypted, Charsets.UTF_8)
+    }
+
+    fun loadCachedStorageSecrets(context: Context): UniversalStorageAdminSecrets? = synchronized(lock) {
+        val file = File(context.applicationContext.filesDir, CACHE_SECRETS_FILE_NAME)
+        if (!file.exists()) return@synchronized null
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@synchronized null
+        val plain = decryptText(context, raw) ?: return@synchronized null
+        val obj = runCatching { JSONObject(plain) }.getOrNull() ?: return@synchronized null
+        UniversalStorageEngine.adminSecretsFromJson(obj)
+    }
+
+    fun clearCachedStorageSecrets(context: Context) = synchronized(lock) {
+        val file = File(context.applicationContext.filesDir, CACHE_SECRETS_FILE_NAME)
+        if (file.exists()) file.delete()
+    }
 }

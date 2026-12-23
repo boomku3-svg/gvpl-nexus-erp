@@ -209,10 +209,12 @@ import {
   STORAGE_CONFIG_PUBLIC_DOC,
   STORAGE_CONFIG_SECRETS_DOC,
   buildUniversalAttachmentString,
+  classifyStorageErrorWeb,
   createDefaultAdminStorageSecrets,
   createDefaultPublicStorageConfig,
   decryptStorageConfigBundleWeb,
   encryptStorageConfigBundleWeb,
+  mergePreservingMaskedSecretsWeb,
   sha256HexWeb,
   type ConnectionTestResult,
   type DatabaseProviderType,
@@ -227,6 +229,7 @@ import {
   type StorageActivityEntry,
   type StorageActivityTone,
   type StorageConnectionProfile,
+  type StorageDiagnosticError,
   type StorageDomainCategory,
   type StorageProfileSecrets,
   type StorageSyncMode,
@@ -245,14 +248,19 @@ import {
 import {
   appendLocalStorageActivityWeb,
   base64ToUint8ArrayWeb,
+  clearCachedStorageSecretsWeb,
   clearMigrationCheckpointWeb,
   enqueueOfflineQueueItemWeb,
   getLocalStorageActivitiesWeb,
   getMigrationCheckpointWeb,
   getOfflineQueueItemsWeb,
   isMirrorInFailureStateWeb,
+  loadCachedStorageConfigWeb,
+  loadCachedStorageSecretsWeb,
   markOfflineQueueRetryFailedWeb,
   removeOfflineQueueItemWeb,
+  saveCachedStorageConfigWeb,
+  saveCachedStorageSecretsWeb,
   saveMigrationCheckpointWeb,
   setMirrorInFailureStateWeb,
   uint8ArrayToBase64Web,
@@ -579,6 +587,8 @@ interface ErpContextValue {
   universalStorageSecrets: UniversalStorageAdminSecrets;
   storageConnectionResults: Record<string, ConnectionTestResult>;
   testingStorageProfileId: string | null;
+  switchingStorageProvider: boolean;
+  storageLastDiagnostic: StorageDiagnosticError | null;
   liveMirrorStatus: LiveMirrorStatus;
   universalTransferProgress: StorageTransferProgress | null;
   offlineQueueItems: OfflineStorageQueueItem[];
@@ -586,6 +596,8 @@ interface ErpContextValue {
   migrationCheckpoint: MigrationCheckpoint | null;
   migrationIntegrityReport: MigrationIntegrityReport | null;
   storageActivityFeed: StorageActivityEntry[];
+  clearStorageDiagnostic: () => void;
+  retryLastStorageOperation: () => void;
   saveUniversalStorageSettings: (
     config: UniversalStoragePublicConfig,
     secrets?: UniversalStorageAdminSecrets
@@ -599,9 +611,13 @@ interface ErpContextValue {
   ) => Promise<ConnectionTestResult>;
   activateDatabaseProvider: (
     provider: DatabaseProviderType,
-    customCfg?: FirebaseWebConfig
+    customCfg?: FirebaseWebConfig,
+    draftOverride?: { config?: UniversalStoragePublicConfig; secrets?: UniversalStorageAdminSecrets }
   ) => Promise<void>;
-  activateFileProvider: (provider: FileProviderType) => Promise<void>;
+  activateFileProvider: (
+    provider: FileProviderType,
+    draftOverride?: { config?: UniversalStoragePublicConfig; secrets?: UniversalStorageAdminSecrets }
+  ) => Promise<void>;
   runTwoWayStorageSync: (
     direction: 'PUSH' | 'PULL',
     isOtherCloud?: boolean,
@@ -1139,7 +1155,7 @@ function parseUniversalPublicStorageConfig(raw: Record<string, unknown> | undefi
     allowLanHttp: Boolean(raw.allowLanHttp),
     lanAllowlistHosts: Array.isArray(raw.lanAllowlistHosts)
       ? (raw.lanAllowlistHosts as unknown[]).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 30)
-      : [],
+      : [...def.lanAllowlistHosts],
     privateDatabaseProfile: parseStorageProfileDoc(raw.privateDatabaseProfile, def.privateDatabaseProfile),
     privateFilesProfile: parseStorageProfileDoc(raw.privateFilesProfile, def.privateFilesProfile),
     otherCloudDatabaseProfile: parseStorageProfileDoc(raw.otherCloudDatabaseProfile, def.otherCloudDatabaseProfile),
@@ -1307,6 +1323,26 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [storageConnectionResults, setStorageConnectionResults] = useState<Record<string, ConnectionTestResult>>({});
   const [testingStorageProfileId, setTestingStorageProfileId] = useState<string | null>(null);
+  const [switchingStorageProvider, setSwitchingStorageProvider] = useState(false);
+  const switchingStorageRef = useRef(false);
+  const [storageLastDiagnostic, setStorageLastDiagnostic] = useState<StorageDiagnosticError | null>(null);
+  const lastFailedStorageRetryRef = useRef<(() => Promise<unknown>) | null>(null);
+  const hasLoadedCachedConfigRef = useRef(false);
+  const hasCloudPublicSnapshotRef = useRef(false);
+  const hasLoadedCachedSecretsRef = useRef(false);
+  const hasCloudSecretsSnapshotRef = useRef(false);
+
+  const clearStorageDiagnostic = useCallback(() => {
+    setStorageLastDiagnostic(null);
+  }, []);
+
+  const retryLastStorageOperation = useCallback(() => {
+    const retryFn = lastFailedStorageRetryRef.current;
+    if (!retryFn) return;
+    setStorageLastDiagnostic(null);
+    void retryFn().catch(() => {});
+  }, []);
+
   const [liveMirrorStatus, setLiveMirrorStatus] = useState<LiveMirrorStatus>({
     pendingCount: 0,
     lastMirrorAt: '',
@@ -1332,6 +1368,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let active = true;
     void getOfflineQueueItemsWeb().then((items) => {
       if (active) setOfflineQueueItems(items);
+    });
+    void loadCachedStorageConfigWeb().then((cachedCfg) => {
+      if (!active || !cachedCfg || hasCloudPublicSnapshotRef.current) return;
+      hasLoadedCachedConfigRef.current = true;
+      setUniversalStorageConfig(cachedCfg);
     });
     return () => {
       active = false;
@@ -2076,8 +2117,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, STORAGE_CONFIG_COLLECTION, STORAGE_CONFIG_PUBLIC_DOC),
           (snap) => {
             if (snap.exists()) {
-              setUniversalStorageConfig(parseUniversalPublicStorageConfig(snap.data() as Record<string, unknown>));
-            } else {
+              hasCloudPublicSnapshotRef.current = true;
+              const parsed = parseUniversalPublicStorageConfig(snap.data() as Record<string, unknown>);
+              setUniversalStorageConfig(parsed);
+              void saveCachedStorageConfigWeb(parsed);
+            } else if (!hasLoadedCachedConfigRef.current) {
               setUniversalStorageConfig(createDefaultPublicStorageConfig());
             }
             recordSyncOk(STORAGE_CONFIG_COLLECTION);
@@ -2181,9 +2225,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Admin-only listener for storage_config/admin_secrets (private server tokens, passwords & S3 secret keys)
   useEffect(() => {
     if (!handles || !user || accessStatus !== 'ACTIVE' || !isAdmin) {
+      hasCloudSecretsSnapshotRef.current = false;
+      hasLoadedCachedSecretsRef.current = false;
+      clearCachedStorageSecretsWeb();
       setUniversalStorageSecrets(createDefaultAdminStorageSecrets());
       return;
     }
+    let active = true;
+    void loadCachedStorageSecretsWeb().then((cached) => {
+      if (!active || !cached || hasCloudSecretsSnapshotRef.current) return;
+      hasLoadedCachedSecretsRef.current = true;
+      setUniversalStorageSecrets(cached);
+    });
     const secRef = doc(
       handles.db,
       'workspaces',
@@ -2195,16 +2248,24 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       secRef,
       (snap) => {
         if (snap.exists()) {
-          setUniversalStorageSecrets(parseUniversalAdminStorageSecrets(snap.data() as Record<string, unknown>));
-        } else {
+          hasCloudSecretsSnapshotRef.current = true;
+          const parsed = parseUniversalAdminStorageSecrets(snap.data() as Record<string, unknown>);
+          setUniversalStorageSecrets(parsed);
+          void saveCachedStorageSecretsWeb(parsed);
+        } else if (!hasLoadedCachedSecretsRef.current) {
           setUniversalStorageSecrets(createDefaultAdminStorageSecrets());
         }
       },
       () => {
-        setUniversalStorageSecrets(createDefaultAdminStorageSecrets());
+        if (!hasLoadedCachedSecretsRef.current) {
+          setUniversalStorageSecrets(createDefaultAdminStorageSecrets());
+        }
       }
     );
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [handles, user, accessStatus, isAdmin]);
   const isProtectedOwnerMember = useCallback(
     (m: WorkspaceMember): boolean =>
@@ -2961,18 +3022,22 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     config: UniversalStoragePublicConfig,
     secrets?: UniversalStorageAdminSecrets
   ): Promise<void> => {
+    lastFailedStorageRetryRef.current = () => saveUniversalStorageSettings(config, secrets);
+    setStorageLastDiagnostic(null);
     if (!handles || !user) {
       const msg = 'Not connected to GVPL Cloud. Please sign in and retry.';
+      setStorageLastDiagnostic(classifyStorageErrorWeb('Save Storage Profile', msg));
       notify(msg, 'error');
       throw new Error(msg);
     }
     if (!isAdmin) {
       const msg = 'Only GVPL Workspace Administrators can modify Universal Storage settings.';
+      setStorageLastDiagnostic(classifyStorageErrorWeb('Save Storage Profile', msg));
       notify(msg, 'error');
       throw new Error(msg);
     }
     const actorName = currentMember?.displayName || user.displayName || 'GVPL Admin';
-    const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+    const membersList = Array.from(new Set([user.uid, ...activeMemberUids].filter(Boolean))).slice(0, 95);
     try {
       const pubRef = doc(
         handles.db,
@@ -2981,7 +3046,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         STORAGE_CONFIG_COLLECTION,
         STORAGE_CONFIG_PUBLIC_DOC
       );
-      const existingPub = await getDoc(pubRef);
+      const existingPub = await getDocFromServer(pubRef).catch(() => getDoc(pubRef));
       const pubPayload: Record<string, unknown> = {
         activeDatabaseProvider: config.activeDatabaseProvider,
         activeFileProvider: config.activeFileProvider,
@@ -2999,7 +3064,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAt: serverTimestamp(),
       };
       if (existingPub.exists()) {
-        await updateDoc(pubRef, pubPayload);
+        const existingData = existingPub.data() as Record<string, unknown> | undefined;
+        const patch: Record<string, unknown> = { ...pubPayload };
+        if (!existingData?.createdBy) {
+          patch.createdBy = user.uid;
+        }
+        if (!existingData?.createdAt) {
+          patch.createdAt = serverTimestamp();
+        }
+        await updateDoc(pubRef, patch);
       } else {
         await setDoc(pubRef, {
           ...pubPayload,
@@ -3007,6 +3080,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           createdAt: serverTimestamp(),
         });
       }
+
+      hasCloudPublicSnapshotRef.current = true;
+      setUniversalStorageConfig(config);
+      void saveCachedStorageConfigWeb(config);
 
       if (secrets) {
         const secRef = doc(
@@ -3021,18 +3098,34 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           secretAccessKey: s.secretAccessKey.trim().slice(0, 512),
           customHeadersJson: s.customHeadersJson.trim().slice(0, 2000) || '{}',
         });
-        const existingSec = await getDoc(secRef);
+        const existingSec = await getDocFromServer(secRef).catch(() => getDoc(secRef));
+        const serverBaseline = existingSec.exists()
+          ? parseUniversalAdminStorageSecrets(existingSec.data() as Record<string, unknown>)
+          : universalStorageSecretsRef.current;
+        const mergedSecrets = mergePreservingMaskedSecretsWeb(
+          secrets,
+          serverBaseline,
+          !hasCloudSecretsSnapshotRef.current
+        );
         const secPayload: Record<string, unknown> = {
-          privateDatabaseSecrets: cleanSec(secrets.privateDatabaseSecrets),
-          privateFilesSecrets: cleanSec(secrets.privateFilesSecrets),
-          otherCloudDatabaseSecrets: cleanSec(secrets.otherCloudDatabaseSecrets),
-          otherCloudFilesSecrets: cleanSec(secrets.otherCloudFilesSecrets),
+          privateDatabaseSecrets: cleanSec(mergedSecrets.privateDatabaseSecrets),
+          privateFilesSecrets: cleanSec(mergedSecrets.privateFilesSecrets),
+          otherCloudDatabaseSecrets: cleanSec(mergedSecrets.otherCloudDatabaseSecrets),
+          otherCloudFilesSecrets: cleanSec(mergedSecrets.otherCloudFilesSecrets),
           updatedByName: actorName.slice(0, 120),
           memberUids: membersList,
           updatedAt: serverTimestamp(),
         };
         if (existingSec.exists()) {
-          await updateDoc(secRef, secPayload);
+          const existingSecData = existingSec.data() as Record<string, unknown> | undefined;
+          const secPatch: Record<string, unknown> = { ...secPayload };
+          if (!existingSecData?.createdBy) {
+            secPatch.createdBy = user.uid;
+          }
+          if (!existingSecData?.createdAt) {
+            secPatch.createdAt = serverTimestamp();
+          }
+          await updateDoc(secRef, secPatch);
         } else {
           await setDoc(secRef, {
             ...secPayload,
@@ -3040,8 +3133,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             createdAt: serverTimestamp(),
           });
         }
+        hasCloudSecretsSnapshotRef.current = true;
+        setUniversalStorageSecrets(mergedSecrets);
+        void saveCachedStorageSecretsWeb(mergedSecrets);
       }
 
+      setStorageLastDiagnostic(null);
       recordStorageActivityWeb({
         actionTag: 'SETTINGS_SAVED',
         targetLabel: 'Universal Storage',
@@ -3051,6 +3148,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify('Universal Multi-Storage settings saved.', 'success');
     } catch (err) {
       const msg = formatCloudError(err, 'Failed to save Universal Multi-Storage settings.');
+      setStorageLastDiagnostic(classifyStorageErrorWeb('Save Storage Profile', msg));
       notify(msg, 'error');
       throw new Error(msg);
     }
@@ -3111,15 +3209,35 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lanAllowlist: string[],
     isOtherCloud = false
   ): Promise<ConnectionTestResult> => {
+    lastFailedStorageRetryRef.current = () =>
+      testUniversalStorageConnection(profile, secrets, globalAllowLanHttp, lanAllowlist, isOtherCloud);
+    setStorageLastDiagnostic(null);
     setTestingStorageProfileId(profile.id);
     try {
       const res = await testStorageConnectionWeb(profile, secrets, globalAllowLanHttp, lanAllowlist, isOtherCloud);
       setStorageConnectionResults((prev) => ({ ...prev, [profile.id]: res }));
+      if (res.status !== 'CONNECTED') {
+        setStorageLastDiagnostic(classifyStorageErrorWeb(`Test Live Connection (${profile.label})`, res.message));
+      }
       notify(res.message, res.status === 'CONNECTED' ? 'success' : 'error');
       if (res.status === 'CONNECTED' && offlineQueueRef.current.length > 0) {
         void flushOfflineStorageQueue(false);
       }
       return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Live connection probe failed.';
+      setStorageLastDiagnostic(classifyStorageErrorWeb(`Test Live Connection (${profile.label})`, msg));
+      notify(msg, 'error');
+      return {
+        status: 'FAILED',
+        latencyMs: 0,
+        canRead: false,
+        canWrite: false,
+        freeBytes: null,
+        totalBytes: null,
+        message: msg,
+        testedAt: new Date().toISOString(),
+      };
     } finally {
       setTestingStorageProfileId(null);
     }
@@ -3127,105 +3245,84 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const activateDatabaseProvider = async (
     provider: DatabaseProviderType,
-    customCfg?: FirebaseWebConfig
+    customCfg?: FirebaseWebConfig,
+    draftOverride?: { config?: UniversalStoragePublicConfig; secrets?: UniversalStorageAdminSecrets }
   ): Promise<void> => {
     if (!isAdmin) {
       notify('Only GVPL Admin can hot-swap the active Database provider.', 'error');
       return;
     }
-    const cfg = universalStorageConfigRef.current;
-    const secs = universalStorageSecretsRef.current;
-    if (provider === 'FIREBASE_PRIMARY') {
-      const primarySnap = getPrimarySnapshotConfig();
-      setActiveStorageProfile('PRIMARY');
-      if (primarySnap) {
-        await configureFirebase(primarySnap);
-      }
-      await saveUniversalStorageSettings({
-        ...cfg,
-        activeDatabaseProvider: 'FIREBASE_PRIMARY',
-        databaseSyncMode: 'ACTIVE_PRIMARY',
-      });
-      recordStorageActivityWeb({
-        actionTag: 'SWITCH',
-        targetLabel: 'Firebase Primary',
-        summary: 'Hot-swapped active Database to Primary Firebase',
-        tone: 'SUCCESS',
-      });
-      notify('Hot-swapped active Database to Primary Firebase. Google Sign-In & Gemini AI stay active.', 'success');
-      return;
-    }
-    if (provider === 'FIREBASE_CUSTOM') {
-      if (!customCfg?.projectId?.trim() || !customCfg?.apiKey?.trim()) {
-        notify('Enter Custom Firebase Project ID & API Key first.', 'error');
+    if (switchingStorageRef.current || universalTransferProgress?.running) return;
+    lastFailedStorageRetryRef.current = () => activateDatabaseProvider(provider, customCfg, draftOverride);
+    setStorageLastDiagnostic(null);
+    switchingStorageRef.current = true;
+    setSwitchingStorageProvider(true);
+    try {
+      const cfg = draftOverride?.config || universalStorageConfigRef.current;
+      const secs = draftOverride?.secrets || universalStorageSecretsRef.current;
+      if (provider === 'FIREBASE_PRIMARY') {
+        await saveUniversalStorageSettings(
+          {
+            ...cfg,
+            activeDatabaseProvider: 'FIREBASE_PRIMARY',
+            databaseSyncMode: 'ACTIVE_PRIMARY',
+          },
+          draftOverride?.secrets
+        );
+        const primarySnap = getPrimarySnapshotConfig();
+        setActiveStorageProfile('PRIMARY');
+        if (primarySnap) {
+          await configureFirebase(primarySnap);
+        }
+        recordStorageActivityWeb({
+          actionTag: 'SWITCH',
+          targetLabel: 'Firebase Primary',
+          summary: 'Hot-swapped active Database to Primary Firebase',
+          tone: 'SUCCESS',
+        });
+        notify('Hot-swapped active Database to Primary Firebase. Google Sign-In & Gemini AI stay active.', 'success');
         return;
       }
-      if (firebaseConfig && isPrimaryGvplDatabase(firebaseConfig.projectId)) {
-        savePrimarySnapshotConfig(firebaseConfig);
+      if (provider === 'FIREBASE_CUSTOM') {
+        if (!customCfg?.projectId?.trim() || !customCfg?.apiKey?.trim()) {
+          const msg = 'Enter Custom Firebase Project ID & API Key first.';
+          setStorageLastDiagnostic(classifyStorageErrorWeb('Switch Custom Firebase', msg));
+          notify(msg, 'error');
+          return;
+        }
+        if (firebaseConfig && isPrimaryGvplDatabase(firebaseConfig.projectId)) {
+          savePrimarySnapshotConfig(firebaseConfig);
+        }
+        await testSecondaryFirebaseConnection(customCfg);
+        saveBackupFirebaseConfig(customCfg);
+        await saveUniversalStorageSettings(
+          {
+            ...cfg,
+            activeDatabaseProvider: 'FIREBASE_CUSTOM',
+            databaseSyncMode: 'ACTIVE_PRIMARY',
+          },
+          draftOverride?.secrets
+        );
+        setActiveStorageProfile('CUSTOM_BACKUP');
+        await configureFirebase({
+          ...customCfg,
+          authDomain: (customCfg.authDomain || `${customCfg.projectId.trim()}.firebaseapp.com`).trim(),
+          storageBucket: (customCfg.storageBucket || `${customCfg.projectId.trim()}.firebasestorage.app`).trim(),
+          databaseId: customCfg.databaseId?.trim() || '(default)',
+        });
+        recordStorageActivityWeb({
+          actionTag: 'SWITCH',
+          targetLabel: customCfg.projectId,
+          summary: `Hot-swapped active Database to Custom Backup Firebase (${customCfg.projectId})`,
+          tone: 'SUCCESS',
+        });
+        notify(`Hot-swapped active Database to Custom Firebase (${customCfg.projectId}).`, 'success');
+        return;
       }
-      await testSecondaryFirebaseConnection(customCfg);
-      saveBackupFirebaseConfig(customCfg);
-      setActiveStorageProfile('CUSTOM_BACKUP');
-      await configureFirebase({
-        ...customCfg,
-        authDomain: (customCfg.authDomain || `${customCfg.projectId.trim()}.firebaseapp.com`).trim(),
-        storageBucket: (customCfg.storageBucket || `${customCfg.projectId.trim()}.firebasestorage.app`).trim(),
-        databaseId: customCfg.databaseId?.trim() || '(default)',
-      });
-      await saveUniversalStorageSettings({
-        ...cfg,
-        activeDatabaseProvider: 'FIREBASE_CUSTOM',
-        databaseSyncMode: 'ACTIVE_PRIMARY',
-      });
-      recordStorageActivityWeb({
-        actionTag: 'SWITCH',
-        targetLabel: customCfg.projectId,
-        summary: `Hot-swapped active Database to Custom Backup Firebase (${customCfg.projectId})`,
-        tone: 'SUCCESS',
-      });
-      notify(`Hot-swapped active Database to Custom Firebase (${customCfg.projectId}).`, 'success');
-      return;
-    }
 
-    const isOther = provider === 'OTHER_CLOUD';
-    const profile = isOther ? cfg.otherCloudDatabaseProfile : cfg.privateDatabaseProfile;
-    const sec = isOther ? secs.otherCloudDatabaseSecrets : secs.privateDatabaseSecrets;
-    const probe = await testUniversalStorageConnection(
-      profile,
-      sec,
-      cfg.allowLanHttp,
-      cfg.lanAllowlistHosts,
-      isOther
-    );
-    if (probe.status !== 'CONNECTED') {
-      notify(`Cannot switch Database: ${probe.message}`, 'error');
-      return;
-    }
-    await saveUniversalStorageSettings({
-      ...cfg,
-      activeDatabaseProvider: provider,
-      databaseSyncMode: 'ACTIVE_PRIMARY',
-    });
-    recordStorageActivityWeb({
-      actionTag: 'SWITCH',
-      targetLabel: profile.label,
-      summary: `Hot-swapped active Database to ${profile.label} (${provider})`,
-      tone: 'SUCCESS',
-    });
-    notify(`Hot-swapped active Database to ${profile.label}. Google Sign-In & Gemini AI stay active.`, 'success');
-  };
-
-  const activateFileProvider = async (provider: FileProviderType): Promise<void> => {
-    if (!isAdmin) {
-      notify('Only GVPL Admin can hot-swap the active File Vault provider.', 'error');
-      return;
-    }
-    const cfg = universalStorageConfigRef.current;
-    const secs = universalStorageSecretsRef.current;
-    if (provider !== 'GOOGLE_DRIVE') {
       const isOther = provider === 'OTHER_CLOUD';
-      const profile = isOther ? cfg.otherCloudFilesProfile : cfg.privateFilesProfile;
-      const sec = isOther ? secs.otherCloudFilesSecrets : secs.privateFilesSecrets;
+      const profile = isOther ? cfg.otherCloudDatabaseProfile : cfg.privateDatabaseProfile;
+      const sec = isOther ? secs.otherCloudDatabaseSecrets : secs.privateDatabaseSecrets;
       const probe = await testUniversalStorageConnection(
         profile,
         sec,
@@ -3234,22 +3331,91 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isOther
       );
       if (probe.status !== 'CONNECTED') {
-        notify(`Cannot switch File Vault: ${probe.message}`, 'error');
+        setStorageLastDiagnostic(classifyStorageErrorWeb(`Activate ${provider}`, probe.message));
+        notify(`Cannot switch Database: ${probe.message}`, 'error');
         return;
       }
+      await saveUniversalStorageSettings(
+        {
+          ...cfg,
+          activeDatabaseProvider: provider,
+          databaseSyncMode: 'ACTIVE_PRIMARY',
+        },
+        draftOverride?.secrets
+      );
+      recordStorageActivityWeb({
+        actionTag: 'SWITCH',
+        targetLabel: profile.label,
+        summary: `Hot-swapped active Database to ${profile.label} (${provider})`,
+        tone: 'SUCCESS',
+      });
+      notify(`Hot-swapped active Database to ${profile.label}. Google Sign-In & Gemini AI stay active.`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed switching Database provider.';
+      setStorageLastDiagnostic(classifyStorageErrorWeb(`Switch Database (${provider})`, msg));
+      notify(msg, 'error');
+    } finally {
+      switchingStorageRef.current = false;
+      setSwitchingStorageProvider(false);
     }
-    await saveUniversalStorageSettings({
-      ...cfg,
-      activeFileProvider: provider,
-      fileSyncMode: 'ACTIVE_PRIMARY',
-    });
-    recordStorageActivityWeb({
-      actionTag: 'SWITCH',
-      targetLabel: provider,
-      summary: `Hot-swapped active File Vault to ${provider}`,
-      tone: 'SUCCESS',
-    });
-    notify(`Hot-swapped File Vault to ${provider}. All future PDFs & MTCs save inside GVPL_ERP/ tree folders.`, 'success');
+  };
+
+  const activateFileProvider = async (
+    provider: FileProviderType,
+    draftOverride?: { config?: UniversalStoragePublicConfig; secrets?: UniversalStorageAdminSecrets }
+  ): Promise<void> => {
+    if (!isAdmin) {
+      notify('Only GVPL Admin can hot-swap the active File Vault provider.', 'error');
+      return;
+    }
+    if (switchingStorageRef.current || universalTransferProgress?.running) return;
+    lastFailedStorageRetryRef.current = () => activateFileProvider(provider, draftOverride);
+    setStorageLastDiagnostic(null);
+    switchingStorageRef.current = true;
+    setSwitchingStorageProvider(true);
+    try {
+      const cfg = draftOverride?.config || universalStorageConfigRef.current;
+      const secs = draftOverride?.secrets || universalStorageSecretsRef.current;
+      if (provider !== 'GOOGLE_DRIVE') {
+        const isOther = provider === 'OTHER_CLOUD';
+        const profile = isOther ? cfg.otherCloudFilesProfile : cfg.privateFilesProfile;
+        const sec = isOther ? secs.otherCloudFilesSecrets : secs.privateFilesSecrets;
+        const probe = await testUniversalStorageConnection(
+          profile,
+          sec,
+          cfg.allowLanHttp,
+          cfg.lanAllowlistHosts,
+          isOther
+        );
+        if (probe.status !== 'CONNECTED') {
+          setStorageLastDiagnostic(classifyStorageErrorWeb(`Switch File Vault (${provider})`, probe.message));
+          notify(`Cannot switch File Vault: ${probe.message}`, 'error');
+          return;
+        }
+      }
+      await saveUniversalStorageSettings(
+        {
+          ...cfg,
+          activeFileProvider: provider,
+          fileSyncMode: 'ACTIVE_PRIMARY',
+        },
+        draftOverride?.secrets
+      );
+      recordStorageActivityWeb({
+        actionTag: 'SWITCH',
+        targetLabel: provider,
+        summary: `Hot-swapped active File Vault to ${provider}`,
+        tone: 'SUCCESS',
+      });
+      notify(`Hot-swapped File Vault to ${provider}. All future PDFs & MTCs save inside GVPL_ERP/ tree folders.`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed switching File Vault provider.';
+      setStorageLastDiagnostic(classifyStorageErrorWeb(`Switch File Vault (${provider})`, msg));
+      notify(msg, 'error');
+    } finally {
+      switchingStorageRef.current = false;
+      setSwitchingStorageProvider(false);
+    }
   };
 
   const runTwoWayStorageSync = async (
@@ -3258,9 +3424,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     resumeFromCheckpoint = true
   ): Promise<number> => {
     if (!handles || !user || !isAdmin) {
-      notify('Admin login & active Firestore connection required for 2-Way Storage Sync.', 'error');
+      const msg = 'Admin login & active Firestore connection required for 2-Way Storage Sync.';
+      setStorageLastDiagnostic(classifyStorageErrorWeb(`2-Way ${direction} Sync`, msg));
+      notify(msg, 'error');
       return 0;
     }
+    if (switchingStorageRef.current || universalTransferProgress?.running) return 0;
+    lastFailedStorageRetryRef.current = () => runTwoWayStorageSync(direction, isOtherCloud, resumeFromCheckpoint);
+    setStorageLastDiagnostic(null);
+    switchingStorageRef.current = true;
+    setSwitchingStorageProvider(true);
     const cfg = universalStorageConfigRef.current;
     const secs = universalStorageSecretsRef.current;
     const profile = isOtherCloud ? cfg.otherCloudDatabaseProfile : cfg.privateDatabaseProfile;
@@ -3310,6 +3483,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               onProgress: setUniversalTransferProgress,
             });
       setMigrationIntegrityReport(report);
+      setStorageLastDiagnostic(null);
       const actionTag = direction === 'PULL' ? 'SYNC_PULL' : 'SYNC_PUSH';
       recordStorageActivityWeb({
         actionTag,
@@ -3327,6 +3501,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return report.totalDocs;
     } catch (err) {
       const msg = err instanceof Error ? err.message : '2-Way Sync failed';
+      setStorageLastDiagnostic(classifyStorageErrorWeb(`2-Way ${direction} Sync`, msg));
       const chkCount = getMigrationCheckpointWeb()?.completedCollections.length || 0;
       recordStorageActivityWeb({
         actionTag: direction === 'PULL' ? 'SYNC_PULL' : 'SYNC_PUSH',
@@ -3336,6 +3511,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       notify(msg, 'error');
       throw err;
+    } finally {
+      switchingStorageRef.current = false;
+      setSwitchingStorageProvider(false);
     }
   };
 
@@ -7123,6 +7301,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     universalStorageSecrets,
     storageConnectionResults,
     testingStorageProfileId,
+    switchingStorageProvider,
+    storageLastDiagnostic,
     liveMirrorStatus,
     universalTransferProgress,
     offlineQueueItems,
@@ -7130,6 +7310,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     migrationCheckpoint,
     migrationIntegrityReport,
     storageActivityFeed,
+    clearStorageDiagnostic,
+    retryLastStorageOperation,
     saveUniversalStorageSettings,
     testUniversalStorageConnection,
     activateDatabaseProvider,

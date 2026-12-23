@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <!-- Public internet http:// URLs are strictly blocked at application layer by UniversalStorageEngine.validateEndpoint().
+         Base cleartext is permitted only so Admin-allowlisted RFC1918 LAN IPs (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
+         and Tailscale hosts can connect on local Wi-Fi without OS-level IP blocklists. -->
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
-    <!-- Localhost, Android emulator loopback, and standard .local mDNS hosts for Private Server / NAS / Raspberry Pi 5 LAN testing -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">localhost</domain>
         <domain includeSubdomains="false">127.0.0.1</domain>

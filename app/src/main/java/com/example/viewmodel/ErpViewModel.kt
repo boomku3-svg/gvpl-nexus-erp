@@ -86,6 +86,7 @@ import com.example.data.StorageActivityEntry
 import com.example.data.StorageActivityTone
 import com.example.data.StorageAdapters
 import com.example.data.StorageConnectionProfile
+import com.example.data.StorageDiagnosticError
 import com.example.data.StorageDomainCategory
 import com.example.data.StorageOfflineQueue
 import com.example.data.StoragePathBuilder
@@ -531,6 +532,47 @@ class ErpViewModel(
 
     private val _localStorageActivities = MutableStateFlow<List<StorageActivityEntry>>(emptyList())
 
+    private val _storageDraftConfig = MutableStateFlow(UniversalStoragePublicConfig())
+    val storageDraftConfig: StateFlow<UniversalStoragePublicConfig> = _storageDraftConfig.asStateFlow()
+
+    private val _storageDraftSecrets = MutableStateFlow(UniversalStorageAdminSecrets())
+    val storageDraftSecrets: StateFlow<UniversalStorageAdminSecrets> = _storageDraftSecrets.asStateFlow()
+
+    private val _storageDraftAllowlistText = MutableStateFlow(
+        UniversalStorageEngine.DEFAULT_LAN_ALLOWLIST_HOSTS.joinToString(", ")
+    )
+    val storageDraftAllowlistText: StateFlow<String> = _storageDraftAllowlistText.asStateFlow()
+
+    private val _hasUnsavedStorageDraft = MutableStateFlow(false)
+    val hasUnsavedStorageDraft: StateFlow<Boolean> = _hasUnsavedStorageDraft.asStateFlow()
+
+    private val _hasUnsavedStorageSecrets = MutableStateFlow(false)
+    val hasUnsavedStorageSecrets: StateFlow<Boolean> = _hasUnsavedStorageSecrets.asStateFlow()
+
+    private val _savingStorageSettings = MutableStateFlow(false)
+    val savingStorageSettings: StateFlow<Boolean> = _savingStorageSettings.asStateFlow()
+
+    private val _switchingStorageProvider = MutableStateFlow(false)
+    val switchingStorageProvider: StateFlow<Boolean> = _switchingStorageProvider.asStateFlow()
+
+    private val _storageLastDiagnostic = MutableStateFlow<StorageDiagnosticError?>(null)
+    val storageLastDiagnostic: StateFlow<StorageDiagnosticError?> = _storageLastDiagnostic.asStateFlow()
+
+    private var hasLoadedCachedConfig = false
+    private var hasLoadedCachedSecrets = false
+    private var hasCloudSecretsSnapshot = false
+    private var lastFailedStorageRetry: (() -> Unit)? = null
+
+    fun clearStorageDiagnostic() {
+        _storageLastDiagnostic.value = null
+    }
+
+    fun retryLastStorageOperation() {
+        val action = lastFailedStorageRetry ?: return
+        _storageLastDiagnostic.value = null
+        action()
+    }
+
     private var storageAppContext: Context? = null
     private var storageConnectivityCallback: ConnectivityManager.NetworkCallback? = null
     private var storageConnectivityManager: ConnectivityManager? = null
@@ -542,6 +584,24 @@ class ErpViewModel(
         _offlineStorageQueue.value = StorageOfflineQueue.getItems(appCtx)
         _migrationCheckpoint.value = StorageOfflineQueue.getCheckpoint(appCtx)
         _localStorageActivities.value = StorageOfflineQueue.getLocalActivities(appCtx)
+
+        if (!_hasUnsavedStorageDraft.value) {
+            StorageOfflineQueue.loadCachedStorageConfig(appCtx)?.let { cachedCfg ->
+                hasLoadedCachedConfig = true
+                _storageDraftConfig.value = cachedCfg
+                _storageDraftAllowlistText.value = cachedCfg.lanAllowlistHosts.joinToString(", ")
+            }
+        }
+        if (_session.value.isAdmin) {
+            if (!_hasUnsavedStorageSecrets.value) {
+                StorageOfflineQueue.loadCachedStorageSecrets(appCtx)?.let { cachedSecs ->
+                    hasLoadedCachedSecrets = true
+                    _storageDraftSecrets.value = cachedSecs
+                }
+            }
+        } else {
+            StorageOfflineQueue.clearCachedStorageSecrets(appCtx)
+        }
 
         if (firstBind && storageConnectivityCallback == null) {
             runCatching {
@@ -9103,37 +9163,123 @@ class ErpViewModel(
         }
     }
 
+    fun syncStorageDraftFromCloudIfClean(
+        cloudConfig: UniversalStoragePublicConfig,
+        cloudSecrets: UniversalStorageAdminSecrets
+    ) {
+        val defaultCfg = UniversalStoragePublicConfig()
+        val isCloudCfgNonDefault = cloudConfig != defaultCfg
+        if (isCloudCfgNonDefault) {
+            storageAppContext?.let { runCatching { StorageOfflineQueue.saveCachedStorageConfig(it, cloudConfig) } }
+        }
+        if (!_hasUnsavedStorageDraft.value && (isCloudCfgNonDefault || !hasLoadedCachedConfig)) {
+            _storageDraftConfig.value = cloudConfig
+            _storageDraftAllowlistText.value = cloudConfig.lanAllowlistHosts.joinToString(", ")
+        }
+
+        val defaultSecs = UniversalStorageAdminSecrets()
+        val isCloudSecsNonDefault = cloudSecrets != defaultSecs
+        if (isCloudSecsNonDefault) {
+            hasCloudSecretsSnapshot = true
+            if (_session.value.isAdmin) {
+                storageAppContext?.let { runCatching { StorageOfflineQueue.saveCachedStorageSecrets(it, cloudSecrets) } }
+            }
+        }
+        if (!_hasUnsavedStorageSecrets.value && (isCloudSecsNonDefault || !hasLoadedCachedSecrets)) {
+            _storageDraftSecrets.value = cloudSecrets
+        }
+    }
+
+    fun updateStorageDraftConfig(transform: (UniversalStoragePublicConfig) -> UniversalStoragePublicConfig) {
+        _storageDraftConfig.value = transform(_storageDraftConfig.value)
+        _hasUnsavedStorageDraft.value = true
+    }
+
+    fun updateStorageDraftAllowlist(text: String) {
+        _storageDraftAllowlistText.value = text
+        _hasUnsavedStorageDraft.value = true
+    }
+
+    fun updateStorageDraftSecrets(transform: (UniversalStorageAdminSecrets) -> UniversalStorageAdminSecrets) {
+        _storageDraftSecrets.value = transform(_storageDraftSecrets.value)
+        _hasUnsavedStorageSecrets.value = true
+    }
+
     fun saveUniversalStorageSettings(
         config: UniversalStoragePublicConfig,
-        secrets: UniversalStorageAdminSecrets? = null
+        secrets: UniversalStorageAdminSecrets? = null,
+        onSaved: () -> Unit = {}
     ) {
         if (!_session.value.isAdmin) {
             showMessage("Admin permission required to modify Universal Storage settings.")
             return
         }
+        if (_savingStorageSettings.value) return
+        lastFailedStorageRetry = { saveUniversalStorageSettings(config, secrets, onSaved) }
+        _storageLastDiagnostic.value = null
         viewModelScope.launch {
-            val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
-            if (secrets != null) {
-                val secRes = repository.saveUniversalStorageAdminSecrets(secrets, actorName)
-                if (secRes.isFailure) {
-                    showMessage("Failed to save server credentials: ${secRes.exceptionOrNull()?.localizedMessage}")
-                    return@launch
-                }
-            }
-            repository.saveUniversalStorageConfig(config, actorName).fold(
-                onSuccess = {
-                    recordStorageActivity(
-                        actionTag = "SETTINGS_SAVED",
-                        targetLabel = "Universal Storage",
-                        summary = "Saved config (DB=${config.activeDatabaseProvider.label}, Files=${config.activeFileProvider.label}, Mirror=${config.liveMirrorTarget})",
-                        tone = StorageActivityTone.INFO
+            _savingStorageSettings.value = true
+            try {
+                val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
+                val mergedSecrets = secrets?.let { inc ->
+                    val localBaseline = storageAppContext?.let { StorageOfflineQueue.loadCachedStorageSecrets(it) }
+                        ?: universalStorageSecrets.value
+                    UniversalStorageEngine.mergePreservingMaskedSecrets(
+                        incoming = inc,
+                        existing = localBaseline,
+                        preserveBlankFromExisting = !hasCloudSecretsSnapshot
                     )
-                    showMessage("Universal Multi-Storage settings saved.")
-                },
-                onFailure = { err ->
-                    showMessage("Failed saving storage settings: ${err.localizedMessage}")
                 }
-            )
+                if (mergedSecrets != null) {
+                    val secRes = repository.saveUniversalStorageAdminSecrets(
+                        secrets = mergedSecrets,
+                        updatedByName = actorName,
+                        preserveBlankFromExisting = !hasCloudSecretsSnapshot
+                    )
+                    if (secRes.isFailure) {
+                        val errMsg = secRes.exceptionOrNull()?.localizedMessage ?: "Permission denied saving admin secrets."
+                        _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError(
+                            operationLabel = "Save Admin Secrets",
+                            rawError = errMsg
+                        )
+                        showMessage("Failed to save server credentials: $errMsg")
+                        return@launch
+                    }
+                }
+                repository.saveUniversalStorageConfig(config, actorName).fold(
+                    onSuccess = {
+                        _storageDraftConfig.value = config
+                        _storageDraftAllowlistText.value = config.lanAllowlistHosts.joinToString(", ")
+                        _hasUnsavedStorageDraft.value = false
+                        storageAppContext?.let { runCatching { StorageOfflineQueue.saveCachedStorageConfig(it, config) } }
+                        if (mergedSecrets != null) {
+                            _storageDraftSecrets.value = mergedSecrets
+                            _hasUnsavedStorageSecrets.value = false
+                            hasCloudSecretsSnapshot = true
+                            storageAppContext?.let { runCatching { StorageOfflineQueue.saveCachedStorageSecrets(it, mergedSecrets) } }
+                        }
+                        _storageLastDiagnostic.value = null
+                        recordStorageActivity(
+                            actionTag = "SETTINGS_SAVED",
+                            targetLabel = "Universal Storage",
+                            summary = "Saved config (DB=${config.activeDatabaseProvider.label}, Files=${config.activeFileProvider.label}, Mirror=${config.liveMirrorTarget})",
+                            tone = StorageActivityTone.INFO
+                        )
+                        showMessage("Universal Multi-Storage settings saved.")
+                        onSaved()
+                    },
+                    onFailure = { err ->
+                        val errMsg = err.localizedMessage ?: "Permission denied saving storage configuration."
+                        _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError(
+                            operationLabel = "Save Storage Profile",
+                            rawError = errMsg
+                        )
+                        showMessage("Failed saving storage settings: $errMsg")
+                    }
+                )
+            } finally {
+                _savingStorageSettings.value = false
+            }
         }
     }
 
@@ -9148,21 +9294,34 @@ class ErpViewModel(
             showMessage("Admin permission required to test private server connections.")
             return
         }
+        lastFailedStorageRetry = {
+            testUniversalStorageConnection(profile, secrets, globalAllowLanHttp, lanAllowlist, isOtherCloud)
+        }
+        _storageLastDiagnostic.value = null
         viewModelScope.launch {
             _testingConnectionProfileId.value = profile.id
-            val res = StorageAdapters.testLiveConnection(
-                profile = profile,
-                secrets = secrets,
-                globalAllowLanHttp = globalAllowLanHttp,
-                lanAllowlist = lanAllowlist,
-                isOtherCloud = isOtherCloud
-            )
-            _storageConnectionResults.value = _storageConnectionResults.value + (profile.id to res)
-            _testingConnectionProfileId.value = null
-            showMessage(res.message)
-            val ctx = storageAppContext
-            if (res.status == ConnectionProbeStatus.CONNECTED && ctx != null && _offlineStorageQueue.value.isNotEmpty()) {
-                flushOfflineStorageQueue(ctx, manual = false)
+            try {
+                val res = StorageAdapters.testLiveConnection(
+                    profile = profile,
+                    secrets = secrets,
+                    globalAllowLanHttp = globalAllowLanHttp,
+                    lanAllowlist = lanAllowlist,
+                    isOtherCloud = isOtherCloud
+                )
+                _storageConnectionResults.value = _storageConnectionResults.value + (profile.id to res)
+                if (res.status != ConnectionProbeStatus.CONNECTED) {
+                    _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError(
+                        operationLabel = "Test Live Connection (${profile.label})",
+                        rawError = res.message
+                    )
+                }
+                showMessage(res.message)
+                val ctx = storageAppContext
+                if (res.status == ConnectionProbeStatus.CONNECTED && ctx != null && _offlineStorageQueue.value.isNotEmpty()) {
+                    flushOfflineStorageQueue(ctx, manual = false)
+                }
+            } finally {
+                _testingConnectionProfileId.value = null
             }
         }
     }
@@ -9379,6 +9538,11 @@ class ErpViewModel(
             }
             repository.saveUniversalStorageConfig(bundle.config, actorName).fold(
                 onSuccess = {
+                    _storageDraftConfig.value = bundle.config
+                    _storageDraftAllowlistText.value = bundle.config.lanAllowlistHosts.joinToString(", ")
+                    _storageDraftSecrets.value = bundle.secrets
+                    _hasUnsavedStorageDraft.value = false
+                    _hasUnsavedStorageSecrets.value = false
                     recordStorageActivity(
                         actionTag = "CONFIG_IMPORT",
                         targetLabel = bundle.config.privateDatabaseProfile.label,
@@ -9405,62 +9569,183 @@ class ErpViewModel(
             showMessage("Admin permission required to hot-swap active database provider.")
             return
         }
+        if (_switchingStorageProvider.value || _storageTransferProgress.value.running) return
+        lastFailedStorageRetry = { activateDatabaseProvider(context, provider, customCfg, onCustomProfileSaved) }
+        _storageLastDiagnostic.value = null
         viewModelScope.launch {
-            val currentCfg = universalStorageConfig.value
-            val secrets = universalStorageSecrets.value
-            val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
-            when (provider) {
-                DatabaseProviderType.FIREBASE_PRIMARY -> {
-                    repository.resetToDefaultFirestore()
-                    onCustomProfileSaved("PRIMARY")
-                    repository.saveUniversalStorageConfig(
-                        currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY),
-                        actorName
+            _switchingStorageProvider.value = true
+            try {
+                val currentCfg = if (_hasUnsavedStorageDraft.value) {
+                    _storageDraftConfig.value.copy(
+                        lanAllowlistHosts = _storageDraftAllowlistText.value
+                            .split(",", "\n", ";")
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
                     )
-                    refreshStorageUsage()
-                    recordStorageActivity(
-                        actionTag = "SWITCH",
-                        targetLabel = provider.label,
-                        summary = "Hot-swapped active Database to Primary Firebase",
-                        tone = StorageActivityTone.SUCCESS,
-                        contextOverride = context
-                    )
-                    showMessage("Hot-swapped active Database to Primary Firebase. Google Sign-In & Gemini AI stay active.")
-                }
-                DatabaseProviderType.FIREBASE_CUSTOM -> {
-                    if (!customCfg.isComplete()) {
-                        showMessage("Enter Custom Backup Firebase Project ID, API Key & App ID first.")
-                        return@launch
+                } else universalStorageConfig.value
+                val secrets = if (_hasUnsavedStorageSecrets.value) _storageDraftSecrets.value else universalStorageSecrets.value
+                val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
+                when (provider) {
+                    DatabaseProviderType.FIREBASE_PRIMARY -> {
+                        val nextCfg = currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY)
+                        repository.saveUniversalStorageConfig(nextCfg, actorName).fold(
+                            onSuccess = {
+                                repository.resetToDefaultFirestore()
+                                onCustomProfileSaved("PRIMARY")
+                                _storageDraftConfig.value = nextCfg
+                                _hasUnsavedStorageDraft.value = false
+                                runCatching { StorageOfflineQueue.saveCachedStorageConfig(context.applicationContext, nextCfg) }
+                                refreshStorageUsage()
+                                recordStorageActivity(
+                                    actionTag = "SWITCH",
+                                    targetLabel = provider.label,
+                                    summary = "Hot-swapped active Database to Primary Firebase",
+                                    tone = StorageActivityTone.SUCCESS,
+                                    contextOverride = context
+                                )
+                                showMessage("Hot-swapped active Database to Primary Firebase. Google Sign-In & Gemini AI stay active.")
+                            },
+                            onFailure = { err ->
+                                val msg = err.localizedMessage ?: "Failed updating active Database provider."
+                                _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("Switch Database (${provider.label})", msg)
+                                showMessage("Failed switching Database: $msg")
+                            }
+                        )
                     }
-                    val probe = CloudStorageManager.testSecondaryConnection(context, customCfg)
-                    probe.fold(
-                        onSuccess = {
-                            val customDb = CloudStorageManager.getOrCreateSecondaryFirestore(context, customCfg)
-                            repository.switchFirestore(customDb, "CUSTOM_BACKUP", customCfg.normalizedDatabaseId())
-                            onCustomProfileSaved("CUSTOM_BACKUP")
-                            repository.saveUniversalStorageConfig(
-                                currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY),
-                                actorName
-                            )
-                            refreshStorageUsage()
-                            recordStorageActivity(
-                                actionTag = "SWITCH",
-                                targetLabel = customCfg.projectId,
-                                summary = "Hot-swapped active Database to Custom Backup Firebase (${customCfg.projectId})",
-                                tone = StorageActivityTone.SUCCESS,
-                                contextOverride = context
-                            )
-                            showMessage("Hot-swapped Database to Custom Backup Firebase (${customCfg.projectId}).")
-                        },
-                        onFailure = { err ->
-                            showMessage("Custom Firebase unreachable: ${err.localizedMessage}")
+                    DatabaseProviderType.FIREBASE_CUSTOM -> {
+                        if (!customCfg.isComplete()) {
+                            val msg = "Enter Custom Backup Firebase Project ID, API Key & App ID first."
+                            _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("Switch Custom Firebase", msg)
+                            showMessage(msg)
+                            return@launch
                         }
-                    )
+                        val probe = CloudStorageManager.testSecondaryConnection(context, customCfg)
+                        probe.fold(
+                            onSuccess = {
+                                val nextCfg = currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY)
+                                repository.saveUniversalStorageConfig(nextCfg, actorName).fold(
+                                    onSuccess = {
+                                        val customDb = CloudStorageManager.getOrCreateSecondaryFirestore(context, customCfg)
+                                        repository.switchFirestore(customDb, "CUSTOM_BACKUP", customCfg.normalizedDatabaseId())
+                                        onCustomProfileSaved("CUSTOM_BACKUP")
+                                        _storageDraftConfig.value = nextCfg
+                                        _hasUnsavedStorageDraft.value = false
+                                        runCatching { StorageOfflineQueue.saveCachedStorageConfig(context.applicationContext, nextCfg) }
+                                        refreshStorageUsage()
+                                        recordStorageActivity(
+                                            actionTag = "SWITCH",
+                                            targetLabel = customCfg.projectId,
+                                            summary = "Hot-swapped active Database to Custom Backup Firebase (${customCfg.projectId})",
+                                            tone = StorageActivityTone.SUCCESS,
+                                            contextOverride = context
+                                        )
+                                        showMessage("Hot-swapped Database to Custom Backup Firebase (${customCfg.projectId}).")
+                                    },
+                                    onFailure = { err ->
+                                        val msg = err.localizedMessage ?: "Failed saving active Database switch."
+                                        _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("Switch Custom Firebase", msg)
+                                        showMessage("Failed switching Database: $msg")
+                                    }
+                                )
+                            },
+                            onFailure = { err ->
+                                val msg = "Custom Firebase unreachable: ${err.localizedMessage}"
+                                _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("Switch Custom Firebase", msg)
+                                showMessage(msg)
+                            }
+                        )
+                    }
+                    DatabaseProviderType.PRIVATE_SERVER, DatabaseProviderType.OTHER_CLOUD -> {
+                        val isOther = provider == DatabaseProviderType.OTHER_CLOUD
+                        val profile = if (isOther) currentCfg.otherCloudDatabaseProfile else currentCfg.privateDatabaseProfile
+                        val sec = if (isOther) secrets.otherCloudDatabaseSecrets else secrets.privateDatabaseSecrets
+                        _testingConnectionProfileId.value = profile.id
+                        val probe = StorageAdapters.testLiveConnection(
+                            profile = profile,
+                            secrets = sec,
+                            globalAllowLanHttp = currentCfg.allowLanHttp,
+                            lanAllowlist = currentCfg.lanAllowlistHosts,
+                            isOtherCloud = isOther
+                        )
+                        _storageConnectionResults.value = _storageConnectionResults.value + (profile.id to probe)
+                        _testingConnectionProfileId.value = null
+                        if (probe.status != ConnectionProbeStatus.CONNECTED) {
+                            _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError(
+                                operationLabel = "Activate ${provider.label}",
+                                rawError = probe.message
+                            )
+                            showMessage("Cannot activate ${provider.label}: ${probe.message}")
+                            return@launch
+                        }
+                        val nextCfg = currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY)
+                        if (_hasUnsavedStorageSecrets.value) {
+                            val secRes = repository.saveUniversalStorageAdminSecrets(secrets, actorName, preserveBlankFromExisting = !hasCloudSecretsSnapshot)
+                            if (secRes.isFailure) {
+                                val msg = secRes.exceptionOrNull()?.localizedMessage ?: "Permission denied saving secrets."
+                                _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("Save Admin Secrets", msg)
+                                showMessage("Failed saving server secrets before switch: $msg")
+                                return@launch
+                            }
+                            _hasUnsavedStorageSecrets.value = false
+                            hasCloudSecretsSnapshot = true
+                            runCatching { StorageOfflineQueue.saveCachedStorageSecrets(context.applicationContext, secrets) }
+                        }
+                        repository.saveUniversalStorageConfig(nextCfg, actorName).fold(
+                            onSuccess = {
+                                _storageDraftConfig.value = nextCfg
+                                _hasUnsavedStorageDraft.value = false
+                                runCatching { StorageOfflineQueue.saveCachedStorageConfig(context.applicationContext, nextCfg) }
+                                recordStorageActivity(
+                                    actionTag = "SWITCH",
+                                    targetLabel = profile.label,
+                                    summary = "Hot-swapped active Database to ${profile.label} (${provider.label})",
+                                    tone = StorageActivityTone.SUCCESS,
+                                    contextOverride = context
+                                )
+                                showMessage("Hot-swapped active Database to ${profile.label}. Google Sign-In & Gemini AI stay active.")
+                            },
+                            onFailure = { err ->
+                                val msg = err.localizedMessage ?: "Permission denied saving storage switch."
+                                _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("Activate ${provider.label}", msg)
+                                showMessage("Failed activating ${provider.label}: $msg")
+                            }
+                        )
+                    }
                 }
-                DatabaseProviderType.PRIVATE_SERVER, DatabaseProviderType.OTHER_CLOUD -> {
-                    val isOther = provider == DatabaseProviderType.OTHER_CLOUD
-                    val profile = if (isOther) currentCfg.otherCloudDatabaseProfile else currentCfg.privateDatabaseProfile
-                    val sec = if (isOther) secrets.otherCloudDatabaseSecrets else secrets.privateDatabaseSecrets
+            } finally {
+                _switchingStorageProvider.value = false
+                _testingConnectionProfileId.value = null
+            }
+        }
+    }
+
+    fun activateFileProvider(provider: FileProviderType) {
+        if (!_session.value.isAdmin) {
+            showMessage("Admin permission required to hot-swap active File Storage provider.")
+            return
+        }
+        if (_switchingStorageProvider.value || _storageTransferProgress.value.running) return
+        lastFailedStorageRetry = { activateFileProvider(provider) }
+        _storageLastDiagnostic.value = null
+        viewModelScope.launch {
+            _switchingStorageProvider.value = true
+            try {
+                val currentCfg = if (_hasUnsavedStorageDraft.value) {
+                    _storageDraftConfig.value.copy(
+                        lanAllowlistHosts = _storageDraftAllowlistText.value
+                            .split(",", "\n", ";")
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                    )
+                } else universalStorageConfig.value
+                val secrets = if (_hasUnsavedStorageSecrets.value) _storageDraftSecrets.value else universalStorageSecrets.value
+                val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
+                if (provider != FileProviderType.GOOGLE_DRIVE) {
+                    val isOther = provider == FileProviderType.OTHER_CLOUD
+                    val profile = if (isOther) currentCfg.otherCloudFilesProfile else currentCfg.privateFilesProfile
+                    val sec = if (isOther) secrets.otherCloudFilesSecrets else secrets.privateFilesSecrets
                     _testingConnectionProfileId.value = profile.id
                     val probe = StorageAdapters.testLiveConnection(
                         profile = profile,
@@ -9472,71 +9757,50 @@ class ErpViewModel(
                     _storageConnectionResults.value = _storageConnectionResults.value + (profile.id to probe)
                     _testingConnectionProfileId.value = null
                     if (probe.status != ConnectionProbeStatus.CONNECTED) {
-                        showMessage("Cannot activate ${provider.label}: ${probe.message}")
+                        _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError(
+                            operationLabel = "Switch File Vault (${provider.label})",
+                            rawError = probe.message
+                        )
+                        showMessage("Cannot switch Files to ${provider.label}: ${probe.message}")
                         return@launch
                     }
-                    repository.saveUniversalStorageConfig(
-                        currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY),
-                        actorName
-                    )
-                    recordStorageActivity(
-                        actionTag = "SWITCH",
-                        targetLabel = profile.label,
-                        summary = "Hot-swapped active Database to ${profile.label} (${provider.label})",
-                        tone = StorageActivityTone.SUCCESS,
-                        contextOverride = context
-                    )
-                    showMessage("Hot-swapped active Database to ${profile.label}. Google Sign-In & Gemini AI stay active.")
+                    if (_hasUnsavedStorageSecrets.value) {
+                        val secRes = repository.saveUniversalStorageAdminSecrets(secrets, actorName, preserveBlankFromExisting = !hasCloudSecretsSnapshot)
+                        if (secRes.isFailure) {
+                            val msg = secRes.exceptionOrNull()?.localizedMessage ?: "Permission denied saving secrets."
+                            _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("Save Admin Secrets", msg)
+                            showMessage("Failed saving file vault secrets: $msg")
+                            return@launch
+                        }
+                        _hasUnsavedStorageSecrets.value = false
+                        hasCloudSecretsSnapshot = true
+                        storageAppContext?.let { runCatching { StorageOfflineQueue.saveCachedStorageSecrets(it, secrets) } }
+                    }
                 }
-            }
-        }
-    }
-
-    fun activateFileProvider(provider: FileProviderType) {
-        if (!_session.value.isAdmin) {
-            showMessage("Admin permission required to hot-swap active File Storage provider.")
-            return
-        }
-        viewModelScope.launch {
-            val currentCfg = universalStorageConfig.value
-            val secrets = universalStorageSecrets.value
-            val actorName = _session.value.member?.displayName?.ifBlank { "Admin" } ?: "Admin"
-            if (provider != FileProviderType.GOOGLE_DRIVE) {
-                val isOther = provider == FileProviderType.OTHER_CLOUD
-                val profile = if (isOther) currentCfg.otherCloudFilesProfile else currentCfg.privateFilesProfile
-                val sec = if (isOther) secrets.otherCloudFilesSecrets else secrets.privateFilesSecrets
-                _testingConnectionProfileId.value = profile.id
-                val probe = StorageAdapters.testLiveConnection(
-                    profile = profile,
-                    secrets = sec,
-                    globalAllowLanHttp = currentCfg.allowLanHttp,
-                    lanAllowlist = currentCfg.lanAllowlistHosts,
-                    isOtherCloud = isOther
+                val nextCfg = currentCfg.copy(activeFileProvider = provider, fileSyncMode = StorageSyncMode.ACTIVE_PRIMARY)
+                repository.saveUniversalStorageConfig(nextCfg, actorName).fold(
+                    onSuccess = {
+                        _storageDraftConfig.value = nextCfg
+                        _hasUnsavedStorageDraft.value = false
+                        storageAppContext?.let { runCatching { StorageOfflineQueue.saveCachedStorageConfig(it, nextCfg) } }
+                        recordStorageActivity(
+                            actionTag = "SWITCH",
+                            targetLabel = provider.label,
+                            summary = "Hot-swapped active File Vault to ${provider.label}",
+                            tone = StorageActivityTone.SUCCESS
+                        )
+                        showMessage("Hot-swapped active File Vault to ${provider.label}. All future PDFs & MTCs will save inside GVPL_ERP/ tree folders there.")
+                    },
+                    onFailure = { err ->
+                        val msg = err.localizedMessage ?: "Permission denied switching File Vault."
+                        _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("Switch File Vault (${provider.label})", msg)
+                        showMessage("Failed switching File Vault: $msg")
+                    }
                 )
-                _storageConnectionResults.value = _storageConnectionResults.value + (profile.id to probe)
+            } finally {
+                _switchingStorageProvider.value = false
                 _testingConnectionProfileId.value = null
-                if (probe.status != ConnectionProbeStatus.CONNECTED) {
-                    showMessage("Cannot switch Files to ${provider.label}: ${probe.message}")
-                    return@launch
-                }
             }
-            repository.saveUniversalStorageConfig(
-                currentCfg.copy(activeFileProvider = provider, fileSyncMode = StorageSyncMode.ACTIVE_PRIMARY),
-                actorName
-            ).fold(
-                onSuccess = {
-                    recordStorageActivity(
-                        actionTag = "SWITCH",
-                        targetLabel = provider.label,
-                        summary = "Hot-swapped active File Vault to ${provider.label}",
-                        tone = StorageActivityTone.SUCCESS
-                    )
-                    showMessage("Hot-swapped active File Vault to ${provider.label}. All future PDFs & MTCs will save inside GVPL_ERP/ tree folders there.")
-                },
-                onFailure = { err ->
-                    showMessage("Failed switching File Vault: ${err.localizedMessage}")
-                }
-            )
         }
     }
 
@@ -9549,81 +9813,102 @@ class ErpViewModel(
             showMessage("Admin permission required to run 2-Way Storage Sync.")
             return
         }
+        if (_switchingStorageProvider.value || _storageTransferProgress.value.running) return
+        lastFailedStorageRetry = { runTwoWayStorageSync(direction, useOtherCloud, resumeFromCheckpoint) }
+        _storageLastDiagnostic.value = null
         viewModelScope.launch {
-            val cfg = universalStorageConfig.value
-            val secs = universalStorageSecrets.value
-            val profile = if (useOtherCloud) cfg.otherCloudDatabaseProfile else cfg.privateDatabaseProfile
-            val secrets = if (useOtherCloud) secs.otherCloudDatabaseSecrets else secs.privateDatabaseSecrets
-            if (profile.hostUrl.isBlank()) {
-                showMessage("Enter server Host URL and test connection before running 2-Way Sync.")
-                return@launch
-            }
-            val ctx = storageAppContext
-            val existingChk = if (resumeFromCheckpoint) _migrationCheckpoint.value else {
-                if (ctx != null) StorageOfflineQueue.clearCheckpoint(ctx)
-                _migrationCheckpoint.value = null
-                null
-            }
-            val isPull = direction.equals("PULL", ignoreCase = true)
-            val saveChk: (MigrationCheckpoint) -> Unit = { chk ->
-                _migrationCheckpoint.value = chk
-                if (ctx != null) StorageOfflineQueue.saveCheckpoint(ctx, chk)
-            }
-            val clearChk: () -> Unit = {
-                _migrationCheckpoint.value = null
-                if (ctx != null) StorageOfflineQueue.clearCheckpoint(ctx)
-            }
-
-            val res = if (isPull) {
-                StorageAdapters.pullCollectionsWithIntegrity(
-                    targetDb = repository.getActiveFirestore(),
-                    profile = profile,
-                    secrets = secrets,
-                    globalAllowLanHttp = cfg.allowLanHttp,
-                    lanAllowlist = cfg.lanAllowlistHosts,
-                    isOtherCloud = useOtherCloud,
-                    existingCheckpoint = existingChk,
-                    onCheckpointSaved = saveChk,
-                    onCheckpointCleared = clearChk
-                ) { _storageTransferProgress.value = it }
-            } else {
-                StorageAdapters.pushCollectionsWithIntegrity(
-                    sourceDb = repository.getActiveFirestore(),
-                    profile = profile,
-                    secrets = secrets,
-                    globalAllowLanHttp = cfg.allowLanHttp,
-                    lanAllowlist = cfg.lanAllowlistHosts,
-                    isOtherCloud = useOtherCloud,
-                    existingCheckpoint = existingChk,
-                    onCheckpointSaved = saveChk,
-                    onCheckpointCleared = clearChk
-                ) { _storageTransferProgress.value = it }
-            }
-            res.fold(
-                onSuccess = { report ->
-                    _migrationIntegrityReport.value = report
-                    val actionTag = if (isPull) "SYNC_PULL" else "SYNC_PUSH"
-                    val summary = "Verified ${report.direction}: ${report.totalDocs} docs across ${report.verifiedCollections}/${report.totalCollections} collections (SHA-256 ${report.manifestSha256.take(12)}). Source preserved by Safety Lock."
-                    recordStorageActivity(
-                        actionTag = actionTag,
-                        targetLabel = profile.label,
-                        summary = summary,
-                        tone = StorageActivityTone.SUCCESS
+            _switchingStorageProvider.value = true
+            try {
+                val cfg = if (_hasUnsavedStorageDraft.value) {
+                    _storageDraftConfig.value.copy(
+                        lanAllowlistHosts = _storageDraftAllowlistText.value
+                            .split(",", "\n", ";")
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
                     )
-                    showMessage("2-Way ${report.direction} verified (${report.verifiedCollections}/${report.totalCollections} SHA-256 matched). Source data protected.")
-                },
-                onFailure = { err ->
-                    val chkSize = _migrationCheckpoint.value?.completedCollections?.size ?: 0
-                    val actionTag = if (isPull) "SYNC_PULL" else "SYNC_PUSH"
-                    recordStorageActivity(
-                        actionTag = actionTag,
-                        targetLabel = profile.label,
-                        summary = "2-Way $direction interrupted at $chkSize/36 collections (resume checkpoint saved): ${err.localizedMessage}",
-                        tone = StorageActivityTone.WARNING
-                    )
-                    showMessage("2-Way $direction paused: ${err.localizedMessage}")
+                } else universalStorageConfig.value
+                val secs = if (_hasUnsavedStorageSecrets.value) _storageDraftSecrets.value else universalStorageSecrets.value
+                val profile = if (useOtherCloud) cfg.otherCloudDatabaseProfile else cfg.privateDatabaseProfile
+                val secrets = if (useOtherCloud) secs.otherCloudDatabaseSecrets else secs.privateDatabaseSecrets
+                if (profile.hostUrl.isBlank()) {
+                    val msg = "Enter server Host URL and test connection before running 2-Way Sync."
+                    _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("2-Way $direction Sync", msg)
+                    showMessage(msg)
+                    return@launch
                 }
-            )
+                val ctx = storageAppContext
+                val existingChk = if (resumeFromCheckpoint) _migrationCheckpoint.value else {
+                    if (ctx != null) StorageOfflineQueue.clearCheckpoint(ctx)
+                    _migrationCheckpoint.value = null
+                    null
+                }
+                val isPull = direction.equals("PULL", ignoreCase = true)
+                val saveChk: (MigrationCheckpoint) -> Unit = { chk ->
+                    _migrationCheckpoint.value = chk
+                    if (ctx != null) StorageOfflineQueue.saveCheckpoint(ctx, chk)
+                }
+                val clearChk: () -> Unit = {
+                    _migrationCheckpoint.value = null
+                    if (ctx != null) StorageOfflineQueue.clearCheckpoint(ctx)
+                }
+
+                val res = if (isPull) {
+                    StorageAdapters.pullCollectionsWithIntegrity(
+                        targetDb = repository.getActiveFirestore(),
+                        profile = profile,
+                        secrets = secrets,
+                        globalAllowLanHttp = cfg.allowLanHttp,
+                        lanAllowlist = cfg.lanAllowlistHosts,
+                        isOtherCloud = useOtherCloud,
+                        existingCheckpoint = existingChk,
+                        onCheckpointSaved = saveChk,
+                        onCheckpointCleared = clearChk
+                    ) { _storageTransferProgress.value = it }
+                } else {
+                    StorageAdapters.pushCollectionsWithIntegrity(
+                        sourceDb = repository.getActiveFirestore(),
+                        profile = profile,
+                        secrets = secrets,
+                        globalAllowLanHttp = cfg.allowLanHttp,
+                        lanAllowlist = cfg.lanAllowlistHosts,
+                        isOtherCloud = useOtherCloud,
+                        existingCheckpoint = existingChk,
+                        onCheckpointSaved = saveChk,
+                        onCheckpointCleared = clearChk
+                    ) { _storageTransferProgress.value = it }
+                }
+                res.fold(
+                    onSuccess = { report ->
+                        _migrationIntegrityReport.value = report
+                        _storageLastDiagnostic.value = null
+                        val actionTag = if (isPull) "SYNC_PULL" else "SYNC_PUSH"
+                        val summary = "Verified ${report.direction}: ${report.totalDocs} docs across ${report.verifiedCollections}/${report.totalCollections} collections (SHA-256 ${report.manifestSha256.take(12)}). Source preserved by Safety Lock."
+                        recordStorageActivity(
+                            actionTag = actionTag,
+                            targetLabel = profile.label,
+                            summary = summary,
+                            tone = StorageActivityTone.SUCCESS
+                        )
+                        showMessage("2-Way ${report.direction} verified (${report.verifiedCollections}/${report.totalCollections} SHA-256 matched). Source data protected.")
+                    },
+                    onFailure = { err ->
+                        val chkSize = _migrationCheckpoint.value?.completedCollections?.size ?: 0
+                        val actionTag = if (isPull) "SYNC_PULL" else "SYNC_PUSH"
+                        val msg = err.localizedMessage ?: "2-Way $direction interrupted."
+                        _storageLastDiagnostic.value = UniversalStorageEngine.classifyStorageError("2-Way $direction Sync", msg)
+                        recordStorageActivity(
+                            actionTag = actionTag,
+                            targetLabel = profile.label,
+                            summary = "2-Way $direction interrupted at $chkSize/36 collections (resume checkpoint saved): $msg",
+                            tone = StorageActivityTone.WARNING
+                        )
+                        showMessage("2-Way $direction paused: $msg")
+                    }
+                )
+            } finally {
+                _switchingStorageProvider.value = false
+            }
         }
     }
 

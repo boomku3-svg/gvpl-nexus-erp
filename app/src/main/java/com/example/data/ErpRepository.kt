@@ -1013,7 +1013,8 @@ class ErpRepository(
                                 ?.mapNotNull { it as? String }
                                 ?.map { it.trim() }
                                 ?.filter { it.isNotBlank() }
-                                ?: emptyList()
+                                ?.distinct()
+                                ?: defaults.lanAllowlistHosts
                             UniversalStoragePublicConfig(
                                 activeDatabaseProvider = runCatching {
                                     DatabaseProviderType.valueOf(d["activeDatabaseProvider"] as? String ?: "")
@@ -1107,7 +1108,8 @@ class ErpRepository(
 
     suspend fun saveUniversalStorageAdminSecrets(
         secrets: UniversalStorageAdminSecrets,
-        updatedByName: String
+        updatedByName: String,
+        preserveBlankFromExisting: Boolean = false
     ): Result<String> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}/${UniversalStorageEngine.COLLECTION_STORAGE_CONFIG}/${UniversalStorageEngine.DOC_ADMIN_SECRETS}"
         return try {
@@ -1116,12 +1118,39 @@ class ErpRepository(
             val cleanActor = updatedByName.trim().ifBlank { "Admin" }.take(120)
             val docRef = workspaceRef.collection(UniversalStorageEngine.COLLECTION_STORAGE_CONFIG)
                 .document(UniversalStorageEngine.DOC_ADMIN_SECRETS)
-            val existingSnap = docRef.get().await()
-            val existingCreatedBy = existingSnap.getString("createdBy")?.takeIf {
-                existingSnap.exists() && existingSnap.getTimestamp("createdAt") != null
+            val existingSnap = runCatching { docRef.get(Source.SERVER).await() }
+                .getOrElse { docRef.get().await() }
+            val exists = existingSnap.exists()
+            val existingCreatedBy = if (exists) {
+                existingSnap.getString("createdBy")?.takeIf { it.isNotBlank() }
+            } else {
+                null
             }
-            val payload = secrets.copy(updatedByName = cleanActor).toFirestoreMap(uid, members, existingCreatedBy)
-            if (existingCreatedBy != null) {
+            val hasExistingCreatedAt = exists && existingSnap.getTimestamp("createdAt") != null
+            val effectiveSecrets = if (exists) {
+                val d = existingSnap.data.orEmpty()
+                val existingParsed = UniversalStorageAdminSecrets(
+                    privateDatabaseSecrets = parseSecretsMap(d["privateDatabaseSecrets"]),
+                    privateFilesSecrets = parseSecretsMap(d["privateFilesSecrets"]),
+                    otherCloudDatabaseSecrets = parseSecretsMap(d["otherCloudDatabaseSecrets"]),
+                    otherCloudFilesSecrets = parseSecretsMap(d["otherCloudFilesSecrets"]),
+                    updatedByName = (d["updatedByName"] as? String).orEmpty()
+                )
+                UniversalStorageEngine.mergePreservingMaskedSecrets(
+                    incoming = secrets,
+                    existing = existingParsed,
+                    preserveBlankFromExisting = preserveBlankFromExisting
+                )
+            } else {
+                secrets
+            }
+            val payload = effectiveSecrets.copy(updatedByName = cleanActor).toFirestoreMap(
+                uid = uid,
+                members = members,
+                existingCreatedBy = existingCreatedBy,
+                hasExistingCreatedAt = hasExistingCreatedAt
+            )
+            if (exists) {
                 docRef.update(payload).await()
             } else {
                 docRef.set(payload).await()
@@ -1146,12 +1175,22 @@ class ErpRepository(
             val cleanActor = updatedByName.trim().ifBlank { "Admin" }.take(120)
             val docRef = workspaceRef.collection(UniversalStorageEngine.COLLECTION_STORAGE_CONFIG)
                 .document(UniversalStorageEngine.DOC_PUBLIC_MAIN)
-            val existingSnap = docRef.get().await()
-            val existingCreatedBy = existingSnap.getString("createdBy")?.takeIf {
-                existingSnap.exists() && existingSnap.getTimestamp("createdAt") != null
+            val existingSnap = runCatching { docRef.get(Source.SERVER).await() }
+                .getOrElse { docRef.get().await() }
+            val exists = existingSnap.exists()
+            val existingCreatedBy = if (exists) {
+                existingSnap.getString("createdBy")?.takeIf { it.isNotBlank() }
+            } else {
+                null
             }
-            val payload = config.copy(updatedByName = cleanActor).toFirestoreMap(uid, members, existingCreatedBy)
-            if (existingCreatedBy != null) {
+            val hasExistingCreatedAt = exists && existingSnap.getTimestamp("createdAt") != null
+            val payload = config.copy(updatedByName = cleanActor).toFirestoreMap(
+                uid = uid,
+                members = members,
+                existingCreatedBy = existingCreatedBy,
+                hasExistingCreatedAt = hasExistingCreatedAt
+            )
+            if (exists) {
                 docRef.update(payload).await()
             } else {
                 docRef.set(payload).await()
@@ -1295,10 +1334,14 @@ class ErpRepository(
     suspend fun getActiveMemberUids(): List<String> {
         val uid = requireUserId()
         return try {
-            val snap = workspaceRef.get().await()
+            val snap = runCatching { workspaceRef.get(Source.SERVER).await() }
+                .getOrElse { workspaceRef.get().await() }
             @Suppress("UNCHECKED_CAST")
-            val list = (snap.get("memberUids") as? List<String>) ?: emptyList()
-            (list + uid).distinct()
+            val list = (snap.get("memberUids") as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim() }
+                ?.filter { it.isNotBlank() }
+                ?: emptyList()
+            (listOf(uid) + list).distinct().take(95)
         } catch (_: Exception) {
             listOf(uid)
         }
@@ -1588,6 +1631,9 @@ class ErpRepository(
                 put("updatedAt", FieldValue.serverTimestamp())
             }
             workspaceRef.collection(collectionName).document(docId).update(safeUpdate).await()
+            if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
+                _savedDocumentEvents.tryEmit(Triple(collectionName, docId, safeUpdate))
+            }
             Result.success(docId)
         } catch (e: CancellationException) {
             throw e

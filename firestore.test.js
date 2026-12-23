@@ -1461,9 +1461,20 @@ test("AI Config: Admin can write shared workspace key & legacy flags; Active mem
       memberUids: members,
     });
   });
+  // Admin writes secret key to admin_key vault and public defaults to ai_config/main
+  await assertSucceeds(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("admin_key").set({
+      sharedApiKey: "AIzaSyRepairedWorkspaceKey003",
+      updatedByName: "System Admin",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
   await assertSucceeds(
     adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").set({
-      sharedApiKey: "AIzaSyRepairedWorkspaceKey003",
+      sharedApiKey: "",
       defaultModel: "gemini-3.1-flash-lite",
       workspaceKeyEnabled: true,
       aiAgentEnabled: true,
@@ -1481,9 +1492,12 @@ test("AI Config: Admin can write shared workspace key & legacy flags; Active mem
     })
   );
 
-  // Active staff can read ai_config/main to use shared workspace AI
+  // Active staff can read ai_config/main (without raw key) but cannot read admin_key vault
   await assertSucceeds(
     staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("main").get()
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("ai_config").doc("admin_key").get()
   );
 
   // Non-admin staff cannot overwrite ai_config/main
@@ -2830,8 +2844,11 @@ test("Phase 4 collections: Payroll, Gate/RGP/Admin-only Stock Audit, Tooling, QA
     })
   );
 
-  // Viewer can read, cannot write
-  await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("payroll_records").get());
+  // Payroll is scoped: Admin lists all, creator lists own, non-HR viewer denied unfiltered scan
+  await assertSucceeds(adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("payroll_records").get());
+  await assertSucceeds(staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("payroll_records").where("createdBy", "==", STAFF_UID).get());
+  await assertFails(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("payroll_records").get());
+  // Viewer can read non-payroll Phase 4 collections, cannot write
   await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("gate_and_audit_records").get());
   await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("tooling_assets").get());
   await assertSucceeds(viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("qa_compliance_records").get());
@@ -3143,6 +3160,140 @@ test("Any Admin can promote other members to Admin and exercise full power, whil
     })
   );
 });
+
+test("Universal Multi-Storage (storage_config): Primary Owner, Bootstrapped Admin, and Co-Admin can save main & admin_secrets; Staff reads main only; Outsider denied", async () => {
+  await seedMembers();
+  const ownerOnlyUid = "workspace_owner_non_email_uid";
+  const now = new Date(Date.now() - 2000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("workspaces").doc(WORKSPACE_ID).set({
+      name: "Ghanshyam Valves Private Limited",
+      companyCode: "GVPL",
+      financialYear: "26-27",
+      ownerUid: ownerOnlyUid,
+      memberUids: [ownerOnlyUid, ADMIN_UID, STAFF_UID, VIEWER_UID],
+      seeded: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext(ownerOnlyUid, { email: "owner@gevalves.in", email_verified: true }).firestore();
+  const bootstrappedAdminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const members = [ownerOnlyUid, ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  const mkProfile = (id, category, label, protocol, hostUrl = "") => ({
+    id,
+    category,
+    label,
+    protocol,
+    otherCloudProtocol: "SUPABASE_REST",
+    hostUrl,
+    port: "8787",
+    rootPath: "GVPL_ERP",
+    usernameOrClientId: "gvpl_admin",
+    bucketOrContainer: "gvpl-erp",
+    region: "us-east-1",
+    useTls: false,
+    allowLanHttp: true,
+    syncMode: "STANDBY",
+  });
+
+  const secretsPayload = {
+    privateDatabaseSecrets: { passwordOrToken: "tok_123", secretAccessKey: "", customHeadersJson: "{}" },
+    privateFilesSecrets: { passwordOrToken: "tok_456", secretAccessKey: "", customHeadersJson: "{}" },
+    otherCloudDatabaseSecrets: { passwordOrToken: "", secretAccessKey: "", customHeadersJson: "{}" },
+    otherCloudFilesSecrets: { passwordOrToken: "", secretAccessKey: "", customHeadersJson: "{}" },
+    updatedByName: "Primary Owner",
+    memberUids: members,
+    createdBy: ownerOnlyUid,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const mainPayload = {
+    activeDatabaseProvider: "FIREBASE_PRIMARY",
+    activeFileProvider: "GOOGLE_DRIVE",
+    databaseSyncMode: "ACTIVE_PRIMARY",
+    fileSyncMode: "ACTIVE_PRIMARY",
+    liveMirrorTarget: "NONE",
+    allowLanHttp: true,
+    lanAllowlistHosts: ["127.0.0.1", "localhost"],
+    privateDatabaseProfile: mkProfile("private_db", "DATABASE", "Private Server Database", "REST_API", "http://127.0.0.1"),
+    privateFilesProfile: mkProfile("private_files", "FILES", "Private Server Files", "WEBDAV", ""),
+    otherCloudDatabaseProfile: mkProfile("other_cloud_db", "DATABASE", "Other Cloud Database", "REST_API", ""),
+    otherCloudFilesProfile: mkProfile("other_cloud_files", "FILES", "Other Cloud Files", "REST_API", ""),
+    updatedByName: "Primary Owner",
+    memberUids: members,
+    createdBy: ownerOnlyUid,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Primary Workspace Owner (even without a members/{uid} doc) can create & update admin_secrets and main
+  await assertSucceeds(
+    ownerDb.collection("workspaces").doc(WORKSPACE_ID).collection("storage_config").doc("admin_secrets").set(secretsPayload)
+  );
+  await assertSucceeds(
+    ownerDb.collection("workspaces").doc(WORKSPACE_ID).collection("storage_config").doc("main").set(mainPayload)
+  );
+
+  // Bootstrapped Admin can update main while preserving original createdBy & createdAt
+  await assertSucceeds(
+    bootstrappedAdminDb.collection("workspaces").doc(WORKSPACE_ID).collection("storage_config").doc("main").update({
+      activeDatabaseProvider: "PRIVATE_SERVER",
+      updatedByName: "Bootstrapped Admin",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Active staff can read main config, but is denied reading admin_secrets or writing main
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("storage_config").doc("main").get()
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("storage_config").doc("admin_secrets").get()
+  );
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("storage_config").doc("main").update({
+      allowLanHttp: false,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Outsider is denied reading main
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("storage_config").doc("main").get()
+  );
+
+  // Promoted co-admin gains write access to storage_config
+  await assertSucceeds(
+    ownerDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(STAFF_UID).update({
+      role: "admin",
+      active: true,
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+  await assertSucceeds(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("storage_config").doc("main").update({
+      allowLanHttp: true,
+      updatedByName: "Promoted Co-Admin",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Blank profile label is rejected by schema rules
+  await assertFails(
+    ownerDb.collection("workspaces").doc(WORKSPACE_ID).collection("storage_config").doc("main").update({
+      privateDatabaseProfile: mkProfile("private_db", "DATABASE", "", "REST_API", "http://127.0.0.1"),
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
 
 
 

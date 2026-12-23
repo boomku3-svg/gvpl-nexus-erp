@@ -238,12 +238,34 @@ export interface StorageActivityEntry {
   tone: StorageActivityTone;
 }
 
+export type StorageDiagnosticCategory =
+  | 'FIRESTORE_PERMISSION'
+  | 'CORS_BLOCKED'
+  | 'TIMEOUT'
+  | 'AUTH_REJECTED'
+  | 'LAN_POLICY_BLOCKED'
+  | 'SSL_CERTIFICATE'
+  | 'NETWORK_UNREACHABLE'
+  | 'VALIDATION'
+  | 'SERVER_ERROR';
+
+export interface StorageDiagnosticError {
+  category: StorageDiagnosticCategory;
+  title: string;
+  detail: string;
+  suggestedFix: string;
+  operationLabel: string;
+  timestamp: string;
+}
+
 export const STORAGE_CONFIG_COLLECTION = 'storage_config';
 export const STORAGE_CONFIG_PUBLIC_DOC = 'main';
 export const STORAGE_CONFIG_SECRETS_DOC = 'admin_secrets';
 export const CONFIG_ENC_FORMAT = 'GVPL_STORAGE_CONFIG_ENC_V1';
 export const CONFIG_PBKDF2_ITERATIONS = 120000;
 export const EMPTY_SHA256_HEX = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+export const SECRET_MASK = '********';
+export const DEFAULT_LAN_ALLOWLIST_HOSTS = ['127.0.0.1', 'localhost'];
 
 export function createDefaultProfile(
   id: string,
@@ -278,7 +300,7 @@ export function createDefaultPublicStorageConfig(): UniversalStoragePublicConfig
     fileSyncMode: 'ACTIVE_PRIMARY',
     liveMirrorTarget: 'NONE',
     allowLanHttp: false,
-    lanAllowlistHosts: [],
+    lanAllowlistHosts: [...DEFAULT_LAN_ALLOWLIST_HOSTS],
     privateDatabaseProfile: createDefaultProfile('private_db', 'DATABASE', 'Private Server Database', 'REST_API'),
     privateFilesProfile: createDefaultProfile('private_files', 'FILES', 'Private Server Files', 'WEBDAV'),
     otherCloudDatabaseProfile: createDefaultProfile('other_cloud_db', 'DATABASE', 'Other Cloud Database', 'REST_API', 'SUPABASE_REST'),
@@ -325,19 +347,237 @@ export function isPrivateLanHost(rawHost: string): boolean {
   );
 }
 
-export function buildNormalizedBaseUrl(rawHostUrl: string, port = '', useTls = true): string {
-  const trimmed = (rawHostUrl || '').trim();
+export function normalizeAllowlistHost(raw: string): string {
+  let s = (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split('?')[0]
+    .split('#')[0]
+    .trim();
+  if (s.startsWith('[')) {
+    return s.slice(1).split(']')[0].trim();
+  }
+  const colonCount = (s.match(/:/g) || []).length;
+  if (colonCount === 1) {
+    s = s.split(':')[0].trim();
+  }
+  return s;
+}
+
+export function mergePreservingMaskedSecretsWeb(
+  incoming: UniversalStorageAdminSecrets,
+  existing: UniversalStorageAdminSecrets,
+  preserveBlankFromExisting = false
+): UniversalStorageAdminSecrets {
+  const mergeSlot = (inc: StorageProfileSecrets, cur: StorageProfileSecrets): StorageProfileSecrets => {
+    const incToken = (inc.passwordOrToken || '').trim();
+    const incS3 = (inc.secretAccessKey || '').trim();
+    const incHeaders = (inc.customHeadersJson || '').trim();
+    return {
+      passwordOrToken:
+        incToken === SECRET_MASK
+          ? cur.passwordOrToken
+          : preserveBlankFromExisting && !incToken
+            ? cur.passwordOrToken
+            : inc.passwordOrToken,
+      secretAccessKey:
+        incS3 === SECRET_MASK
+          ? cur.secretAccessKey
+          : preserveBlankFromExisting && !incS3
+            ? cur.secretAccessKey
+            : inc.secretAccessKey,
+      customHeadersJson:
+        incHeaders === SECRET_MASK
+          ? cur.customHeadersJson
+          : preserveBlankFromExisting &&
+              (!incHeaders || incHeaders === '{}') &&
+              cur.customHeadersJson.trim() &&
+              cur.customHeadersJson.trim() !== '{}'
+            ? cur.customHeadersJson
+            : inc.customHeadersJson || '{}',
+    };
+  };
+  return {
+    privateDatabaseSecrets: mergeSlot(incoming.privateDatabaseSecrets, existing.privateDatabaseSecrets),
+    privateFilesSecrets: mergeSlot(incoming.privateFilesSecrets, existing.privateFilesSecrets),
+    otherCloudDatabaseSecrets: mergeSlot(incoming.otherCloudDatabaseSecrets, existing.otherCloudDatabaseSecrets),
+    otherCloudFilesSecrets: mergeSlot(incoming.otherCloudFilesSecrets, existing.otherCloudFilesSecrets),
+    updatedByName: incoming.updatedByName || existing.updatedByName || '',
+  };
+}
+
+export function classifyStorageErrorWeb(
+  operationLabel: string,
+  rawError: string,
+  timestamp?: string
+): StorageDiagnosticError {
+  const detail = (rawError || '').trim() || 'Unknown storage error.';
+  const lower = detail.toLowerCase();
+  const ts = timestamp || new Date().toLocaleTimeString();
+
+  if (
+    lower.includes('permission_denied') ||
+    lower.includes('missing or insufficient permissions') ||
+    lower.includes('permission denied on')
+  ) {
+    return {
+      category: 'FIRESTORE_PERMISSION',
+      title: 'Firestore Permission Error',
+      detail,
+      suggestedFix:
+        'Confirm your Google account is an active Workspace Admin in User Master, ensure Firestore rules are deployed, and retry. Your form inputs remain intact.',
+      operationLabel,
+      timestamp: ts,
+    };
+  }
+  if (lower.includes('cors') || lower.includes('access-control-allow') || lower.includes('preflight')) {
+    return {
+      category: 'CORS_BLOCKED',
+      title: 'CORS Blocked',
+      detail,
+      suggestedFix:
+        'Ensure your Private Server responds 204 to OPTIONS preflight BEFORE token authentication and allows GVPL, WebDAV, and S3 headers.',
+      operationLabel,
+      timestamp: ts,
+    };
+  }
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
+    return {
+      category: 'TIMEOUT',
+      title: 'Timeout',
+      detail,
+      suggestedFix:
+        'Check that the Private Server is running, reachable on your LAN or Cloudflare/Tailscale tunnel, and not blocked by a firewall.',
+      operationLabel,
+      timestamp: ts,
+    };
+  }
+  if (
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('auth') ||
+    lower.includes('unauthorized') ||
+    lower.includes('rejected') ||
+    lower.includes('signature')
+  ) {
+    return {
+      category: 'AUTH_REJECTED',
+      title: 'Auth 401/403',
+      detail,
+      suggestedFix:
+        'Verify your Username, Bearer Token / Password, S3 Access Key & Secret Key, or custom headers in the Admin Vault.',
+      operationLabel,
+      timestamp: ts,
+    };
+  }
+  if (
+    lower.includes('allowlist') ||
+    lower.includes('lan http') ||
+    lower.includes('public internet servers must use https') ||
+    lower.includes('cleartext')
+  ) {
+    return {
+      category: 'LAN_POLICY_BLOCKED',
+      title: 'LAN Policy Blocked',
+      detail,
+      suggestedFix:
+        "Enable 'Allow Local LAN HTTP (Office Wi-Fi)' and verify the host is in your LAN HTTP Allowlist, or switch to an HTTPS tunnel.",
+      operationLabel,
+      timestamp: ts,
+    };
+  }
+  if (
+    lower.includes('ssl') ||
+    lower.includes('certificate') ||
+    lower.includes('pkix') ||
+    lower.includes('handshake')
+  ) {
+    return {
+      category: 'SSL_CERTIFICATE',
+      title: 'SSL Certificate Error',
+      detail,
+      suggestedFix:
+        'Use a valid TLS certificate (Cloudflare Tunnel, Tailscale HTTPS, or Let’s Encrypt) for HTTPS connections.',
+      operationLabel,
+      timestamp: ts,
+    };
+  }
+  if (
+    lower.includes('enter a valid') ||
+    lower.includes('malformed') ||
+    lower.includes('required') ||
+    lower.includes('configure ')
+  ) {
+    return {
+      category: 'VALIDATION',
+      title: 'Invalid Configuration',
+      detail,
+      suggestedFix: 'Check Host URL, Port, Bucket/Region, and required credentials in the form above.',
+      operationLabel,
+      timestamp: ts,
+    };
+  }
+  if (
+    lower.includes('unreachable') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('econnrefused') ||
+    lower.includes('load failed')
+  ) {
+    return {
+      category: 'NETWORK_UNREACHABLE',
+      title: 'Server Unreachable / CORS',
+      detail,
+      suggestedFix:
+        'Verify the server is running and CORS headers / HTTPS tunnel are configured cleanly, then click Retry.',
+      operationLabel,
+      timestamp: ts,
+    };
+  }
+  return {
+    category: 'SERVER_ERROR',
+    title: 'Server / API Error',
+    detail,
+    suggestedFix: 'Inspect server logs or HTTP status response and retry.',
+    operationLabel,
+    timestamp: ts,
+  };
+}
+
+export function buildNormalizedBaseUrl(
+  rawHostUrl: string,
+  port = '',
+  useTls = true,
+  allowLanHttp = false
+): string {
+  const trimmed = (rawHostUrl || '').trim().replace(/^['"]+|['"]+$/g, '').trim();
   if (!trimmed) return '';
-  const withScheme = /^https?:\/\//i.test(trimmed)
-    ? trimmed
-    : `${useTls ? 'https' : 'http'}://${trimmed}`;
+  const cleanPort = Number((port || '').trim());
+  const validManualPort = Number.isInteger(cleanPort) && cleanPort >= 1 && cleanPort <= 65535 ? cleanPort : null;
+  let withScheme = trimmed;
+  if (!/^https?:\/\//i.test(trimmed)) {
+    let inferHttpForLocal = false;
+    if (allowLanHttp) {
+      try {
+        const probe = new URL(`https://${trimmed}`);
+        const probePort = probe.port ? Number(probe.port) : validManualPort;
+        if (isPrivateLanHost(probe.hostname) && probePort !== null && probePort !== 443) {
+          inferHttpForLocal = true;
+        }
+      } catch {
+        // ignore probe error; regular URL parse below will validate
+      }
+    }
+    const scheme = !useTls || inferHttpForLocal ? 'http' : 'https';
+    withScheme = `${scheme}://${trimmed}`;
+  }
   try {
     const parsed = new URL(withScheme);
     const scheme = parsed.protocol.replace(':', '').toLowerCase();
     const host = parsed.hostname;
     if (!host) return '';
-    const cleanPort = Number((port || '').trim());
-    const validManualPort = Number.isInteger(cleanPort) && cleanPort >= 1 && cleanPort <= 65535 ? cleanPort : null;
     const urlPort = parsed.port ? Number(parsed.port) : null;
     const finalPort = urlPort || validManualPort;
     const portSuffix =
@@ -356,7 +596,8 @@ export function validateStorageEndpoint(
   globalAllowLanHttp: boolean,
   allowlistHosts: string[] = []
 ): EndpointValidationResult {
-  const normalizedBaseUrl = buildNormalizedBaseUrl(profile.hostUrl, profile.port, profile.useTls);
+  const allowLan = Boolean(globalAllowLanHttp || profile.allowLanHttp);
+  const normalizedBaseUrl = buildNormalizedBaseUrl(profile.hostUrl, profile.port, profile.useTls, allowLan);
   if (!normalizedBaseUrl) {
     return {
       valid: false,
@@ -368,7 +609,7 @@ export function validateStorageEndpoint(
   }
   const parsed = new URL(normalizedBaseUrl);
   const scheme = parsed.protocol.replace(':', '').toLowerCase();
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (scheme !== 'https' && scheme !== 'http') {
     return {
       valid: false,
@@ -390,7 +631,6 @@ export function validateStorageEndpoint(
         reason: "Public internet servers must use HTTPS (TLS). Use Cloudflare Tunnel or Let's Encrypt for https://.",
       };
     }
-    const allowLan = Boolean(globalAllowLanHttp || profile.allowLanHttp);
     if (!allowLan) {
       return {
         valid: false,
@@ -400,7 +640,8 @@ export function validateStorageEndpoint(
         reason: "Enable 'Allow LAN HTTP (Local Server)' to connect over unencrypted local HTTP.",
       };
     }
-    if (allowlistHosts.length > 0 && !allowlistHosts.some((h) => h.trim().toLowerCase() === host)) {
+    const cleanAllowlist = allowlistHosts.map(normalizeAllowlistHost).filter(Boolean);
+    if (cleanAllowlist.length > 0 && !cleanAllowlist.some((h) => h === host)) {
       return {
         valid: false,
         normalizedBaseUrl,
@@ -466,8 +707,10 @@ async function hmacSha256Raw(key: Uint8Array | string, data: string): Promise<Ui
   const keyCopy = new Uint8Array(rawKey.byteLength);
   keyCopy.set(rawKey);
   const cryptoKey = await subtle.importKey('raw', keyCopy.buffer, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const msgCopy = new TextEncoder().encode(data);
-  const sig = await subtle.sign('HMAC', cryptoKey, msgCopy);
+  const msgBytes = new TextEncoder().encode(data);
+  const msgCopy = new Uint8Array(msgBytes.byteLength);
+  msgCopy.set(msgBytes);
+  const sig = await subtle.sign('HMAC', cryptoKey, msgCopy.buffer);
   return new Uint8Array(sig);
 }
 
@@ -491,6 +734,50 @@ function canonicalizeQueryString(qs: string): string {
     .sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])))
     .map(([k, v]) => `${k}=${v}`)
     .join('&');
+}
+
+export function isVirtualHostedS3Url(endpointBaseUrl: string, bucket: String | string): boolean {
+  const cleanBucket = String(bucket || '').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+  if (!cleanBucket) return false;
+  try {
+    const host = new URL(endpointBaseUrl.replace(/\/+$/, '')).hostname.toLowerCase();
+    if (!host) return false;
+    if (
+      host === `${cleanBucket}.s3.amazonaws.com` ||
+      host.startsWith(`${cleanBucket}.s3.`) ||
+      host.startsWith(`${cleanBucket}.s3-`)
+    ) {
+      return true;
+    }
+    return (
+      host.startsWith(`${cleanBucket}.`) &&
+      (host.endsWith('.amazonaws.com') ||
+        host.endsWith('.r2.cloudflarestorage.com') ||
+        host.endsWith('.digitaloceanspaces.com') ||
+        host.endsWith('.backblazeb2.com') ||
+        host.endsWith('.wasabisys.com'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function buildS3ObjectUrlWeb(opts: {
+  endpointBaseUrl: string;
+  bucket: string;
+  objectKey?: string;
+  queryString?: string;
+}): string {
+  const base = opts.endpointBaseUrl.replace(/\/+$/, '');
+  const cleanBucket = opts.bucket.trim().replace(/^\/+|\/+$/g, '');
+  const cleanKey = (opts.objectKey || '').trim().replace(/^\/+/, '');
+  const virtualHosted = isVirtualHostedS3Url(base, cleanBucket);
+  const rawSegs = virtualHosted
+    ? cleanKey.split('/').filter(Boolean)
+    : [cleanBucket, ...cleanKey.split('/')].filter(Boolean);
+  const pathPart = rawSegs.length ? '/' + rawSegs.map((s) => encodeRfc3986(s)).join('/') : '';
+  const cleanQuery = (opts.queryString || '').trim().replace(/^\?/, '');
+  return cleanQuery ? `${base}${pathPart}?${cleanQuery}` : `${base}${pathPart}`;
 }
 
 export async function signS3RequestWeb(opts: {
@@ -523,7 +810,10 @@ export async function signS3RequestWeb(opts: {
   const basePath = parsed.pathname.replace(/\/+$/g, '');
   const cleanBucket = opts.bucket.trim().replace(/^\/+|\/+$/g, '');
   const cleanKey = opts.objectKey.trim().replace(/^\/+/, '');
-  const rawSegs = [basePath, cleanBucket, ...cleanKey.split('/')].filter(Boolean);
+  const virtualHosted = isVirtualHostedS3Url(opts.endpointBaseUrl, cleanBucket);
+  const rawSegs = virtualHosted
+    ? [basePath, ...cleanKey.split('/')].filter(Boolean)
+    : [basePath, cleanBucket, ...cleanKey.split('/')].filter(Boolean);
   const canonicalUri = '/' + rawSegs.map((s) => encodeRfc3986(s)).join('/');
   const canonicalQuery = canonicalizeQueryString(opts.queryString || '');
   const canonicalHeaders = `host:${hostHeader}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
@@ -692,7 +982,7 @@ export function normalizePublicStorageConfig(raw?: Partial<UniversalStoragePubli
     allowLanHttp: Boolean(raw.allowLanHttp),
     lanAllowlistHosts: Array.isArray(raw.lanAllowlistHosts)
       ? Array.from(new Set(raw.lanAllowlistHosts.map((x) => String(x).trim()).filter(Boolean)))
-      : [],
+      : [...def.lanAllowlistHosts],
     privateDatabaseProfile: mergeProf(raw.privateDatabaseProfile, def.privateDatabaseProfile),
     privateFilesProfile: mergeProf(raw.privateFilesProfile, def.privateFilesProfile),
     otherCloudDatabaseProfile: mergeProf(raw.otherCloudDatabaseProfile, def.otherCloudDatabaseProfile),
@@ -743,8 +1033,10 @@ export async function deriveAesGcmKeyFromPassphrase(
   usages: KeyUsage[] = ['encrypt', 'decrypt']
 ): Promise<CryptoKey> {
   const subtle = getSubtleCrypto();
-  const passBytes = new TextEncoder().encode(passphrase);
-  const baseKey = await subtle.importKey('raw', passBytes, 'PBKDF2', false, ['deriveKey']);
+  const passRaw = new TextEncoder().encode(passphrase);
+  const passBuf = new Uint8Array(passRaw.byteLength);
+  passBuf.set(passRaw);
+  const baseKey = await subtle.importKey('raw', passBuf.buffer, 'PBKDF2', false, ['deriveKey']);
   const saltBuf = new Uint8Array(salt.byteLength);
   saltBuf.set(salt);
   return subtle.deriveKey(
@@ -778,13 +1070,15 @@ export async function encryptStorageConfigBundleWeb(opts: {
     publicConfig: normalizePublicStorageConfig(opts.config),
     adminSecrets: normalizeAdminStorageSecrets(opts.secrets),
   });
-  const plainBytes = new TextEncoder().encode(plainJson);
+  const plainRaw = new TextEncoder().encode(plainJson);
+  const plainBuf = new Uint8Array(plainRaw.byteLength);
+  plainBuf.set(plainRaw);
   const ivBuf = new Uint8Array(iv.byteLength);
   ivBuf.set(iv);
   const cipherBuf = await getSubtleCrypto().encrypt(
     { name: 'AES-GCM', iv: ivBuf.buffer, tagLength: 128 },
     aesKey,
-    plainBytes
+    plainBuf.buffer
   );
   return JSON.stringify(
     {
@@ -887,9 +1181,30 @@ const TOKEN = process.env.GVPL_TOKEN || 'change_me_strong_token';
 const DATA_DIR = path.resolve(process.env.GVPL_DATA_DIR || './${cleanRoot}');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-app.use(cors());
+const corsOptions = {
+  origin: true,
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PROPFIND', 'MKCOL', 'HEAD'],
+  allowedHeaders: [
+    'Authorization',
+    'Content-Type',
+    'X-API-Key',
+    'apikey',
+    'Depth',
+    'X-GVPL-Root-Path',
+    'X-GVPL-Tree-Path',
+    'X-File-Name',
+    'X-Content-SHA256',
+    'x-amz-date',
+    'x-amz-content-sha256',
+  ],
+  exposedHeaders: ['X-Storage-Free-Bytes', 'ETag'],
+};
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '50mb' }));
 app.use((req, res, next) => {
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
   const auth = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '').trim();
   const apiKey = String(req.headers['x-api-key'] || '').trim();
   if (auth !== TOKEN && apiKey !== TOKEN) return res.status(401).json({ ok: false, error: 'Unauthorized' });
@@ -913,6 +1228,7 @@ app.get('/api/health', (req, res) => {
     const out = execFileSync('df', ['-B1', DATA_DIR]).toString().trim().split('\\n')[1].split(/\\s+/);
     freeBytes = Number(out[3]) || null;
   } catch (_) {}
+  if (freeBytes) res.setHeader('X-Storage-Free-Bytes', String(freeBytes));
   res.json({ ok: true, service: 'GVPL_PRIVATE_SERVER', canRead: true, canWrite: true, freeBytes });
 });
 

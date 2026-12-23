@@ -20,6 +20,7 @@ import {
   type StorageTransferProgress,
 } from './storageTransfer';
 import {
+  buildS3ObjectUrlWeb,
   buildUniversalAttachmentString,
   computeCollectionManifestSha256Web,
   parseCustomHeadersJson,
@@ -100,10 +101,39 @@ function formatBytesShort(bytes: number): string {
   return `${val.toFixed(idx >= 2 ? 1 : 0)} ${units[idx]}`;
 }
 
+const PROBE_TIMEOUT_MS = 30_000;
+const TRANSFER_TIMEOUT_MS = 90_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = TRANSFER_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function formatFetchError(err: unknown): string {
+  if (err instanceof Error && err.name === 'AbortError') {
+    return 'Request timed out before the server responded. Verify the server is running and reachable on Wi-Fi or Tunnel.';
+  }
   const msg = err instanceof Error ? err.message : String(err || 'Network error');
+  if (/timeout|timed out|aborted/i.test(msg)) {
+    return 'Connection timed out waiting for server response.';
+  }
+  if (/certificate|ssl|tls/i.test(msg)) {
+    return `SSL/TLS certificate verification failed: ${msg}`;
+  }
   if (/failed to fetch|networkerror|load failed/i.test(msg)) {
-    return 'Browser could not reach server. Check CORS headers (Access-Control-Allow-Origin), HTTPS certificate, or use a Cloudflare Tunnel / Tailscale HTTPS URL.';
+    return 'Browser could not reach server. Check CORS headers (OPTIONS preflight + Access-Control-Allow-Origin), HTTPS certificate, or use a Cloudflare Tunnel / Tailscale HTTPS URL.';
   }
   return msg;
 }
@@ -119,11 +149,35 @@ async function ensureWebDavFolderPathWeb(
   const headers = buildAuthHeaders(profile, secrets, false);
   for (const seg of segments) {
     current = `${current}/${encodeURIComponent(seg)}`;
-    const res = await fetch(`${current}/`, {
-      method: 'MKCOL',
-      headers,
-    });
-    if (!res.ok && res.status !== 405 && res.status !== 301 && res.status !== 302 && res.status !== 409) {
+    const res = await fetchWithTimeout(
+      `${current}/`,
+      {
+        method: 'MKCOL',
+        headers,
+      },
+      PROBE_TIMEOUT_MS
+    );
+    if (res.status === 409) {
+      const verify = await fetchWithTimeout(
+        `${current}/`,
+        {
+          method: 'PROPFIND',
+          headers: {
+            ...headers,
+            Depth: '0',
+          },
+        },
+        PROBE_TIMEOUT_MS
+      );
+      if (verify.status === 401 || verify.status === 403) {
+        throw new Error(`WebDAV folder authentication failed (${verify.status}) at ${seg}.`);
+      }
+      if (verify.status !== 200 && verify.status !== 207) {
+        throw new Error(`WebDAV folder conflict (MKCOL 409, PROPFIND ${verify.status}) at ${seg}.`);
+      }
+      continue;
+    }
+    if (!res.ok && res.status !== 405 && res.status !== 301 && res.status !== 302) {
       if (res.status === 401 || res.status === 403) {
         throw new Error(`WebDAV folder authentication failed (${res.status}) at ${seg}.`);
       }
@@ -163,10 +217,14 @@ export async function testStorageConnectionWeb(
       const url = profile.category === 'FILES'
         ? `${baseUrl}/storage/v1/bucket/${encodeURIComponent(bucket)}`
         : `${baseUrl}/storage/v1/bucket`;
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: buildAuthHeaders(profile, secrets, true),
-      });
+      const res = await fetchWithTimeout(
+        url,
+        {
+          method: 'GET',
+          headers: buildAuthHeaders(profile, secrets, true),
+        },
+        PROBE_TIMEOUT_MS
+      );
       const latencyMs = Math.max(1, Math.round(performance.now() - start));
       if (res.status === 401 || res.status === 403) {
         return {
@@ -232,15 +290,25 @@ export async function testStorageConnectionWeb(
         accessKeyId: accessKey,
         secretAccessKey: secretKey,
       });
-      const res = await fetch(`${baseUrl}/${encodePathSegments(bucket)}?${query}`, {
-        method: 'GET',
-        headers: {
-          'x-amz-date': signed.amzDate,
-          'x-amz-content-sha256': signed.contentSha256,
-          Authorization: signed.authorization,
-          ...parseCustomHeadersJson(secrets.customHeadersJson),
-        },
+      const targetUrl = buildS3ObjectUrlWeb({
+        endpointBaseUrl: baseUrl,
+        bucket,
+        objectKey: '',
+        queryString: query,
       });
+      const res = await fetchWithTimeout(
+        targetUrl,
+        {
+          method: 'GET',
+          headers: {
+            'x-amz-date': signed.amzDate,
+            'x-amz-content-sha256': signed.contentSha256,
+            Authorization: signed.authorization,
+            ...parseCustomHeadersJson(secrets.customHeadersJson),
+          },
+        },
+        PROBE_TIMEOUT_MS
+      );
       const latencyMs = Math.max(1, Math.round(performance.now() - start));
       if (res.status === 401 || res.status === 403) {
         return {
@@ -287,15 +355,19 @@ export async function testStorageConnectionWeb(
     <D:quota-used-bytes/>
   </D:prop>
 </D:propfind>`;
-      const res = await fetch(`${baseUrl}/`, {
-        method: 'PROPFIND',
-        headers: {
-          ...buildAuthHeaders(profile, secrets, false),
-          Depth: '0',
-          'Content-Type': 'application/xml; charset=utf-8',
+      const res = await fetchWithTimeout(
+        `${baseUrl}/`,
+        {
+          method: 'PROPFIND',
+          headers: {
+            ...buildAuthHeaders(profile, secrets, false),
+            Depth: '0',
+            'Content-Type': 'application/xml; charset=utf-8',
+          },
+          body: propfindBody,
         },
-        body: propfindBody,
-      });
+        PROBE_TIMEOUT_MS
+      );
       const latencyMs = Math.max(1, Math.round(performance.now() - start));
       if (res.status === 401 || res.status === 403) {
         return {
@@ -312,17 +384,27 @@ export async function testStorageConnectionWeb(
       if (res.status === 200 || res.status === 207) {
         const xml = await res.text().catch(() => '');
         const quota = parseWebDavQuotaXml(xml);
+        const rootClean = sanitizeRootFolder(profile.rootPath || DEFAULT_ERP_ROOT_FOLDER);
+        let rootWritable = true;
+        let writeErrNote = '';
+        try {
+          await ensureWebDavFolderPathWeb(baseUrl, rootClean, profile, secrets);
+        } catch (writeErr) {
+          rootWritable = false;
+          const wMsg = writeErr instanceof Error ? writeErr.message : String(writeErr || 'Write denied');
+          writeErrNote = ` | Write probe: ${wMsg.slice(0, 100)}`;
+        }
         const freeText = quota.availableBytes ? ` | Free: ${formatBytesShort(quota.availableBytes)}` : '';
         return {
           status: 'CONNECTED',
           latencyMs,
           canRead: true,
-          canWrite: true,
+          canWrite: rootWritable,
           freeBytes: quota.availableBytes,
           totalBytes: quota.availableBytes !== null && quota.usedBytes !== null
             ? quota.availableBytes + quota.usedBytes
             : null,
-          message: `WebDAV connected in ${latencyMs} ms${freeText}`,
+          message: `WebDAV connected in ${latencyMs} ms${freeText}${writeErrNote}`,
           testedAt: nowStr,
         };
       }
@@ -341,10 +423,14 @@ export async function testStorageConnectionWeb(
     const probeUrl = isOtherCloud && profile.otherCloudProtocol === 'WEBHOOK_EXTERNAL_DB'
       ? baseUrl
       : `${baseUrl}/api/health`;
-    const res = await fetch(probeUrl, {
-      method: 'GET',
-      headers: buildAuthHeaders(profile, secrets, isOtherCloud),
-    });
+    const res = await fetchWithTimeout(
+      probeUrl,
+      {
+        method: 'GET',
+        headers: buildAuthHeaders(profile, secrets, isOtherCloud),
+      },
+      PROBE_TIMEOUT_MS
+    );
     const latencyMs = Math.max(1, Math.round(performance.now() - start));
     if (res.status === 401 || res.status === 403) {
       return {
@@ -431,7 +517,7 @@ export async function uploadBytesToRemoteStorageWeb(opts: {
   if (isOtherCloud && opts.profile.otherCloudProtocol === 'SUPABASE_REST') {
     const bucket = (opts.profile.bucketOrContainer || 'gvpl-erp').trim() || 'gvpl-erp';
     viewUrl = `${baseUrl}/storage/v1/object/${encodePathSegments(bucket)}/${encodePathSegments(fullTreePath)}`;
-    const res = await fetch(viewUrl, {
+    const res = await fetchWithTimeout(viewUrl, {
       method: 'POST',
       headers: {
         ...buildAuthHeaders(opts.profile, opts.secrets, true),
@@ -461,8 +547,12 @@ export async function uploadBytesToRemoteStorageWeb(opts: {
       secretAccessKey: secretKey,
       payloadBytes: opts.bytes,
     });
-    viewUrl = `${baseUrl}/${encodePathSegments(bucket)}/${encodePathSegments(fullTreePath)}`;
-    const res = await fetch(viewUrl, {
+    viewUrl = buildS3ObjectUrlWeb({
+      endpointBaseUrl: baseUrl,
+      bucket,
+      objectKey: fullTreePath,
+    });
+    const res = await fetchWithTimeout(viewUrl, {
       method: 'PUT',
       headers: {
         'x-amz-date': signed.amzDate,
@@ -482,7 +572,7 @@ export async function uploadBytesToRemoteStorageWeb(opts: {
     const fullFolder = parentRel ? `${cleanRoot}/${parentRel}` : cleanRoot;
     await ensureWebDavFolderPathWeb(baseUrl, fullFolder, opts.profile, opts.secrets);
     viewUrl = `${baseUrl}/${encodePathSegments(fullTreePath)}`;
-    const res = await fetch(viewUrl, {
+    const res = await fetchWithTimeout(viewUrl, {
       method: 'PUT',
       headers: {
         ...buildAuthHeaders(opts.profile, opts.secrets, false),
@@ -499,7 +589,7 @@ export async function uploadBytesToRemoteStorageWeb(opts: {
     const uploadUrl = isOtherCloud && opts.profile.otherCloudProtocol === 'WEBHOOK_EXTERNAL_DB'
       ? `${baseUrl}?path=${encodedRel}`
       : `${baseUrl}/api/files/upload?path=${encodedRel}`;
-    const res = await fetch(uploadUrl, {
+    const res = await fetchWithTimeout(uploadUrl, {
       method: 'POST',
       headers: {
         ...buildAuthHeaders(opts.profile, opts.secrets, isOtherCloud),
@@ -585,7 +675,7 @@ async function readRemoteCollectionBytesWeb(opts: {
   const fullPath = `${opts.cleanRoot}/${relPath}`;
 
   if (opts.isRestGateway) {
-    const res = await fetch(`${opts.baseUrl}/api/db/collections/${encodeURIComponent(opts.colKey)}`, {
+    const res = await fetchWithTimeout(`${opts.baseUrl}/api/db/collections/${encodeURIComponent(opts.colKey)}`, {
       method: 'GET',
       headers: buildAuthHeaders(opts.profile, opts.secrets, false),
     });
@@ -595,7 +685,7 @@ async function readRemoteCollectionBytesWeb(opts: {
   }
   if (opts.isOtherCloud && opts.profile.otherCloudProtocol === 'SUPABASE_REST') {
     const bucket = (opts.profile.bucketOrContainer || 'gvpl-erp').trim() || 'gvpl-erp';
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${opts.baseUrl}/storage/v1/object/${encodePathSegments(bucket)}/${encodePathSegments(fullPath)}`,
       {
         method: 'GET',
@@ -619,12 +709,18 @@ async function readRemoteCollectionBytesWeb(opts: {
       accessKeyId: accessKey,
       secretAccessKey: secretKey,
     });
-    const res = await fetch(`${opts.baseUrl}/${encodePathSegments(bucket)}/${encodePathSegments(fullPath)}`, {
+    const targetUrl = buildS3ObjectUrlWeb({
+      endpointBaseUrl: opts.baseUrl,
+      bucket,
+      objectKey: fullPath,
+    });
+    const res = await fetchWithTimeout(targetUrl, {
       method: 'GET',
       headers: {
         'x-amz-date': signed.amzDate,
         'x-amz-content-sha256': signed.contentSha256,
         Authorization: signed.authorization,
+        ...parseCustomHeadersJson(opts.secrets.customHeadersJson),
       },
     });
     if (res.status === 404) return null;
@@ -632,7 +728,7 @@ async function readRemoteCollectionBytesWeb(opts: {
     return new Uint8Array(await res.arrayBuffer());
   }
 
-  const res = await fetch(`${opts.baseUrl}/${encodePathSegments(fullPath)}`, {
+  const res = await fetchWithTimeout(`${opts.baseUrl}/${encodePathSegments(fullPath)}`, {
     method: 'GET',
     headers: buildAuthHeaders(opts.profile, opts.secrets, false),
   });
@@ -743,7 +839,7 @@ export async function pushCollectionsWithIntegrityWeb(opts: {
       let targetVerified = false;
 
       if (isRestGateway) {
-        const res = await fetch(`${baseUrl}/api/db/collections/${encodeURIComponent(col.key)}`, {
+        const res = await fetchWithTimeout(`${baseUrl}/api/db/collections/${encodeURIComponent(col.key)}`, {
           method: 'POST',
           headers: {
             ...buildAuthHeaders(opts.profile, opts.secrets, false),

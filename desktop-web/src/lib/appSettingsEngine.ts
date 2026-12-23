@@ -271,7 +271,7 @@ export async function hashPinWeb(pin: string): Promise<string> {
   const payload = `gvpl_nexus_erp_pin_v2:${pin}`;
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) {
     const encoded = new TextEncoder().encode(payload);
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded);
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded.slice().buffer);
     return Array.from(new Uint8Array(digest))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');

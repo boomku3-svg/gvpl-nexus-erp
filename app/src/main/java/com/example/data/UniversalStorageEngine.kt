@@ -105,7 +105,7 @@ data class UniversalStoragePublicConfig(
     val fileSyncMode: StorageSyncMode = StorageSyncMode.ACTIVE_PRIMARY,
     val liveMirrorTarget: String = "NONE", // NONE, PRIVATE_SERVER, OTHER_CLOUD
     val allowLanHttp: Boolean = false,
-    val lanAllowlistHosts: List<String> = emptyList(),
+    val lanAllowlistHosts: List<String> = UniversalStorageEngine.DEFAULT_LAN_ALLOWLIST_HOSTS,
     val privateDatabaseProfile: StorageConnectionProfile = StorageConnectionProfile(
         id = "private_db",
         category = StorageDomainCategory.DATABASE,
@@ -132,18 +132,23 @@ data class UniversalStoragePublicConfig(
     ),
     val updatedByName: String = ""
 ) {
-    fun toFirestoreMap(uid: String, members: List<String>, existingCreatedBy: String? = null): Map<String, Any> {
+    fun toFirestoreMap(
+        uid: String,
+        members: List<String>,
+        existingCreatedBy: String? = null,
+        hasExistingCreatedAt: Boolean = existingCreatedBy != null
+    ): Map<String, Any> {
         fun profileMap(p: StorageConnectionProfile): Map<String, Any> = mapOf(
-            "id" to p.id,
+            "id" to p.id.trim().ifBlank { "private_server" }.take(64),
             "category" to p.category.name,
-            "label" to p.label,
+            "label" to p.label.trim().ifBlank { "Private Server" }.take(80),
             "protocol" to p.protocol.name,
             "otherCloudProtocol" to p.otherCloudProtocol.name,
             "hostUrl" to p.hostUrl.trim().take(400),
             "port" to p.port.trim().take(10),
             "rootPath" to StoragePathBuilder.sanitizeRootFolder(p.rootPath),
             "usernameOrClientId" to p.usernameOrClientId.trim().take(200),
-            "bucketOrContainer" to p.bucketOrContainer.trim().take(120),
+            "bucketOrContainer" to p.bucketOrContainer.trim().ifBlank { "gvpl-erp" }.take(120),
             "region" to p.region.trim().ifBlank { "us-east-1" }.take(64),
             "useTls" to p.useTls,
             "allowLanHttp" to p.allowLanHttp,
@@ -156,7 +161,7 @@ data class UniversalStoragePublicConfig(
             "fileSyncMode" to fileSyncMode.name,
             "liveMirrorTarget" to liveMirrorTarget,
             "allowLanHttp" to allowLanHttp,
-            "lanAllowlistHosts" to lanAllowlistHosts.map { it.trim() }.filter { it.isNotBlank() }.take(30),
+            "lanAllowlistHosts" to lanAllowlistHosts.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(30),
             "privateDatabaseProfile" to profileMap(privateDatabaseProfile),
             "privateFilesProfile" to profileMap(privateFilesProfile),
             "otherCloudDatabaseProfile" to profileMap(otherCloudDatabaseProfile),
@@ -165,8 +170,10 @@ data class UniversalStoragePublicConfig(
             "memberUids" to members,
             "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
         )
-        if (existingCreatedBy == null) {
+        if (existingCreatedBy.isNullOrBlank()) {
             map["createdBy"] = uid
+        }
+        if (!hasExistingCreatedAt) {
             map["createdAt"] = com.google.firebase.firestore.FieldValue.serverTimestamp()
         }
         return map
@@ -180,7 +187,12 @@ data class UniversalStorageAdminSecrets(
     val otherCloudFilesSecrets: StorageProfileSecrets = StorageProfileSecrets(),
     val updatedByName: String = ""
 ) {
-    fun toFirestoreMap(uid: String, members: List<String>, existingCreatedBy: String? = null): Map<String, Any> {
+    fun toFirestoreMap(
+        uid: String,
+        members: List<String>,
+        existingCreatedBy: String? = null,
+        hasExistingCreatedAt: Boolean = existingCreatedBy != null
+    ): Map<String, Any> {
         fun secMap(s: StorageProfileSecrets): Map<String, Any> = mapOf(
             "passwordOrToken" to s.passwordOrToken.trim().take(512),
             "secretAccessKey" to s.secretAccessKey.trim().take(512),
@@ -195,8 +207,10 @@ data class UniversalStorageAdminSecrets(
             "memberUids" to members,
             "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
         )
-        if (existingCreatedBy == null) {
+        if (existingCreatedBy.isNullOrBlank()) {
             map["createdBy"] = uid
+        }
+        if (!hasExistingCreatedAt) {
             map["createdAt"] = com.google.firebase.firestore.FieldValue.serverTimestamp()
         }
         return map
@@ -473,6 +487,27 @@ data class StorageActivityEntry(
     }
 }
 
+enum class StorageDiagnosticCategory(val label: String) {
+    FIRESTORE_PERMISSION("Firestore Permission Error"),
+    CORS_BLOCKED("CORS Blocked"),
+    TIMEOUT("Timeout"),
+    AUTH_REJECTED("Auth 401/403"),
+    LAN_POLICY_BLOCKED("LAN Policy Blocked"),
+    SSL_CERTIFICATE("SSL Certificate Error"),
+    NETWORK_UNREACHABLE("Server Unreachable"),
+    VALIDATION("Invalid Configuration"),
+    SERVER_ERROR("Server / API Error")
+}
+
+data class StorageDiagnosticError(
+    val category: StorageDiagnosticCategory,
+    val title: String,
+    val detail: String,
+    val suggestedFix: String,
+    val operationLabel: String,
+    val timestamp: String = ""
+)
+
 object UniversalStorageEngine {
     const val COLLECTION_STORAGE_CONFIG = "storage_config"
     const val DOC_PUBLIC_MAIN = "main"
@@ -480,6 +515,8 @@ object UniversalStorageEngine {
     const val CONFIG_ENC_FORMAT = "GVPL_STORAGE_CONFIG_ENC_V1"
     const val CONFIG_PBKDF2_ITERATIONS = 120000
     const val EMPTY_SHA256_HEX = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    const val SECRET_MASK = "********"
+    val DEFAULT_LAN_ALLOWLIST_HOSTS = listOf("127.0.0.1", "localhost")
 
     private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
 
@@ -499,23 +536,177 @@ object UniversalStorageEngine {
             (a == 100 && b in 64..127)
     }
 
+    fun normalizeAllowlistHost(raw: String): String {
+        var s = raw.trim().lowercase(Locale.US)
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .trim()
+        if (s.startsWith("[")) {
+            return s.substringAfter('[').substringBefore(']').trim()
+        }
+        if (s.count { it == ':' } == 1) {
+            s = s.substringBefore(':').trim()
+        }
+        return s
+    }
+
+    fun mergePreservingMaskedSecrets(
+        incoming: UniversalStorageAdminSecrets,
+        existing: UniversalStorageAdminSecrets,
+        preserveBlankFromExisting: Boolean = false
+    ): UniversalStorageAdminSecrets {
+        fun mergeSlot(inc: StorageProfileSecrets, cur: StorageProfileSecrets): StorageProfileSecrets {
+            val incToken = inc.passwordOrToken.trim()
+            val incS3 = inc.secretAccessKey.trim()
+            val incHeaders = inc.customHeadersJson.trim()
+            return StorageProfileSecrets(
+                passwordOrToken = when {
+                    incToken == SECRET_MASK -> cur.passwordOrToken
+                    preserveBlankFromExisting && incToken.isBlank() -> cur.passwordOrToken
+                    else -> inc.passwordOrToken
+                },
+                secretAccessKey = when {
+                    incS3 == SECRET_MASK -> cur.secretAccessKey
+                    preserveBlankFromExisting && incS3.isBlank() -> cur.secretAccessKey
+                    else -> inc.secretAccessKey
+                },
+                customHeadersJson = when {
+                    incHeaders == SECRET_MASK -> cur.customHeadersJson
+                    preserveBlankFromExisting && (incHeaders.isBlank() || incHeaders == "{}") &&
+                        cur.customHeadersJson.isNotBlank() && cur.customHeadersJson.trim() != "{}" -> cur.customHeadersJson
+                    else -> inc.customHeadersJson.ifBlank { "{}" }
+                }
+            )
+        }
+        return UniversalStorageAdminSecrets(
+            privateDatabaseSecrets = mergeSlot(incoming.privateDatabaseSecrets, existing.privateDatabaseSecrets),
+            privateFilesSecrets = mergeSlot(incoming.privateFilesSecrets, existing.privateFilesSecrets),
+            otherCloudDatabaseSecrets = mergeSlot(incoming.otherCloudDatabaseSecrets, existing.otherCloudDatabaseSecrets),
+            otherCloudFilesSecrets = mergeSlot(incoming.otherCloudFilesSecrets, existing.otherCloudFilesSecrets),
+            updatedByName = incoming.updatedByName.ifBlank { existing.updatedByName }
+        )
+    }
+
+    fun classifyStorageError(
+        operationLabel: String,
+        rawError: String,
+        timestamp: String = ""
+    ): StorageDiagnosticError {
+        val msg = rawError.trim().ifBlank { "Unknown storage error." }
+        val lower = msg.lowercase(Locale.US)
+        val ts = timestamp.ifBlank {
+            SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.US).format(Date())
+        }
+        return when {
+            lower.contains("permission_denied") || lower.contains("missing or insufficient permissions") || lower.contains("permission denied on") ->
+                StorageDiagnosticError(
+                    category = StorageDiagnosticCategory.FIRESTORE_PERMISSION,
+                    title = StorageDiagnosticCategory.FIRESTORE_PERMISSION.label,
+                    detail = msg,
+                    suggestedFix = "Confirm your Google account is an active Workspace Admin in User Master, ensure Firestore rules are deployed, and retry. Your typed form fields are safely preserved.",
+                    operationLabel = operationLabel,
+                    timestamp = ts
+                )
+            lower.contains("cors") || lower.contains("access-control-allow") || lower.contains("preflight") ->
+                StorageDiagnosticError(
+                    category = StorageDiagnosticCategory.CORS_BLOCKED,
+                    title = StorageDiagnosticCategory.CORS_BLOCKED.label,
+                    detail = msg,
+                    suggestedFix = "Ensure the Private Server handles OPTIONS preflight before authentication and returns Access-Control-Allow-Origin and custom GVPL/WebDAV headers.",
+                    operationLabel = operationLabel,
+                    timestamp = ts
+                )
+            lower.contains("timeout") || lower.contains("timed out") || lower.contains("aborted") ->
+                StorageDiagnosticError(
+                    category = StorageDiagnosticCategory.TIMEOUT,
+                    title = StorageDiagnosticCategory.TIMEOUT.label,
+                    detail = msg,
+                    suggestedFix = "Check that the Private Server is running, reachable on your Wi-Fi or Tunnel, and not asleep or blocked by a firewall.",
+                    operationLabel = operationLabel,
+                    timestamp = ts
+                )
+            lower.contains("401") || lower.contains("403") || lower.contains("auth") || lower.contains("unauthorized") || lower.contains("rejected") || lower.contains("signature") ->
+                StorageDiagnosticError(
+                    category = StorageDiagnosticCategory.AUTH_REJECTED,
+                    title = StorageDiagnosticCategory.AUTH_REJECTED.label,
+                    detail = msg,
+                    suggestedFix = "Verify your Username, Bearer Token / Password, S3 Access Key & Secret Key, or custom headers in the Admin Vault.",
+                    operationLabel = operationLabel,
+                    timestamp = ts
+                )
+            lower.contains("allowlist") || lower.contains("lan http") || lower.contains("public internet servers must use https") || lower.contains("cleartext") ->
+                StorageDiagnosticError(
+                    category = StorageDiagnosticCategory.LAN_POLICY_BLOCKED,
+                    title = StorageDiagnosticCategory.LAN_POLICY_BLOCKED.label,
+                    detail = msg,
+                    suggestedFix = "Enable 'Allow Local LAN HTTP (Office Wi-Fi Only)' for local IP/mDNS testing and ensure the host is listed in the LAN HTTP Allowlist, or use HTTPS.",
+                    operationLabel = operationLabel,
+                    timestamp = ts
+                )
+            lower.contains("ssl") || lower.contains("certificate") || lower.contains("pkix") || lower.contains("handshake") || lower.contains("certpath") ->
+                StorageDiagnosticError(
+                    category = StorageDiagnosticCategory.SSL_CERTIFICATE,
+                    title = StorageDiagnosticCategory.SSL_CERTIFICATE.label,
+                    detail = msg,
+                    suggestedFix = "Use a trusted TLS certificate (Cloudflare Tunnel, Tailscale HTTPS, or Let's Encrypt) rather than an untrusted self-signed certificate.",
+                    operationLabel = operationLabel,
+                    timestamp = ts
+                )
+            lower.contains("enter a valid") || lower.contains("malformed") || lower.contains("required") || lower.contains("configure ") ->
+                StorageDiagnosticError(
+                    category = StorageDiagnosticCategory.VALIDATION,
+                    title = StorageDiagnosticCategory.VALIDATION.label,
+                    detail = msg,
+                    suggestedFix = "Check the Host URL, Port, Bucket/Region, or required credentials in the form above.",
+                    operationLabel = operationLabel,
+                    timestamp = ts
+                )
+            lower.contains("unreachable") || lower.contains("failed to connect") || lower.contains("econnrefused") || lower.contains("unknownhost") || lower.contains("unable to resolve") ->
+                StorageDiagnosticError(
+                    category = StorageDiagnosticCategory.NETWORK_UNREACHABLE,
+                    title = StorageDiagnosticCategory.NETWORK_UNREACHABLE.label,
+                    detail = msg,
+                    suggestedFix = "Verify the server process is listening on the specified host/port and that this device is on the same LAN or VPN/Tunnel.",
+                    operationLabel = operationLabel,
+                    timestamp = ts
+                )
+            else ->
+                StorageDiagnosticError(
+                    category = StorageDiagnosticCategory.SERVER_ERROR,
+                    title = StorageDiagnosticCategory.SERVER_ERROR.label,
+                    detail = msg,
+                    suggestedFix = "Inspect server logs or HTTP response status and retry.",
+                    operationLabel = operationLabel,
+                    timestamp = ts
+                )
+        }
+    }
+
     fun buildNormalizedBaseUrl(
         rawHostUrl: String,
         port: String = "",
-        useTls: Boolean = true
+        useTls: Boolean = true,
+        allowLanHttp: Boolean = false
     ): String {
-        val trimmed = rawHostUrl.trim()
-        if (trimmed.isBlank()) return ""
-        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            trimmed
+        val cleaned = rawHostUrl.trim().trim('"', '\'').trim()
+        if (cleaned.isBlank()) return ""
+        val cleanPort = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        val withScheme = if (cleaned.startsWith("http://", ignoreCase = true) || cleaned.startsWith("https://", ignoreCase = true)) {
+            cleaned
         } else {
-            val scheme = if (useTls) "https" else "http"
-            "$scheme://$trimmed"
+            val probeUri = runCatching { URI("https://$cleaned") }.getOrNull()
+            val candidateHost = probeUri?.host.orEmpty()
+            val urlPort = probeUri?.port?.takeIf { it > 0 } ?: cleanPort
+            val inferHttpForLocal = allowLanHttp && isPrivateLanHost(candidateHost) && urlPort != null && urlPort != 443
+            val scheme = if (!useTls || inferHttpForLocal) "http" else "https"
+            "$scheme://$cleaned"
         }
         val parsed = runCatching { URI(withScheme) }.getOrNull() ?: return ""
         val scheme = parsed.scheme?.lowercase(Locale.US) ?: return ""
         val host = parsed.host ?: return ""
-        val cleanPort = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
         val finalPort = parsed.port.takeIf { it > 0 } ?: cleanPort
         val portSuffix = when {
             finalPort == null -> ""
@@ -532,7 +723,8 @@ object UniversalStorageEngine {
         globalAllowLanHttp: Boolean,
         allowlistHosts: List<String> = emptyList()
     ): EndpointValidationResult {
-        val normalized = buildNormalizedBaseUrl(profile.hostUrl, profile.port, profile.useTls)
+        val allowLan = globalAllowLanHttp || profile.allowLanHttp
+        val normalized = buildNormalizedBaseUrl(profile.hostUrl, profile.port, profile.useTls, allowLan)
         if (normalized.isBlank()) {
             return EndpointValidationResult(
                 valid = false,
@@ -542,7 +734,8 @@ object UniversalStorageEngine {
         val parsed = runCatching { URI(normalized) }.getOrNull()
             ?: return EndpointValidationResult(valid = false, reason = "Malformed endpoint URI.")
         val scheme = parsed.scheme.orEmpty().lowercase(Locale.US)
-        val host = parsed.host.orEmpty().lowercase(Locale.US)
+        val hostRaw = parsed.host.orEmpty().lowercase(Locale.US)
+        val host = hostRaw.removeSurrounding("[", "]")
         if (scheme != "https" && scheme != "http") {
             return EndpointValidationResult(valid = false, reason = "Only HTTP or HTTPS endpoints are supported.")
         }
@@ -558,7 +751,6 @@ object UniversalStorageEngine {
                     reason = "Public internet servers must use HTTPS (TLS). Use Cloudflare Tunnel or Let's Encrypt for https://."
                 )
             }
-            val allowLan = globalAllowLanHttp || profile.allowLanHttp
             if (!allowLan) {
                 return EndpointValidationResult(
                     valid = false,
@@ -568,7 +760,8 @@ object UniversalStorageEngine {
                     reason = "Enable 'Allow LAN HTTP (Local Server)' to connect over unencrypted local HTTP."
                 )
             }
-            if (allowlistHosts.isNotEmpty() && allowlistHosts.none { it.equals(host, ignoreCase = true) }) {
+            val cleanAllowlist = allowlistHosts.map(::normalizeAllowlistHost).filter { it.isNotBlank() }
+            if (cleanAllowlist.isNotEmpty() && cleanAllowlist.none { it == host }) {
                 return EndpointValidationResult(
                     valid = false,
                     normalizedBaseUrl = normalized,
@@ -615,6 +808,44 @@ object UniversalStorageEngine {
         return mac.doFinal(data.toByteArray(Charsets.UTF_8))
     }
 
+    fun isVirtualHostedS3Url(endpointBaseUrl: String, bucket: String): Boolean {
+        val cleanBucket = bucket.trim().trim('/').lowercase(Locale.US)
+        if (cleanBucket.isBlank()) return false
+        val host = runCatching { URI(endpointBaseUrl.trimEnd('/')).host.orEmpty().lowercase(Locale.US) }.getOrDefault("")
+        if (host.isBlank()) return false
+        if (host == "$cleanBucket.s3.amazonaws.com" ||
+            host.startsWith("$cleanBucket.s3.") ||
+            host.startsWith("$cleanBucket.s3-")
+        ) return true
+        return host.startsWith("$cleanBucket.") && (
+            host.endsWith(".amazonaws.com") ||
+                host.endsWith(".r2.cloudflarestorage.com") ||
+                host.endsWith(".digitaloceanspaces.com") ||
+                host.endsWith(".backblazeb2.com") ||
+                host.endsWith(".wasabisys.com")
+            )
+    }
+
+    fun buildS3ObjectUrl(
+        endpointBaseUrl: String,
+        bucket: String,
+        objectKey: String = "",
+        queryString: String = ""
+    ): String {
+        val base = endpointBaseUrl.trimEnd('/')
+        val cleanBucket = bucket.trim().trim('/')
+        val cleanKey = objectKey.trim().trimStart('/')
+        val virtualHosted = isVirtualHostedS3Url(base, cleanBucket)
+        val rawSegments = if (virtualHosted) {
+            cleanKey.split('/').filter { it.isNotBlank() }
+        } else {
+            (listOf(cleanBucket) + cleanKey.split('/')).filter { it.isNotBlank() }
+        }
+        val pathPart = if (rawSegments.isEmpty()) "" else "/" + rawSegments.joinToString("/") { encodeRfc3986(it) }
+        val cleanQuery = queryString.trim().trimStart('?')
+        return if (cleanQuery.isBlank()) "$base$pathPart" else "$base$pathPart?$cleanQuery"
+    }
+
     fun signS3Request(
         method: String,
         endpointBaseUrl: String,
@@ -644,8 +875,12 @@ object UniversalStorageEngine {
         val basePath = parsed.path.orEmpty().trimEnd('/')
         val cleanBucket = bucket.trim().trim('/')
         val cleanKey = objectKey.trim().trimStart('/')
-        val rawSegments = (listOf(basePath, cleanBucket) + cleanKey.split('/'))
-            .filter { it.isNotBlank() }
+        val virtualHosted = isVirtualHostedS3Url(endpointBaseUrl, cleanBucket)
+        val rawSegments = if (virtualHosted) {
+            (listOf(basePath) + cleanKey.split('/')).filter { it.isNotBlank() }
+        } else {
+            (listOf(basePath, cleanBucket) + cleanKey.split('/')).filter { it.isNotBlank() }
+        }
         val canonicalUri = "/" + rawSegments.joinToString("/") { encodeRfc3986(it) }
         val canonicalQuery = canonicalizeQuery(queryString)
         val canonicalHeaders = "host:$hostHeader\nx-amz-content-sha256:$payloadHash\nx-amz-date:$amzDate\n"
@@ -865,13 +1100,16 @@ object UniversalStorageEngine {
                 syncMode = runCatching { StorageSyncMode.valueOf(src.optString("syncMode")) }.getOrDefault(fallback.syncMode)
             )
         }
-        val allowList = mutableListOf<String>()
-        val allowArr = obj.optJSONArray("lanAllowlistHosts")
-        if (allowArr != null) {
-            for (i in 0 until allowArr.length()) {
-                val h = allowArr.optString(i).trim()
-                if (h.isNotBlank()) allowList.add(h)
-            }
+        val allowList = if (obj.has("lanAllowlistHosts") && obj.optJSONArray("lanAllowlistHosts") != null) {
+            val arr = obj.optJSONArray("lanAllowlistHosts")!!
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val h = arr.optString(i).trim()
+                    if (h.isNotBlank()) add(h)
+                }
+            }.distinct()
+        } else {
+            defaults.lanAllowlistHosts
         }
         val mirrorRaw = obj.optString("liveMirrorTarget", "NONE")
         val cleanMirror = if (mirrorRaw == "PRIVATE_SERVER" || mirrorRaw == "OTHER_CLOUD") mirrorRaw else "NONE"
@@ -882,7 +1120,7 @@ object UniversalStorageEngine {
             fileSyncMode = runCatching { StorageSyncMode.valueOf(obj.optString("fileSyncMode")) }.getOrDefault(defaults.fileSyncMode),
             liveMirrorTarget = cleanMirror,
             allowLanHttp = obj.optBoolean("allowLanHttp", false),
-            lanAllowlistHosts = allowList.distinct(),
+            lanAllowlistHosts = allowList,
             privateDatabaseProfile = parseProfile(obj.optJSONObject("privateDatabaseProfile"), defaults.privateDatabaseProfile),
             privateFilesProfile = parseProfile(obj.optJSONObject("privateFilesProfile"), defaults.privateFilesProfile),
             otherCloudDatabaseProfile = parseProfile(obj.optJSONObject("otherCloudDatabaseProfile"), defaults.otherCloudDatabaseProfile),
@@ -1041,9 +1279,30 @@ object UniversalStorageEngine {
             const DATA_DIR = path.resolve(process.env.GVPL_DATA_DIR || './$cleanRoot');
             fs.mkdirSync(DATA_DIR, { recursive: true });
             
-            app.use(cors());
+            const corsOptions = {
+              origin: true,
+              credentials: true,
+              methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PROPFIND', 'MKCOL', 'HEAD'],
+              allowedHeaders: [
+                'Authorization',
+                'Content-Type',
+                'X-API-Key',
+                'apikey',
+                'Depth',
+                'X-GVPL-Root-Path',
+                'X-GVPL-Tree-Path',
+                'X-File-Name',
+                'X-Content-SHA256',
+                'x-amz-date',
+                'x-amz-content-sha256',
+              ],
+              exposedHeaders: ['X-Storage-Free-Bytes', 'ETag'],
+            };
+            app.use(cors(corsOptions));
+            app.options('*', cors(corsOptions));
             app.use(express.json({ limit: '50mb' }));
             app.use((req, res, next) => {
+              if (req.method === 'OPTIONS') return res.sendStatus(204);
               const auth = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
               const apiKey = String(req.headers['x-api-key'] || '').trim();
               if (auth !== TOKEN && apiKey !== TOKEN) return res.status(401).json({ ok: false, error: 'Unauthorized' });
@@ -1067,6 +1326,7 @@ object UniversalStorageEngine {
                 const out = execFileSync('df', ['-B1', DATA_DIR]).toString().trim().split('\n')[1].split(/\s+/);
                 freeBytes = Number(out[3]) || null;
               } catch (_) {}
+              if (freeBytes) res.setHeader('X-Storage-Free-Bytes', String(freeBytes));
               res.json({ ok: true, service: 'GVPL_PRIVATE_SERVER', canRead: true, canWrite: true, freeBytes });
             });
             

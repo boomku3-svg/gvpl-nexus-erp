@@ -101,14 +101,19 @@ fun UniversalStorageManagerCard(
     val migrationIntegrityReport by viewModel.migrationIntegrityReport.collectAsStateWithLifecycle()
     val storageActivityFeed by viewModel.storageActivityFeed.collectAsStateWithLifecycle()
 
+    val draftConfig by viewModel.storageDraftConfig.collectAsStateWithLifecycle()
+    val draftSecrets by viewModel.storageDraftSecrets.collectAsStateWithLifecycle()
+    val allowlistText by viewModel.storageDraftAllowlistText.collectAsStateWithLifecycle()
+    val isSavingStorage by viewModel.savingStorageSettings.collectAsStateWithLifecycle()
+    val isSwitchingProvider by viewModel.switchingStorageProvider.collectAsStateWithLifecycle()
+    val lastDiagnostic by viewModel.storageLastDiagnostic.collectAsStateWithLifecycle()
+
     LaunchedEffect(Unit) {
         viewModel.initStorageLocalState(context)
     }
 
-    var draftConfig by remember(cloudConfig) { mutableStateOf(cloudConfig) }
-    var draftSecrets by remember(cloudSecrets) { mutableStateOf(cloudSecrets) }
-    var allowlistText by remember(cloudConfig.lanAllowlistHosts) {
-        mutableStateOf(cloudConfig.lanAllowlistHosts.joinToString(", "))
+    LaunchedEffect(cloudConfig, cloudSecrets) {
+        viewModel.syncStorageDraftFromCloudIfClean(cloudConfig, cloudSecrets)
     }
 
     var activeTab by remember { mutableStateOf("DATABASE") } // DATABASE or FILES
@@ -186,20 +191,24 @@ fun UniversalStorageManagerCard(
     }
 
     fun updateCurrentProfile(transform: (StorageConnectionProfile) -> StorageConnectionProfile) {
-        draftConfig = when {
-            isDbTab && !isOtherCloud -> draftConfig.copy(privateDatabaseProfile = transform(draftConfig.privateDatabaseProfile))
-            isDbTab && isOtherCloud -> draftConfig.copy(otherCloudDatabaseProfile = transform(draftConfig.otherCloudDatabaseProfile))
-            !isDbTab && !isOtherCloud -> draftConfig.copy(privateFilesProfile = transform(draftConfig.privateFilesProfile))
-            else -> draftConfig.copy(otherCloudFilesProfile = transform(draftConfig.otherCloudFilesProfile))
+        viewModel.updateStorageDraftConfig { cur ->
+            when {
+                isDbTab && !isOtherCloud -> cur.copy(privateDatabaseProfile = transform(cur.privateDatabaseProfile))
+                isDbTab && isOtherCloud -> cur.copy(otherCloudDatabaseProfile = transform(cur.otherCloudDatabaseProfile))
+                !isDbTab && !isOtherCloud -> cur.copy(privateFilesProfile = transform(cur.privateFilesProfile))
+                else -> cur.copy(otherCloudFilesProfile = transform(cur.otherCloudFilesProfile))
+            }
         }
     }
 
     fun updateCurrentSecrets(transform: (StorageProfileSecrets) -> StorageProfileSecrets) {
-        draftSecrets = when {
-            isDbTab && !isOtherCloud -> draftSecrets.copy(privateDatabaseSecrets = transform(draftSecrets.privateDatabaseSecrets))
-            isDbTab && isOtherCloud -> draftSecrets.copy(otherCloudDatabaseSecrets = transform(draftSecrets.otherCloudDatabaseSecrets))
-            !isDbTab && !isOtherCloud -> draftSecrets.copy(privateFilesSecrets = transform(draftSecrets.privateFilesSecrets))
-            else -> draftSecrets.copy(otherCloudFilesSecrets = transform(draftSecrets.otherCloudFilesSecrets))
+        viewModel.updateStorageDraftSecrets { cur ->
+            when {
+                isDbTab && !isOtherCloud -> cur.copy(privateDatabaseSecrets = transform(cur.privateDatabaseSecrets))
+                isDbTab && isOtherCloud -> cur.copy(otherCloudDatabaseSecrets = transform(cur.otherCloudDatabaseSecrets))
+                !isDbTab && !isOtherCloud -> cur.copy(privateFilesSecrets = transform(cur.privateFilesSecrets))
+                else -> cur.copy(otherCloudFilesSecrets = transform(cur.otherCloudFilesSecrets))
+            }
         }
     }
 
@@ -627,7 +636,11 @@ fun UniversalStorageManagerCard(
                 ErpTextField(
                     value = if (showTokenSecret) currentSecrets.passwordOrToken else "*".repeat(currentSecrets.passwordOrToken.length.coerceIn(0, 20)),
                     onValueChange = { v -> if (showTokenSecret) updateCurrentSecrets { it.copy(passwordOrToken = v) } },
-                    label = "Password / API Key / Bearer Token (Admin Vault)",
+                    label = if (currentSecrets.passwordOrToken.isNotBlank()) {
+                        "Password / API Token (Saved in Vault)"
+                    } else {
+                        "Password / API Key / Bearer Token (Admin Vault)"
+                    },
                     placeholder = "Paste server token or password",
                     enabled = showTokenSecret,
                     modifier = Modifier.weight(1f)
@@ -733,8 +746,15 @@ fun UniversalStorageManagerCard(
                 checked = draftConfig.allowLanHttp || currentProfile.allowLanHttp,
                 enabled = session.isAdmin,
                 onCheckedChange = { v ->
-                    draftConfig = draftConfig.copy(allowLanHttp = v)
-                    updateCurrentProfile { it.copy(allowLanHttp = v) }
+                    viewModel.updateStorageDraftConfig { cur ->
+                        val updated = cur.copy(allowLanHttp = v)
+                        when {
+                            isDbTab && !isOtherCloud -> updated.copy(privateDatabaseProfile = updated.privateDatabaseProfile.copy(allowLanHttp = v))
+                            isDbTab && isOtherCloud -> updated.copy(otherCloudDatabaseProfile = updated.otherCloudDatabaseProfile.copy(allowLanHttp = v))
+                            !isDbTab && !isOtherCloud -> updated.copy(privateFilesProfile = updated.privateFilesProfile.copy(allowLanHttp = v))
+                            else -> updated.copy(otherCloudFilesProfile = updated.otherCloudFilesProfile.copy(allowLanHttp = v))
+                        }
+                    }
                 },
                 modifier = Modifier.testTag("sw_allow_lan_http"),
                 colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = t.accentPrimary)
@@ -745,9 +765,9 @@ fun UniversalStorageManagerCard(
             Column(modifier = Modifier.padding(top = 6.dp)) {
                 ErpTextField(
                     value = allowlistText,
-                    onValueChange = { allowlistText = it },
+                    onValueChange = { viewModel.updateStorageDraftAllowlist(it) },
                     label = "Allowed LAN HTTP Hosts (Optional Allowlist)",
-                    placeholder = "192.168.1.50, raspberrypi.local, gvpl-nas.local",
+                    placeholder = "127.0.0.1, localhost, 192.168.1.50, raspberrypi.local",
                     enabled = session.isAdmin
                 )
             }
@@ -772,13 +792,20 @@ fun UniversalStorageManagerCard(
                     selected = currentProfile.syncMode == mode,
                     enabled = session.isAdmin,
                     onClick = {
-                        updateCurrentProfile { it.copy(syncMode = mode) }
-                        if (mode == StorageSyncMode.LIVE_MIRROR) {
-                            draftConfig = draftConfig.copy(
-                                liveMirrorTarget = if (isOtherCloud) "OTHER_CLOUD" else "PRIVATE_SERVER"
-                            )
-                        } else if (draftConfig.liveMirrorTarget == (if (isOtherCloud) "OTHER_CLOUD" else "PRIVATE_SERVER")) {
-                            draftConfig = draftConfig.copy(liveMirrorTarget = "NONE")
+                        viewModel.updateStorageDraftConfig { cur ->
+                            val updatedProfile = when {
+                                isDbTab && !isOtherCloud -> cur.copy(privateDatabaseProfile = cur.privateDatabaseProfile.copy(syncMode = mode))
+                                isDbTab && isOtherCloud -> cur.copy(otherCloudDatabaseProfile = cur.otherCloudDatabaseProfile.copy(syncMode = mode))
+                                !isDbTab && !isOtherCloud -> cur.copy(privateFilesProfile = cur.privateFilesProfile.copy(syncMode = mode))
+                                else -> cur.copy(otherCloudFilesProfile = cur.otherCloudFilesProfile.copy(syncMode = mode))
+                            }
+                            if (mode == StorageSyncMode.LIVE_MIRROR) {
+                                updatedProfile.copy(liveMirrorTarget = if (isOtherCloud) "OTHER_CLOUD" else "PRIVATE_SERVER")
+                            } else if (updatedProfile.liveMirrorTarget == (if (isOtherCloud) "OTHER_CLOUD" else "PRIVATE_SERVER")) {
+                                updatedProfile.copy(liveMirrorTarget = "NONE")
+                            } else {
+                                updatedProfile
+                            }
                         }
                     },
                     label = { Text(mode.label) },
@@ -858,6 +885,72 @@ fun UniversalStorageManagerCard(
             }
         }
 
+        val diag = lastDiagnostic
+        if (diag != null) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = t.dangerBg,
+                border = BorderStroke(1.dp, t.dangerBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("universal_diagnostic_card")
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusBadge(label = diag.category.label.uppercase(), tone = BadgeTone.DANGER)
+                        Text(
+                            text = "${diag.operationLabel} • ${diag.timestamp}",
+                            style = MonoCodeStyle,
+                            color = t.textSecondary
+                        )
+                    }
+                    Text(
+                        text = diag.detail,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = t.dangerInk
+                    )
+                    Text(
+                        text = "Fix: ${diag.suggestedFix}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { viewModel.retryLastStorageOperation() },
+                            enabled = session.isAdmin && !isSavingStorage && !isSwitchingProvider && !transferProgress.running,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("universal_diagnostic_retry_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                        ) {
+                            Icon(GvplIcons.RefreshSync, contentDescription = "Retry operation", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.clearStorageDiagnostic() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("universal_diagnostic_dismiss_btn"),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text("Dismiss")
+                        }
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
 
         // Primary Actions: Test Live Connection + Save Server Profile
@@ -876,7 +969,7 @@ fun UniversalStorageManagerCard(
                         isOtherCloud = isOtherCloud
                     )
                 },
-                enabled = session.isAdmin && !isTestingThis,
+                enabled = session.isAdmin && !isTestingThis && !isSwitchingProvider,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -891,10 +984,9 @@ fun UniversalStorageManagerCard(
             Button(
                 onClick = {
                     val finalConfig = draftConfig.copy(lanAllowlistHosts = parseAllowlist())
-                    draftConfig = finalConfig
                     viewModel.saveUniversalStorageSettings(finalConfig, draftSecrets)
                 },
-                enabled = session.isAdmin,
+                enabled = session.isAdmin && !isSavingStorage && !isSwitchingProvider,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -904,7 +996,7 @@ fun UniversalStorageManagerCard(
             ) {
                 Icon(GvplIcons.ShieldLock, contentDescription = "Save Server Profile", modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Save Profile")
+                Text(if (isSavingStorage) "Saving..." else "Save Profile")
             }
         }
 
@@ -918,11 +1010,11 @@ fun UniversalStorageManagerCard(
             OutlinedButton(
                 onClick = {
                     val finalConfig = draftConfig.copy(lanAllowlistHosts = parseAllowlist())
-                    draftConfig = finalConfig
-                    viewModel.saveUniversalStorageSettings(finalConfig, draftSecrets)
-                    viewModel.runTwoWayStorageSync("PUSH", useOtherCloud = isOtherCloud, resumeFromCheckpoint = false)
+                    viewModel.saveUniversalStorageSettings(finalConfig, draftSecrets) {
+                        viewModel.runTwoWayStorageSync("PUSH", useOtherCloud = isOtherCloud, resumeFromCheckpoint = false)
+                    }
                 },
-                enabled = session.isAdmin && !transferProgress.running,
+                enabled = session.isAdmin && !transferProgress.running && !isSavingStorage && !isSwitchingProvider,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -934,11 +1026,11 @@ fun UniversalStorageManagerCard(
             OutlinedButton(
                 onClick = {
                     val finalConfig = draftConfig.copy(lanAllowlistHosts = parseAllowlist())
-                    draftConfig = finalConfig
-                    viewModel.saveUniversalStorageSettings(finalConfig, draftSecrets)
-                    viewModel.runTwoWayStorageSync("PULL", useOtherCloud = isOtherCloud, resumeFromCheckpoint = false)
+                    viewModel.saveUniversalStorageSettings(finalConfig, draftSecrets) {
+                        viewModel.runTwoWayStorageSync("PULL", useOtherCloud = isOtherCloud, resumeFromCheckpoint = false)
+                    }
                 },
-                enabled = session.isAdmin && !transferProgress.running,
+                enabled = session.isAdmin && !transferProgress.running && !isSavingStorage && !isSwitchingProvider,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
