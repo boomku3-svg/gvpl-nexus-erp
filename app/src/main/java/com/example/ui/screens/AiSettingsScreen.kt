@@ -65,6 +65,7 @@ import com.example.data.ErpConstants
 import com.example.data.LegacyFeatureFlags
 import com.example.data.OfflineErpBrain
 import com.example.data.ScreenCopilotLanguage
+import com.example.ui.components.AiProviderSettingsCard
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DostMascotMood
 import com.example.ui.components.ErpDropdownField
@@ -103,6 +104,9 @@ fun AiSettingsScreen(
     val isWsTesting by viewModel.aiWorkspaceTesting.collectAsStateWithLifecycle()
     val learningRules by viewModel.aiLearningRules.collectAsStateWithLifecycle()
     val legacyFlags by viewModel.legacyFlags.collectAsStateWithLifecycle()
+    val aiProviderSettings by viewModel.aiProviderSettings.collectAsStateWithLifecycle()
+    val nvidiaTestResult by viewModel.nvidiaTestResult.collectAsStateWithLifecycle()
+    val isNvidiaTesting by viewModel.nvidiaTesting.collectAsStateWithLifecycle()
 
     var showTrainAiDialog by remember { mutableStateOf(false) }
 
@@ -239,6 +243,27 @@ fun AiSettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        val currentAccountEmail = session.member?.email.orEmpty()
+        AiProviderSettingsCard(
+            savedSettings = aiProviderSettings,
+            testResult = nvidiaTestResult,
+            isTesting = isNvidiaTesting,
+            onSwitchProvider = viewModel::switchAiProvider,
+            onSaveSettings = { next -> viewModel.saveAiProviderSettings(next) },
+            onTestConnection = viewModel::testNvidiaConnection,
+            onClearTestResult = viewModel::clearNvidiaTestResult,
+            userEmail = currentAccountEmail,
+            onApplyGeminiWizard = { key, model ->
+                viewModel.applyWizardGeminiKey(key, model, currentAccountEmail)
+                apiKeyInput = key
+                selectedModel = model
+                keyPref = AiKeyPreference.PERSONAL
+            },
+            onApplyNvidiaWizard = { key, modelId ->
+                viewModel.applyWizardNvidiaKey(key, modelId, currentAccountEmail)
+            }
+        )
+
         // 1. STATUS & PERSONAL KEY CARD
         GvplCard(contentPadding = PaddingValues(16.dp)) {
             Row(

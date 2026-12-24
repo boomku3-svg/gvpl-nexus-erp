@@ -114,7 +114,9 @@ data class AgentResponse(
     val followUps: List<String> = emptyList(),
     val isFallbackOffline: Boolean = false,
     val fallbackReason: String = "",
-    val modelsAttempted: List<String> = emptyList()
+    val modelsAttempted: List<String> = emptyList(),
+    val reasoningContent: String = "",
+    val providerUsed: String = "DEFAULT"
 )
 
 enum class ScreenCopilotLanguage(val label: String, val localeTag: String) {
@@ -141,13 +143,17 @@ data class ScreenCopilotMessage(
     val isError: Boolean = false,
     val isFallbackOffline: Boolean = false,
     val fallbackReason: String = "",
-    val feedback: String? = null
+    val feedback: String? = null,
+    val reasoningContent: String = "",
+    val providerUsed: String = "DEFAULT"
 )
 
 class AiSettingsRepository(private val context: Context) {
+    internal val appContext: Context get() = context.applicationContext
     private val keyApiKey = stringPreferencesKey("gemini_api_key")
     private val keyModel = stringPreferencesKey("gemini_model")
     private val keyPref = stringPreferencesKey("gemini_key_preference")
+    private val keyLegacyMigrated = booleanPreferencesKey("legacy_gemini_migrated_v1")
     private val keyAgentEnabled = booleanPreferencesKey("gemini_agent_enabled")
     private val keyPersonaVibe = stringPreferencesKey("dost_persona_vibe")
     private val keyHumorLevel = stringPreferencesKey("dost_humor_level")
@@ -156,15 +162,49 @@ class AiSettingsRepository(private val context: Context) {
     private val keyTtsSpeed = floatPreferencesKey("dost_tts_speed")
     private val keyFavCommands = stringSetPreferencesKey("dost_fav_commands")
 
+    private val activeScopeFlow = kotlinx.coroutines.flow.MutableStateFlow("")
+
+    private fun scopedApiKey(scope: String) =
+        if (scope.isBlank()) keyApiKey else stringPreferencesKey("gemini_api_key_u_$scope")
+    private fun scopedModel(scope: String) =
+        if (scope.isBlank()) keyModel else stringPreferencesKey("gemini_model_u_$scope")
+    private fun scopedPref(scope: String) =
+        if (scope.isBlank()) keyPref else stringPreferencesKey("gemini_key_preference_u_$scope")
+
+    suspend fun setActiveUserScope(uid: String?, email: String?) {
+        val nextScope = AiProviderRepository.normalizeUserScopeKey(uid, email)
+        if (nextScope.isNotBlank()) {
+            context.aiSettingsDataStore.edit { prefs ->
+                if (prefs[keyLegacyMigrated] != true) {
+                    val legacyKeyVal = prefs[keyApiKey].orEmpty().trim()
+                    if (legacyKeyVal.isNotBlank() && prefs[scopedApiKey(nextScope)] == null) {
+                        prefs[scopedApiKey(nextScope)] = legacyKeyVal
+                        prefs[keyModel]?.let { prefs[scopedModel(nextScope)] = it }
+                        prefs[keyPref]?.let { prefs[scopedPref(nextScope)] = it }
+                    }
+                    prefs.remove(keyApiKey)
+                    prefs.remove(keyModel)
+                    prefs.remove(keyPref)
+                    prefs[keyLegacyMigrated] = true
+                }
+            }
+        }
+        activeScopeFlow.value = nextScope
+    }
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    val settingsFlow: Flow<AiSettingsState> = context.aiSettingsDataStore.data.map { prefs ->
-        val savedModel = prefs[keyModel] ?: ErpConstants.AI_MODELS.first()
-        val savedPref = prefs[keyPref]?.let { raw ->
+    val settingsFlow: Flow<AiSettingsState> = kotlinx.coroutines.flow.combine(
+        activeScopeFlow,
+        context.aiSettingsDataStore.data
+    ) { scope, prefs ->
+        val apiKeyVal = if (scope.isBlank()) "" else prefs[scopedApiKey(scope)] ?: ""
+        val savedModel = (if (scope.isBlank()) null else prefs[scopedModel(scope)]) ?: ErpConstants.AI_MODELS.first()
+        val savedPref = (if (scope.isBlank()) null else prefs[scopedPref(scope)])?.let { raw ->
             AiKeyPreference.entries.firstOrNull { it.name == raw }
         } ?: AiKeyPreference.AUTO
         val resolvedModel = when {
@@ -183,7 +223,7 @@ class AiSettingsRepository(private val context: Context) {
         } ?: ScreenCopilotLanguage.AUTO
         val favs = prefs[keyFavCommands] ?: setOf("cmd_explain_screen", "cmd_low_stock", "cmd_prc_delay", "cmd_hydro_log")
         AiSettingsState(
-            apiKey = prefs[keyApiKey] ?: "",
+            apiKey = apiKeyVal,
             selectedModel = resolvedModel,
             keyPreference = savedPref,
             agentEnabled = prefs[keyAgentEnabled] ?: true,
@@ -219,10 +259,13 @@ class AiSettingsRepository(private val context: Context) {
             keyPreference != AiKeyPreference.FIREBASE_AI && model in ErpConstants.LEGACY_AI_MODELS -> model
             else -> normalizeSupportedModel(model)
         }
+        val scope = activeScopeFlow.value
         context.aiSettingsDataStore.edit { prefs ->
-            prefs[keyApiKey] = apiKey.trim()
-            prefs[keyModel] = validModel
-            prefs[keyPref] = keyPreference.name
+            if (scope.isNotBlank()) {
+                prefs[scopedApiKey(scope)] = apiKey.trim()
+                prefs[scopedModel(scope)] = validModel
+                prefs[scopedPref(scope)] = keyPreference.name
+            }
             prefs[keyAgentEnabled] = agentEnabled
             if (personaVibe != null) prefs[keyPersonaVibe] = personaVibe.name
             if (humorLevel != null) prefs[keyHumorLevel] = humorLevel.name
@@ -262,8 +305,10 @@ class AiSettingsRepository(private val context: Context) {
     }
 
     suspend fun clearApiKey() {
+        val scope = activeScopeFlow.value
+        if (scope.isBlank()) return
         context.aiSettingsDataStore.edit { prefs ->
-            prefs.remove(keyApiKey)
+            prefs.remove(scopedApiKey(scope))
         }
     }
 
@@ -827,7 +872,7 @@ class AiSettingsRepository(private val context: Context) {
         return "$vibeRule\n$humorRule\n$langRule\nIf the user needs step-by-step screen instructions, break them into numbered steps and mention the Guideline (?) button."
     }
 
-    private fun buildTurnOverrideHeader(
+    internal fun buildTurnOverrideHeader(
         persona: AiPersonaVibe,
         humor: AiHumorLevel,
         languageMode: ScreenCopilotLanguage
@@ -881,7 +926,7 @@ class AiSettingsRepository(private val context: Context) {
         Allowed destinations: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, ACCOUNTS_BILLING, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, AI_SETTINGS, APP_SETTINGS.
     """.trimIndent()
 
-    private fun buildSystemInstruction(
+    internal fun buildSystemInstruction(
         agentEnabled: Boolean,
         persona: AiPersonaVibe,
         humor: AiHumorLevel,
@@ -933,14 +978,14 @@ class AiSettingsRepository(private val context: Context) {
         $userPrompt
     """.trimIndent()
 
-    private fun stripStructuredTagsForStreaming(raw: String): String {
+    internal fun stripStructuredTagsForStreaming(raw: String): String {
         val aIdx = raw.indexOf("<ACTIONS", ignoreCase = true)
         val fIdx = raw.indexOf("<FOLLOWUPS", ignoreCase = true)
         val cutAt = listOf(aIdx, fIdx).filter { it >= 0 }.minOrNull() ?: -1
         return (if (cutAt >= 0) raw.substring(0, cutAt) else raw).trim()
     }
 
-    private fun parseAgentPayload(rawText: String): Triple<String, List<AgentAction>, List<String>> {
+    internal fun parseAgentPayload(rawText: String): Triple<String, List<AgentAction>, List<String>> {
         val actions = mutableListOf<AgentAction>()
         val followUps = mutableListOf<String>()
         var cleanText = rawText
@@ -1268,7 +1313,7 @@ class AiSettingsRepository(private val context: Context) {
         return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
     }
 
-    private fun buildScreenCopilotSystemInstruction(
+    internal fun buildScreenCopilotSystemInstruction(
         agentEnabled: Boolean,
         languageMode: ScreenCopilotLanguage,
         persona: AiPersonaVibe,

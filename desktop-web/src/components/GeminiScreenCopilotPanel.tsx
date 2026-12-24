@@ -21,6 +21,7 @@ import {
   Send,
   Share2,
   Sparkles,
+  Square,
   ThumbsDown,
   ThumbsUp,
   Trash2,
@@ -67,12 +68,20 @@ import {
   type DostUserPrefs,
 } from '../lib/aiVoiceAndPrefs';
 import {
-  callGeminiScreenCopilot,
-  translateAiText,
   type AttachedScreenImage,
   type ScreenCopilotLanguage,
   type ScreenCopilotTurn,
 } from '../lib/geminiAi';
+import {
+  callUnifiedScreenCopilot,
+  translateUnifiedAiText,
+} from '../lib/unifiedAiRouter';
+import { NvidiaApiError } from '../lib/nvidiaNemotronClient';
+import {
+  AiProviderQuickBadge,
+  CollapsibleThinkingBlock,
+  useAiProviderSettings,
+} from './AiProviderBadgeAndThinking';
 
 const DEFAULT_AUTO_ANALYZE_PROMPT =
   'Analyze the live data and active controls on this screen. Provide a structured overview, a Key Findings breakdown table, and any missing fields, mismatches, alerts, or recommended next actions.';
@@ -292,7 +301,9 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string>('');
   const [emblemOverride, setEmblemOverride] = useState<DostVisualState | null>(null);
 
+  const providerSettings = useAiProviderSettings();
   const stopMicRef = useRef<(() => void) | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const lastAutoAnalyzedKeyRef = useRef<string>('');
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -568,10 +579,15 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
       : undefined;
     const promptForModel = expandedCommand ? expandedCommand.prompt : q;
 
+    const userTurnId = `u_${Date.now()}`;
+    const assistantTurnId = `a_${Date.now() + 1}`;
+    const historySnapshot = turns;
+    const wantsStreamBubble = providerSettings.activeProvider === 'NVIDIA_NEMOTRON';
+
     setTurns((prev) => [
       ...prev,
       {
-        id: `u_${Date.now()}`,
+        id: userTurnId,
         role: 'user',
         text: isAutoAnalysis
           ? `Analyze Screen: ${activeSnapshot.screenTitle}`
@@ -581,20 +597,38 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
         screenTitle: activeSnapshot.screenTitle,
         imagePreviewUrl: previewToShow || undefined,
       },
+      ...(wantsStreamBubble
+        ? [
+            {
+              id: assistantTurnId,
+              role: 'assistant' as const,
+              text: '',
+              screenTitle: activeSnapshot.screenTitle,
+              questionAsked: isAutoAnalysis ? DEFAULT_AUTO_ANALYZE_PROMPT : q,
+              isStreaming: true,
+              providerUsed: 'NVIDIA_NEMOTRON' as const,
+            },
+          ]
+        : []),
     ]);
 
     setLoading(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    let fallbackNoticeText: string | undefined;
+
     try {
       const agentEnabled = !legacyFlags.legacyStaticAiMode && (sharedAiConfig?.aiAgentEnabled ?? true);
-      const reply = await callGeminiScreenCopilot({
+      const reply = await callUnifiedScreenCopilot({
         apiKey: resolvedAiKey.apiKey,
         model: resolvedAiKey.model,
         prompt: promptForModel,
         screenContext: activeSnapshot.contextText,
-        history: turns,
+        history: historySnapshot,
         attachedImage: imgToSend,
         agentEnabled,
         languageMode,
+        signal: controller.signal,
         persona: {
           vibe: prefs.vibe,
           humorLevel: prefs.humorLevel,
@@ -623,46 +657,86 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
           diagnostics,
           learningRules: aiLearningRules,
         },
+        onContentDelta: wantsStreamBubble
+          ? (_delta, fullContent) => {
+              setTurns((prev) =>
+                prev.map((t) => (t.id === assistantTurnId ? { ...t, text: fullContent } : t))
+              );
+            }
+          : undefined,
+        onReasoningDelta: wantsStreamBubble
+          ? (_delta, fullReasoning) => {
+              setTurns((prev) =>
+                prev.map((t) =>
+                  t.id === assistantTurnId ? { ...t, reasoningContent: fullReasoning } : t
+                )
+              );
+            }
+          : undefined,
+        onFallbackNotice: (notice) => {
+          fallbackNoticeText = notice;
+          if (wantsStreamBubble) {
+            setTurns((prev) =>
+              prev.map((t) =>
+                t.id === assistantTurnId
+                  ? { ...t, fallbackReason: notice, reasoningContent: undefined, text: '' }
+                  : t
+              )
+            );
+          }
+        },
       });
 
       lastAutoAnalyzedKeyRef.current = activeSnapshot.screenKey;
-      const newTurnId = `a_${Date.now()}`;
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: newTurnId,
-          role: 'assistant',
-          text: reply.text,
-          screenTitle: activeSnapshot.screenTitle,
-          questionAsked: isAutoAnalysis ? DEFAULT_AUTO_ANALYZE_PROMPT : q,
-          actions: reply.actions,
-          followUps: reply.followUps,
-          modelUsed: reply.modelUsed,
-          isFallbackOffline: reply.isFallbackOffline,
-          fallbackReason: reply.fallbackReason,
-        },
-      ]);
+      const finalTurn: ScreenCopilotTurn = {
+        id: assistantTurnId,
+        role: 'assistant',
+        text: reply.text,
+        screenTitle: activeSnapshot.screenTitle,
+        questionAsked: isAutoAnalysis ? DEFAULT_AUTO_ANALYZE_PROMPT : q,
+        actions: reply.actions,
+        followUps: reply.followUps,
+        modelUsed: reply.modelUsed,
+        isFallbackOffline: reply.isFallbackOffline,
+        fallbackReason: reply.fallbackReason || fallbackNoticeText,
+        reasoningContent: reply.reasoningContent,
+        providerUsed: reply.providerUsed,
+        isStreaming: false,
+      };
+      setTurns((prev) =>
+        wantsStreamBubble
+          ? prev.map((t) => (t.id === assistantTurnId ? finalTurn : t))
+          : [...prev, finalTurn]
+      );
 
       setEmblemOverride(reply.actions.length > 0 ? 'SUCCESS' : 'EXPLAINING');
       window.setTimeout(() => setEmblemOverride(null), 2600);
 
       if ((prefs.autoSpeak || forceSpeakReply || remarkIntent.wantsSpeech) && isTtsSupported()) {
-        startTurnSpeech(newTurnId, reply.text);
+        startTurnSpeech(assistantTurnId, reply.text);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Screen analysis failed.';
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: `e_${Date.now()}`,
+      const isAborted = err instanceof NvidiaApiError && err.code === 'ABORTED';
+      const msg = isAborted
+        ? 'Generation stopped by user.'
+        : err instanceof Error
+          ? err.message
+          : 'Screen analysis failed.';
+      setTurns((prev) => {
+        const exists = prev.some((t) => t.id === assistantTurnId);
+        const errTurn: ScreenCopilotTurn = {
+          id: assistantTurnId,
           role: 'assistant',
           text: msg,
           screenTitle: activeSnapshot.screenTitle,
           questionAsked: isAutoAnalysis ? DEFAULT_AUTO_ANALYZE_PROMPT : q,
-          error: true,
-        },
-      ]);
+          error: !isAborted,
+          isStreaming: false,
+        };
+        return exists ? prev.map((t) => (t.id === assistantTurnId ? { ...t, ...errTurn } : t)) : [...prev, errTurn];
+      });
     } finally {
+      abortControllerRef.current = null;
       setLoading(false);
     }
   };
@@ -806,10 +880,13 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     turn: ScreenCopilotTurn,
     target: Exclude<ScreenCopilotLanguage, 'AUTO'>
   ) => {
-    if (!resolvedAiKey.apiKey || translatingTurnId) return;
+    const hasNvidiaKey =
+      providerSettings.activeProvider === 'NVIDIA_NEMOTRON' &&
+      providerSettings.nvidia.apiKey.trim().length > 0;
+    if ((!resolvedAiKey.apiKey && !hasNvidiaKey) || translatingTurnId) return;
     setTranslatingTurnId(turn.id);
     try {
-      const translated = await translateAiText({
+      const translated = await translateUnifiedAiText({
         apiKey: resolvedAiKey.apiKey,
         model: resolvedAiKey.model,
         text: turn.text,
@@ -863,6 +940,13 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
               <span className="rounded bg-[var(--gvpl-accent-soft)] px-1.5 py-0.5 text-[9px] font-bold uppercase text-[var(--gvpl-accent)]">
                 DOST 3.0
               </span>
+              <AiProviderQuickBadge
+                compact
+                onOpenSettings={() => {
+                  setScreenCopilotOpen(false);
+                  setDestination('AI_SETTINGS');
+                }}
+              />
             </div>
             <p className="text-[10px] font-medium text-[var(--gvpl-text-meta)] truncate">
               {screenSnapshot.screenTitle} • FY {financialYear}
@@ -1213,10 +1297,10 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                   </div>
                 </div>
 
-                {turn.isFallbackOffline && (
+                {(turn.isFallbackOffline || turn.fallbackReason) && (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300/60 bg-amber-50/60 px-2.5 py-1 text-[10px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
                     <span className="truncate">{turn.fallbackReason || 'Answered locally from live ERP data'}</span>
-                    {resolvedAiKey.apiKey && (
+                    {resolvedAiKey.apiKey && turn.isFallbackOffline && (
                       <button
                         type="button"
                         disabled={loading}
@@ -1229,7 +1313,21 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                   </div>
                 )}
 
-                <FormattedReportBody text={turn.text} />
+                {providerSettings.nvidia.showThinkingProcess && turn.reasoningContent && (
+                  <CollapsibleThinkingBlock
+                    reasoning={turn.reasoningContent}
+                    isStreaming={Boolean(turn.isStreaming)}
+                    hasContent={turn.text.trim().length > 0}
+                  />
+                )}
+
+                {turn.isStreaming && !turn.text ? (
+                  <div className="text-[11px] italic text-[var(--gvpl-text-meta)]">
+                    Generating response...
+                  </div>
+                ) : (
+                  <FormattedReportBody text={turn.text} />
+                )}
 
                 {/* 1-Click Editable ERP Action Preview Cards */}
                 {turn.actions && turn.actions.length > 0 && (
@@ -1589,14 +1687,26 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
             className="flex-1 min-w-0 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:border-[var(--gvpl-accent)] focus:outline-none disabled:opacity-45"
           />
 
-          <button
-            type="submit"
-            disabled={loading || !prompt.trim()}
-            aria-label="Send to GVPL Dost"
-            className="shrink-0 rounded-lg bg-[var(--gvpl-accent)] p-2 text-white hover:opacity-95 disabled:opacity-45"
-          >
-            <Send className="h-4 w-4" />
-          </button>
+          {loading ? (
+            <button
+              type="button"
+              onClick={() => abortControllerRef.current?.abort()}
+              aria-label="Stop AI generation"
+              data-testid="screen_copilot_stop_btn"
+              className="shrink-0 rounded-lg bg-rose-600 p-2 text-white hover:bg-rose-700"
+            >
+              <Square className="h-4 w-4" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!prompt.trim()}
+              aria-label="Send to GVPL Dost"
+              className="shrink-0 rounded-lg bg-[var(--gvpl-accent)] p-2 text-white hover:opacity-95 disabled:opacity-45"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </form>
 

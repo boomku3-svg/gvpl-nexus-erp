@@ -101,6 +101,9 @@ export interface ScreenCopilotTurn {
   feedback?: 'UP' | 'DOWN';
   imagePreviewUrl?: string;
   error?: boolean;
+  reasoningContent?: string;
+  isStreaming?: boolean;
+  providerUsed?: 'DEFAULT' | 'NVIDIA_NEMOTRON';
 }
 
 export interface DostPersonaOptions {
@@ -372,7 +375,7 @@ export function buildScreenCopilotSystemInstruction(
   return corePrompt + '\n\n' + ACTION_SCHEMA_DOCS;
 }
 
-function parseAgentPayload(rawText: string): {
+export function parseAgentPayload(rawText: string): {
   cleanText: string;
   actions: AgentAction[];
   followUps: string[];

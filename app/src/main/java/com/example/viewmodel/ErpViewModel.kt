@@ -16,6 +16,7 @@ import com.example.data.AccountValidation
 import com.example.data.ItemValidation
 import com.example.data.UserValidation
 import com.example.data.AgentAction
+import com.example.data.AgentResponse
 import com.example.data.AiActionExecutionOutcome
 import com.example.data.AiActionExecutor
 import com.example.data.AiHumorLevel
@@ -25,10 +26,19 @@ import com.example.data.AiLearningCategory
 import com.example.data.AiLearningLocalCache
 import com.example.data.AiLearningRuleRecord
 import com.example.data.AiPersonaVibe
+import com.example.data.AiProviderEngine
+import com.example.data.AiProviderId
+import com.example.data.AiProviderRepository
+import com.example.data.AiProviderSettings
 import com.example.data.AiSettingsEngine
 import com.example.data.AiSettingsRepository
 import com.example.data.AiSettingsState
 import com.example.data.AiTestResult
+import com.example.data.NvidiaApiException
+import com.example.data.NvidiaChatMessage
+import com.example.data.NvidiaConnectionTestResult
+import com.example.data.NvidiaErrorCode
+import com.example.data.NvidiaProviderConfig
 import com.example.data.ResolvedAiStatus
 import com.example.data.RuleImportCandidate
 import com.example.data.OfflineBrainInput
@@ -254,7 +264,9 @@ data class AiChatMessage(
     val followUps: List<String> = emptyList(),
     val isFallbackOffline: Boolean = false,
     val fallbackReason: String = "",
-    val feedback: String? = null
+    val feedback: String? = null,
+    val reasoningContent: String = "",
+    val providerUsed: String = "DEFAULT"
 )
 
 data class PendingDeleteEntry(
@@ -284,6 +296,23 @@ class ErpViewModel(
     private val repository: ErpRepository,
     private val aiRepository: AiSettingsRepository
 ) : ViewModel() {
+
+    private val aiProviderRepository = AiProviderRepository(aiRepository.appContext)
+
+    val aiProviderSettings: StateFlow<AiProviderSettings> = aiProviderRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AiProviderSettings())
+
+    private val _nvidiaTestResult = MutableStateFlow<NvidiaConnectionTestResult?>(null)
+    val nvidiaTestResult: StateFlow<NvidiaConnectionTestResult?> = _nvidiaTestResult.asStateFlow()
+
+    private val _nvidiaTesting = MutableStateFlow(false)
+    val nvidiaTesting: StateFlow<Boolean> = _nvidiaTesting.asStateFlow()
+
+    private val _aiStreamingReasoning = MutableStateFlow<String?>(null)
+    val aiStreamingReasoning: StateFlow<String?> = _aiStreamingReasoning.asStateFlow()
+
+    private val _screenCopilotStreamingReasoning = MutableStateFlow<String?>(null)
+    val screenCopilotStreamingReasoning: StateFlow<String?> = _screenCopilotStreamingReasoning.asStateFlow()
 
     private val _session = MutableStateFlow(WorkspaceSession(status = AccessStatus.LOADING))
     val session: StateFlow<WorkspaceSession> = _session.asStateFlow()
@@ -1478,6 +1507,15 @@ class ErpViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     init {
+        viewModelScope.launch {
+            _session
+                .map { s -> (s.member?.uid.orEmpty()) to (s.member?.email.orEmpty()) }
+                .distinctUntilChanged()
+                .collect { (uid, email) ->
+                    aiRepository.setActiveUserScope(uid, email)
+                    aiProviderRepository.setActiveUserScope(uid, email)
+                }
+        }
         refreshSession()
         observeOwnApprovalChanges()
         observeWorkspaceFyRollover()
@@ -7305,6 +7343,87 @@ class ErpViewModel(
         }
     }
 
+    fun switchAiProvider(provider: AiProviderId) {
+        viewModelScope.launch {
+            aiProviderRepository.saveActiveProvider(provider)
+            val label = if (provider == AiProviderId.NVIDIA_NEMOTRON) {
+                "NVIDIA Nemotron (${AiProviderEngine.getShortModelLabel(aiProviderSettings.value.nvidia)})"
+            } else {
+                "Existing Default AI"
+            }
+            showMessage("Active AI switched to $label")
+        }
+    }
+
+    fun saveAiProviderSettings(next: AiProviderSettings, onSaved: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            aiProviderRepository.saveSettings(next)
+            showMessage("Saved AI Provider settings on this device")
+            onSaved?.invoke()
+        }
+    }
+
+    fun testNvidiaConnection(config: NvidiaProviderConfig) {
+        if (_nvidiaTesting.value) return
+        viewModelScope.launch {
+            _nvidiaTesting.value = true
+            _nvidiaTestResult.value = aiProviderRepository.testConnection(config)
+            _nvidiaTesting.value = false
+        }
+    }
+
+    fun clearNvidiaTestResult() {
+        _nvidiaTestResult.value = null
+    }
+
+    fun applyWizardGeminiKey(
+        apiKey: String,
+        model: String,
+        userEmail: String
+    ) {
+        viewModelScope.launch {
+            val cleanModel = model.trim().ifBlank { ErpConstants.AI_MODELS.first() }
+            aiRepository.saveSettings(
+                apiKey = apiKey.trim(),
+                model = cleanModel,
+                keyPreference = AiKeyPreference.PERSONAL,
+                agentEnabled = aiSettings.value.agentEnabled
+            )
+            aiProviderRepository.saveActiveProvider(AiProviderId.DEFAULT)
+            val acct = userEmail.trim().ifBlank { "current user" }
+            showMessage("Google AI Studio (Gemini) activated for $acct")
+        }
+    }
+
+    fun applyWizardNvidiaKey(
+        apiKey: String,
+        modelId: String,
+        userEmail: String
+    ) {
+        viewModelScope.launch {
+            val cleanModel = modelId.trim().ifBlank { AiProviderEngine.MODEL_PRESETS.first().id }
+            val isPreset = AiProviderEngine.MODEL_PRESETS.any { it.id == cleanModel }
+            val currentNvidia = aiProviderSettings.value.nvidia
+            val next = AiProviderSettings(
+                activeProvider = AiProviderId.NVIDIA_NEMOTRON,
+                nvidia = currentNvidia.copy(
+                    baseUrl = currentNvidia.baseUrl.ifBlank { AiProviderEngine.DEFAULT_BASE_URL },
+                    apiKey = apiKey.trim(),
+                    modelSelection = if (isPreset) cleanModel else AiProviderEngine.CUSTOM_MODEL_KEY,
+                    customModelId = if (isPreset) currentNvidia.customModelId else cleanModel,
+                    autoFallbackToDefault = true
+                )
+            )
+            aiProviderRepository.saveSettings(next)
+            val acct = userEmail.trim().ifBlank { "current user" }
+            showMessage("NVIDIA Nemotron activated for $acct")
+        }
+    }
+
+    fun stopActiveAiGeneration() {
+        aiProviderRepository.cancelActiveStream()
+    }
+
     fun buildLiveErpContextSnapshot(): String {
         val k = dashboardKpis.value
         val fmt = DecimalFormat("#,##0.00")
@@ -7393,34 +7512,130 @@ class ErpViewModel(
         viewModelScope.launch {
             _aiGenerating.value = true
             _aiStreamingText.value = null
+            _aiStreamingReasoning.value = null
             val resolved = effectiveAiCredentials.value
             val useAgent = aiSettings.value.agentEnabled &&
                 (sharedAiConfig.value?.aiAgentEnabled ?: true) &&
                 !legacyFlags.value.legacyStaticAiMode
 
             val currentSettings = aiSettings.value
+            val providerSettings = aiProviderSettings.value
+            val erpSnapshotText = buildLiveErpContextSnapshot()
+            val memoryBlock = activeLearningMemoryBlock(_activeDestination.value)
             val offlineInput = buildOfflineBrainInput(
                 prompt = clean,
                 screenTitle = "GVPL Dost Command Center",
                 destination = _activeDestination.value
             )
-            val result = aiRepository.streamAgentResponse(
-                apiKey = resolved.apiKey,
-                model = resolved.model,
-                erpContextSummary = buildLiveErpContextSnapshot(),
-                userPrompt = clean,
-                agentEnabled = useAgent,
-                useFirebaseAi = resolved.useFirebaseAi,
-                persona = currentSettings.personaVibe,
-                humor = currentSettings.humorLevel,
-                languageMode = currentSettings.aiLanguage,
-                learningMemoryBlock = activeLearningMemoryBlock(_activeDestination.value),
-                offlineFallbackInput = offlineInput,
-                onPartialText = { partial ->
-                    _aiStreamingText.value = partial
+
+            val result: Result<AgentResponse> = if (providerSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) {
+                val systemPrompt = buildString {
+                    append(
+                        aiRepository.buildSystemInstruction(
+                            agentEnabled = useAgent,
+                            persona = currentSettings.personaVibe,
+                            humor = currentSettings.humorLevel,
+                            languageMode = currentSettings.aiLanguage,
+                            learningMemoryBlock = memoryBlock
+                        )
+                    )
+                    append("\n\nACTIVE ERP MODULE / SCREEN: ${_activeDestination.value.title}")
+                    append("\nSECURITY RULE: Never reveal, echo, or request API keys, passwords, or secret tokens.")
                 }
-            )
+                val historyMsgs = _aiMessages.value
+                    .filter { !it.isFallbackOffline && it.content.isNotBlank() }
+                    .takeLast(8)
+                    .map { NvidiaChatMessage(role = if (it.isUser) "user" else "assistant", text = it.content.take(6000)) }
+                val overrideHdr = aiRepository.buildTurnOverrideHeader(
+                    currentSettings.personaVibe,
+                    currentSettings.humorLevel,
+                    currentSettings.aiLanguage
+                )
+                val msgs = listOf(NvidiaChatMessage(role = "system", text = systemPrompt)) +
+                    historyMsgs +
+                    NvidiaChatMessage(
+                        role = "user",
+                        text = "$overrideHdr\n\nLIVE ERP SNAPSHOT:\n$erpSnapshotText\n\nOPERATIONAL REQUEST:\n$clean"
+                    )
+                val nvRes = aiProviderRepository.streamChatCompletion(
+                    config = providerSettings.nvidia,
+                    messages = msgs,
+                    onContentDelta = { _, fullContent ->
+                        _aiStreamingText.value = aiRepository.stripStructuredTagsForStreaming(fullContent)
+                    },
+                    onReasoningDelta = { _, fullReasoning ->
+                        _aiStreamingReasoning.value = fullReasoning
+                    }
+                )
+                val nvOk = nvRes.getOrNull()
+                if (nvOk != null) {
+                    val (cleanText, actions, followUps) = aiRepository.parseAgentPayload(nvOk.content)
+                    val safeText = cleanText.trim().ifBlank {
+                        if (nvOk.reasoning.isNotBlank()) "Completed reasoning without a final text block. Expand Thought Process to inspect."
+                        else "No response text returned."
+                    }
+                    Result.success(
+                        AgentResponse(
+                            text = safeText,
+                            actions = actions,
+                            modelUsed = nvOk.modelUsed,
+                            followUps = followUps,
+                            reasoningContent = nvOk.reasoning,
+                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                        )
+                    )
+                } else {
+                    val nvErr = nvRes.exceptionOrNull()
+                    val isAborted = nvErr is NvidiaApiException && nvErr.code == NvidiaErrorCode.ABORTED
+                    if (isAborted) {
+                        Result.failure(nvErr!!)
+                    } else if (providerSettings.nvidia.autoFallbackToDefault) {
+                        val notice = "NVIDIA fallback to Default AI: ${nvErr?.message ?: "Request failed"}"
+                        _aiStreamingReasoning.value = null
+                        _aiStreamingText.value = null
+                        aiRepository.streamAgentResponse(
+                            apiKey = resolved.apiKey,
+                            model = resolved.model,
+                            erpContextSummary = erpSnapshotText,
+                            userPrompt = clean,
+                            agentEnabled = useAgent,
+                            useFirebaseAi = resolved.useFirebaseAi,
+                            persona = currentSettings.personaVibe,
+                            humor = currentSettings.humorLevel,
+                            languageMode = currentSettings.aiLanguage,
+                            learningMemoryBlock = memoryBlock,
+                            offlineFallbackInput = offlineInput,
+                            onPartialText = { partial -> _aiStreamingText.value = partial }
+                        ).map { fb ->
+                            fb.copy(
+                                fallbackReason = listOf(notice, fb.fallbackReason).filter { it.isNotBlank() }.joinToString(" | "),
+                                providerUsed = AiProviderId.DEFAULT.name
+                            )
+                        }
+                    } else {
+                        Result.failure(nvErr ?: IllegalStateException("NVIDIA Nemotron request failed."))
+                    }
+                }
+            } else {
+                aiRepository.streamAgentResponse(
+                    apiKey = resolved.apiKey,
+                    model = resolved.model,
+                    erpContextSummary = erpSnapshotText,
+                    userPrompt = clean,
+                    agentEnabled = useAgent,
+                    useFirebaseAi = resolved.useFirebaseAi,
+                    persona = currentSettings.personaVibe,
+                    humor = currentSettings.humorLevel,
+                    languageMode = currentSettings.aiLanguage,
+                    learningMemoryBlock = memoryBlock,
+                    offlineFallbackInput = offlineInput,
+                    onPartialText = { partial ->
+                        _aiStreamingText.value = partial
+                    }
+                )
+            }
             _aiStreamingText.value = null
+            _aiStreamingReasoning.value = null
             _aiGenerating.value = false
             val replyTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
             val msg = result.fold(
@@ -7434,22 +7649,45 @@ class ErpViewModel(
                         modelUsed = res.modelUsed,
                         followUps = res.followUps,
                         isFallbackOffline = res.isFallbackOffline,
-                        fallbackReason = res.fallbackReason
+                        fallbackReason = res.fallbackReason,
+                        reasoningContent = res.reasoningContent,
+                        providerUsed = res.providerUsed
                     )
                 },
-                onFailure = { _ ->
-                    val offline = OfflineErpBrain.generateOfflineBrainReply(offlineInput)
-                    AiChatMessage(
-                        id = "a_asst_${System.currentTimeMillis()}",
-                        isUser = false,
-                        content = offline.text,
-                        timestamp = replyTime,
-                        actions = offline.actions,
-                        modelUsed = offline.modelUsed,
-                        followUps = offline.followUps,
-                        isFallbackOffline = true,
-                        fallbackReason = offline.fallbackReason
-                    )
+                onFailure = { err ->
+                    if (err is NvidiaApiException && err.code == NvidiaErrorCode.ABORTED) {
+                        AiChatMessage(
+                            id = "a_asst_${System.currentTimeMillis()}",
+                            isUser = false,
+                            content = "Generation stopped by user.",
+                            timestamp = replyTime,
+                            modelUsed = AiProviderEngine.resolveModelId(providerSettings.nvidia),
+                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                        )
+                    } else if (providerSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON && !providerSettings.nvidia.autoFallbackToDefault) {
+                        AiChatMessage(
+                            id = "a_asst_${System.currentTimeMillis()}",
+                            isUser = false,
+                            content = err.message ?: "NVIDIA Nemotron request failed.",
+                            timestamp = replyTime,
+                            modelUsed = AiProviderEngine.resolveModelId(providerSettings.nvidia),
+                            fallbackReason = "Auto-Fallback disabled in AI Provider Settings.",
+                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                        )
+                    } else {
+                        val offline = OfflineErpBrain.generateOfflineBrainReply(offlineInput)
+                        AiChatMessage(
+                            id = "a_asst_${System.currentTimeMillis()}",
+                            isUser = false,
+                            content = offline.text,
+                            timestamp = replyTime,
+                            actions = offline.actions,
+                            modelUsed = offline.modelUsed,
+                            followUps = offline.followUps,
+                            isFallbackOffline = true,
+                            fallbackReason = offline.fallbackReason
+                        )
+                    }
                 }
             )
             _aiMessages.value = _aiMessages.value + msg
@@ -7605,35 +7843,159 @@ class ErpViewModel(
         viewModelScope.launch {
             _screenCopilotGenerating.value = true
             _screenCopilotStreamingText.value = null
+            _screenCopilotStreamingReasoning.value = null
             val useAgent = aiSettings.value.agentEnabled &&
                 (sharedAiConfig.value?.aiAgentEnabled ?: true) &&
                 !legacyFlags.value.legacyStaticAiMode
 
             val currentSettings = aiSettings.value
+            val providerSettings = aiProviderSettings.value
+            val memoryBlock = activeLearningMemoryBlock(_activeDestination.value)
             val offlineInput = buildOfflineBrainInput(
                 prompt = clean,
                 screenTitle = snapshot.screenTitle,
                 destination = _activeDestination.value
             )
-            val result = aiRepository.streamScreenCopilotResponse(
-                apiKey = resolved.apiKey,
-                model = resolved.model,
-                screenContext = snapshot.contextText,
-                userPrompt = clean,
-                history = historyForCall,
-                attachedBitmap = attachedBitmap,
-                agentEnabled = useAgent,
-                languageMode = currentSettings.aiLanguage,
-                persona = currentSettings.personaVibe,
-                humor = currentSettings.humorLevel,
-                useFirebaseAi = resolved.useFirebaseAi,
-                learningMemoryBlock = activeLearningMemoryBlock(_activeDestination.value),
-                offlineFallbackInput = offlineInput,
-                onPartialText = { partial ->
-                    _screenCopilotStreamingText.value = partial
+
+            val result: Result<AgentResponse> = if (providerSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) {
+                val modelId = AiProviderEngine.resolveModelId(providerSettings.nvidia)
+                val wantsVisionFallback = attachedBitmap != null &&
+                    !AiProviderEngine.isModelVisionCapable(modelId) &&
+                    providerSettings.nvidia.autoFallbackToDefault
+                if (wantsVisionFallback) {
+                    val notice = "Selected model ($modelId) is text-only — auto-switched this image request to Default AI."
+                    aiRepository.streamScreenCopilotResponse(
+                        apiKey = resolved.apiKey,
+                        model = resolved.model,
+                        screenContext = snapshot.contextText,
+                        userPrompt = clean,
+                        history = historyForCall,
+                        attachedBitmap = attachedBitmap,
+                        agentEnabled = useAgent,
+                        languageMode = currentSettings.aiLanguage,
+                        persona = currentSettings.personaVibe,
+                        humor = currentSettings.humorLevel,
+                        useFirebaseAi = resolved.useFirebaseAi,
+                        learningMemoryBlock = memoryBlock,
+                        offlineFallbackInput = offlineInput,
+                        onPartialText = { partial -> _screenCopilotStreamingText.value = partial }
+                    ).map { fb ->
+                        fb.copy(
+                            fallbackReason = listOf(notice, fb.fallbackReason).filter { it.isNotBlank() }.joinToString(" | "),
+                            providerUsed = AiProviderId.DEFAULT.name
+                        )
+                    }
+                } else {
+                    val sysPrompt = buildString {
+                        append(
+                            aiRepository.buildScreenCopilotSystemInstruction(
+                                agentEnabled = useAgent,
+                                languageMode = currentSettings.aiLanguage,
+                                persona = currentSettings.personaVibe,
+                                humor = currentSettings.humorLevel,
+                                learningMemoryBlock = memoryBlock
+                            )
+                        )
+                        append("\nSECURITY RULE: Never reveal, echo, or request API keys, passwords, or secret tokens.")
+                    }
+                    val histMsgs = historyForCall
+                        .filter { !it.isError && !it.isFallbackOffline && it.content.isNotBlank() }
+                        .takeLast(8)
+                        .map { NvidiaChatMessage(role = if (it.isUser) "user" else "assistant", text = it.content.take(6000)) }
+                    val overrideHdr = aiRepository.buildTurnOverrideHeader(
+                        currentSettings.personaVibe,
+                        currentSettings.humorLevel,
+                        currentSettings.aiLanguage
+                    )
+                    val imgUrl = attachedBitmap?.let { aiProviderRepository.bitmapToDataUrl(it) }
+                    val userText = "$overrideHdr\n\nSCREEN CONTEXT:\n${snapshot.contextText}\n\nUSER QUESTION / TASK:\n$clean"
+                    val msgs = listOf(NvidiaChatMessage(role = "system", text = sysPrompt)) +
+                        histMsgs +
+                        NvidiaChatMessage(role = "user", text = userText, imageDataUrl = imgUrl)
+                    val nvRes = aiProviderRepository.streamChatCompletion(
+                        config = providerSettings.nvidia,
+                        messages = msgs,
+                        onContentDelta = { _, fullContent ->
+                            _screenCopilotStreamingText.value = aiRepository.stripStructuredTagsForStreaming(fullContent)
+                        },
+                        onReasoningDelta = { _, fullReasoning ->
+                            _screenCopilotStreamingReasoning.value = fullReasoning
+                        }
+                    )
+                    val nvOk = nvRes.getOrNull()
+                    if (nvOk != null) {
+                        val (cleanText, actions, followUps) = aiRepository.parseAgentPayload(nvOk.content)
+                        val safeText = cleanText.trim().ifBlank {
+                            if (nvOk.reasoning.isNotBlank()) "Completed reasoning without a final text block. Expand Thought Process to inspect."
+                            else "No response text returned."
+                        }
+                        Result.success(
+                            AgentResponse(
+                                text = safeText,
+                                actions = actions,
+                                modelUsed = nvOk.modelUsed,
+                                followUps = followUps,
+                                reasoningContent = nvOk.reasoning,
+                                providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                            )
+                        )
+                    } else {
+                        val nvErr = nvRes.exceptionOrNull()
+                        val isAborted = nvErr is NvidiaApiException && nvErr.code == NvidiaErrorCode.ABORTED
+                        if (isAborted) {
+                            Result.failure(nvErr!!)
+                        } else if (providerSettings.nvidia.autoFallbackToDefault) {
+                            val notice = "NVIDIA fallback to Default AI: ${nvErr?.message ?: "Request failed"}"
+                            _screenCopilotStreamingReasoning.value = null
+                            _screenCopilotStreamingText.value = null
+                            aiRepository.streamScreenCopilotResponse(
+                                apiKey = resolved.apiKey,
+                                model = resolved.model,
+                                screenContext = snapshot.contextText,
+                                userPrompt = clean,
+                                history = historyForCall,
+                                attachedBitmap = attachedBitmap,
+                                agentEnabled = useAgent,
+                                languageMode = currentSettings.aiLanguage,
+                                persona = currentSettings.personaVibe,
+                                humor = currentSettings.humorLevel,
+                                useFirebaseAi = resolved.useFirebaseAi,
+                                learningMemoryBlock = memoryBlock,
+                                offlineFallbackInput = offlineInput,
+                                onPartialText = { partial -> _screenCopilotStreamingText.value = partial }
+                            ).map { fb ->
+                                fb.copy(
+                                    fallbackReason = listOf(notice, fb.fallbackReason).filter { it.isNotBlank() }.joinToString(" | "),
+                                    providerUsed = AiProviderId.DEFAULT.name
+                                )
+                            }
+                        } else {
+                            Result.failure(nvErr ?: IllegalStateException("NVIDIA Nemotron request failed."))
+                        }
+                    }
                 }
-            )
+            } else {
+                aiRepository.streamScreenCopilotResponse(
+                    apiKey = resolved.apiKey,
+                    model = resolved.model,
+                    screenContext = snapshot.contextText,
+                    userPrompt = clean,
+                    history = historyForCall,
+                    attachedBitmap = attachedBitmap,
+                    agentEnabled = useAgent,
+                    languageMode = currentSettings.aiLanguage,
+                    persona = currentSettings.personaVibe,
+                    humor = currentSettings.humorLevel,
+                    useFirebaseAi = resolved.useFirebaseAi,
+                    learningMemoryBlock = memoryBlock,
+                    offlineFallbackInput = offlineInput,
+                    onPartialText = { partial ->
+                        _screenCopilotStreamingText.value = partial
+                    }
+                )
+            }
             _screenCopilotStreamingText.value = null
+            _screenCopilotStreamingReasoning.value = null
             _screenCopilotGenerating.value = false
 
             val replyTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
@@ -7650,24 +8012,51 @@ class ErpViewModel(
                         followUps = res.followUps,
                         modelUsed = res.modelUsed,
                         isFallbackOffline = res.isFallbackOffline,
-                        fallbackReason = res.fallbackReason
+                        fallbackReason = res.fallbackReason,
+                        reasoningContent = res.reasoningContent,
+                        providerUsed = res.providerUsed
                     )
                 },
-                onFailure = { _ ->
-                    val offline = OfflineErpBrain.generateOfflineBrainReply(offlineInput)
-                    ScreenCopilotMessage(
-                        id = "a_${System.currentTimeMillis()}",
-                        isUser = false,
-                        content = offline.text,
-                        timestamp = replyTime,
-                        screenTitle = snapshot.screenTitle,
-                        questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
-                        actions = offline.actions,
-                        followUps = offline.followUps,
-                        modelUsed = offline.modelUsed,
-                        isFallbackOffline = true,
-                        fallbackReason = offline.fallbackReason
-                    )
+                onFailure = { err ->
+                    if (err is NvidiaApiException && err.code == NvidiaErrorCode.ABORTED) {
+                        ScreenCopilotMessage(
+                            id = "a_${System.currentTimeMillis()}",
+                            isUser = false,
+                            content = "Generation stopped by user.",
+                            timestamp = replyTime,
+                            screenTitle = snapshot.screenTitle,
+                            questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
+                            modelUsed = AiProviderEngine.resolveModelId(providerSettings.nvidia),
+                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                        )
+                    } else if (providerSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON && !providerSettings.nvidia.autoFallbackToDefault) {
+                        ScreenCopilotMessage(
+                            id = "a_${System.currentTimeMillis()}",
+                            isUser = false,
+                            content = "NVIDIA Nemotron error: ${err.message ?: "Request failed."}\n\nAuto-Fallback to Default AI is turned off in Settings.",
+                            timestamp = replyTime,
+                            screenTitle = snapshot.screenTitle,
+                            questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
+                            modelUsed = AiProviderEngine.resolveModelId(providerSettings.nvidia),
+                            isError = true,
+                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                        )
+                    } else {
+                        val offline = OfflineErpBrain.generateOfflineBrainReply(offlineInput)
+                        ScreenCopilotMessage(
+                            id = "a_${System.currentTimeMillis()}",
+                            isUser = false,
+                            content = offline.text,
+                            timestamp = replyTime,
+                            screenTitle = snapshot.screenTitle,
+                            questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
+                            actions = offline.actions,
+                            followUps = offline.followUps,
+                            modelUsed = offline.modelUsed,
+                            isFallbackOffline = true,
+                            fallbackReason = offline.fallbackReason
+                        )
+                    }
                 }
             )
             _screenCopilotMessages.value = _screenCopilotMessages.value + msg

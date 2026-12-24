@@ -88,6 +88,10 @@ import com.example.data.AiActionExecutor
 import com.example.data.AiHumorLevel
 import com.example.data.AiKnowledgeCatalog
 import com.example.data.AiPersonaVibe
+import com.example.data.AiProviderEngine
+import com.example.data.AiProviderId
+import com.example.ui.components.AiProviderQuickBadge
+import com.example.ui.components.CollapsibleThinkingBlock
 import com.example.data.ErpDestination
 import com.example.data.ErpRemarkDomain
 import com.example.data.OfflineErpBrain
@@ -210,6 +214,8 @@ private fun GeminiScreenCopilotContent(
     val messages by viewModel.screenCopilotMessages.collectAsStateWithLifecycle()
     val isGenerating by viewModel.screenCopilotGenerating.collectAsStateWithLifecycle()
     val streamingText by viewModel.screenCopilotStreamingText.collectAsStateWithLifecycle()
+    val streamingReasoning by viewModel.screenCopilotStreamingReasoning.collectAsStateWithLifecycle()
+    val aiProviderSettings by viewModel.aiProviderSettings.collectAsStateWithLifecycle()
     val languageMode by viewModel.screenCopilotLanguage.collectAsStateWithLifecycle()
     val lastAnalyzedKey by viewModel.lastAnalyzedScreenKey.collectAsStateWithLifecycle()
     val resolvedCreds by viewModel.effectiveAiCredentials.collectAsStateWithLifecycle()
@@ -516,6 +522,16 @@ private fun GeminiScreenCopilotContent(
                             )
                         }
                     }
+                    AiProviderQuickBadge(
+                        settings = aiProviderSettings,
+                        onSwitchProvider = viewModel::switchAiProvider,
+                        onOpenSettings = {
+                            stopSpeaking()
+                            onDismiss()
+                            onOpenAiSettings()
+                        },
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
                     Text(
                         text = "${snapshot.screenTitle} • FY $selectedFy",
                         style = MaterialTheme.typography.labelSmall,
@@ -1016,6 +1032,7 @@ private fun GeminiScreenCopilotContent(
                     msg = msg,
                     fallbackScreenTitle = snapshot.screenTitle,
                     fallbackModel = resolvedCreds.model,
+                    showThinkingProcess = aiProviderSettings.nvidia.showThinkingProcess,
                     canWrite = canWrite,
                     actionPermissionCheck = { actionType -> AiActionExecutor.canExecuteAction(actionType, session) },
                     isSpeaking = speakingMessageId == msg.id && ttsPlaybackState == TtsPlaybackState.SPEAKING,
@@ -1092,7 +1109,10 @@ private fun GeminiScreenCopilotContent(
 
             if (isGenerating) {
                 val activeStream = streamingText
-                if (!activeStream.isNullOrBlank()) {
+                val activeReasoning = streamingReasoning
+                val showStreamCard = !activeStream.isNullOrBlank() ||
+                    (aiProviderSettings.nvidia.showThinkingProcess && !activeReasoning.isNullOrBlank())
+                if (showStreamCard) {
                     item {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -1102,11 +1122,20 @@ private fun GeminiScreenCopilotContent(
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "${snapshot.screenTitle} (${resolvedCreds.model})",
+                                    text = "${snapshot.screenTitle} (${if (aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) AiProviderEngine.getShortModelLabel(aiProviderSettings.nvidia) else resolvedCreds.model})",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = t.accentPrimary
                                 )
-                                FormattedReportBlockList(rawText = activeStream)
+                                if (aiProviderSettings.nvidia.showThinkingProcess && !activeReasoning.isNullOrBlank()) {
+                                    CollapsibleThinkingBlock(
+                                        reasoning = activeReasoning,
+                                        isStreaming = true,
+                                        hasContent = !activeStream.isNullOrBlank()
+                                    )
+                                }
+                                if (!activeStream.isNullOrBlank()) {
+                                    FormattedReportBlockList(rawText = activeStream)
+                                }
                             }
                         }
                     }
@@ -1338,36 +1367,56 @@ private fun GeminiScreenCopilotContent(
                         .testTag("gemini_copilot_input")
                 )
 
-                Surface(
-                    onClick = {
-                        val txt = inputPrompt.trim()
-                        if (txt.isNotEmpty() && !isGenerating) {
-                            val bmp = attachedBitmap
-                            inputPrompt = ""
-                            attachedBitmap = null
-                            viewModel.sendScreenCopilotPrompt(txt, attachedBitmap = bmp)
-                        }
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (inputPrompt.isNotBlank() && !isGenerating) t.accentPrimary else t.neutralBg,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("gemini_copilot_send_btn")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isGenerating) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = t.accentPrimary
-                            )
-                        } else {
+                if (isGenerating && aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) {
+                    Surface(
+                        onClick = { viewModel.stopActiveAiGeneration() },
+                        shape = RoundedCornerShape(8.dp),
+                        color = t.dangerInk,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("gemini_copilot_stop_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = GvplIcons.SendArrow,
-                                contentDescription = "Send Screen Query",
-                                tint = if (inputPrompt.isNotBlank()) Color.White else t.textMeta,
-                                modifier = Modifier.size(20.dp)
+                                imageVector = GvplIcons.StopSquare,
+                                contentDescription = "Stop AI generation",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
                             )
+                        }
+                    }
+                } else {
+                    Surface(
+                        onClick = {
+                            val txt = inputPrompt.trim()
+                            if (txt.isNotEmpty() && !isGenerating) {
+                                val bmp = attachedBitmap
+                                inputPrompt = ""
+                                attachedBitmap = null
+                                viewModel.sendScreenCopilotPrompt(txt, attachedBitmap = bmp)
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (inputPrompt.isNotBlank() && !isGenerating) t.accentPrimary else t.neutralBg,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("gemini_copilot_send_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isGenerating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = t.accentPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = GvplIcons.SendArrow,
+                                    contentDescription = "Send Screen Query",
+                                    tint = if (inputPrompt.isNotBlank()) Color.White else t.textMeta,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1414,6 +1463,7 @@ private fun ScreenCopilotMessageCard(
     msg: ScreenCopilotMessage,
     fallbackScreenTitle: String,
     fallbackModel: String,
+    showThinkingProcess: Boolean = true,
     canWrite: Boolean,
     actionPermissionCheck: (String) -> Pair<Boolean, String> = { true to "" },
     isSpeaking: Boolean,
@@ -1534,6 +1584,29 @@ private fun ScreenCopilotMessageCard(
                         }
                     }
                 }
+            }
+
+            if (!msg.isFallbackOffline && msg.fallbackReason.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = t.warningBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = msg.fallbackReason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.warningInk,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (showThinkingProcess && msg.reasoningContent.isNotBlank()) {
+                CollapsibleThinkingBlock(
+                    reasoning = msg.reasoningContent,
+                    isStreaming = false,
+                    hasContent = msg.content.isNotBlank()
+                )
             }
 
             FormattedReportBlockList(rawText = msg.content)

@@ -88,9 +88,13 @@ import com.example.data.ErpRemarkDomain
 import com.example.data.OfflineErpBrain
 import com.example.data.ScreenCopilotLanguage
 import com.example.services.PrintAndExportService
+import com.example.data.AiProviderEngine
+import com.example.data.AiProviderId
 import com.example.ui.components.AiActionPreviewCard
 import com.example.ui.components.AiCommandPickerSheet
+import com.example.ui.components.AiProviderQuickBadge
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.CollapsibleThinkingBlock
 import com.example.ui.components.DostMascotMood
 import com.example.ui.components.GvplCard
 import com.example.ui.components.GvplDostEmblem
@@ -347,6 +351,8 @@ fun AiAssistantDialog(
     val messages by viewModel.aiMessages.collectAsStateWithLifecycle()
     val isGenerating by viewModel.aiGenerating.collectAsStateWithLifecycle()
     val streamingText by viewModel.aiStreamingText.collectAsStateWithLifecycle()
+    val streamingReasoning by viewModel.aiStreamingReasoning.collectAsStateWithLifecycle()
+    val aiProviderSettings by viewModel.aiProviderSettings.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
@@ -533,7 +539,7 @@ fun AiAssistantDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("GVPL Dost 3.0 Command Center", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${resolvedCreds.model} | ${aiSettings.personaVibe.shortLabel} | ${aiSettings.humorLevel.label} | ${aiSettings.aiLanguage.label}",
+                                "${if (aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) AiProviderEngine.resolveModelId(aiProviderSettings.nvidia) else resolvedCreds.model} | ${aiSettings.personaVibe.shortLabel} | ${aiSettings.humorLevel.label}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MutedSlateInk,
                                 maxLines = 1,
@@ -541,6 +547,16 @@ fun AiAssistantDialog(
                             )
                         }
                     }
+                    AiProviderQuickBadge(
+                        settings = aiProviderSettings,
+                        onSwitchProvider = viewModel::switchAiProvider,
+                        onOpenSettings = {
+                            stopSpeaking()
+                            onDismiss()
+                            onOpenSettings()
+                        },
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconButton(
                             onClick = { showTrainAiDialog = true },
@@ -908,6 +924,31 @@ fun AiAssistantDialog(
                                         }
                                     }
 
+                                    if (!msg.isUser && msg.fallbackReason.isNotBlank() && !msg.isFallbackOffline) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = WarmAmberBg,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = msg.fallbackReason,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = WarmAmber,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+
+                                    if (!msg.isUser && aiProviderSettings.nvidia.showThinkingProcess && msg.reasoningContent.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        CollapsibleThinkingBlock(
+                                            reasoning = msg.reasoningContent,
+                                            isStreaming = false,
+                                            hasContent = msg.content.isNotBlank()
+                                        )
+                                    }
+
                                     Spacer(Modifier.height(6.dp))
                                     Text(msg.content, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
 
@@ -1059,7 +1100,10 @@ fun AiAssistantDialog(
                     }
                     if (isGenerating) {
                         val activeStream = streamingText
-                        if (!activeStream.isNullOrEmpty()) {
+                        val activeReasoning = streamingReasoning
+                        val showStreamCard = !activeStream.isNullOrEmpty() ||
+                            (aiProviderSettings.nvidia.showThinkingProcess && !activeReasoning.isNullOrBlank())
+                        if (showStreamCard) {
                             item {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1067,14 +1111,22 @@ fun AiAssistantDialog(
                                     color = CrispCardSurface,
                                     border = BorderStroke(1.dp, GvplBlueBorder)
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
-                                            text = "GVPL Dost (${resolvedCreds.model})",
+                                            text = "GVPL Dost (${if (aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) AiProviderEngine.getShortModelLabel(aiProviderSettings.nvidia) else resolvedCreds.model})",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = ForestGreen
                                         )
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(activeStream, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
+                                        if (aiProviderSettings.nvidia.showThinkingProcess && !activeReasoning.isNullOrBlank()) {
+                                            CollapsibleThinkingBlock(
+                                                reasoning = activeReasoning,
+                                                isStreaming = true,
+                                                hasContent = !activeStream.isNullOrBlank()
+                                            )
+                                        }
+                                        if (!activeStream.isNullOrEmpty()) {
+                                            Text(activeStream, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
+                                        }
                                     }
                                 }
                             }
@@ -1118,21 +1170,34 @@ fun AiAssistantDialog(
                             unfocusedBorderColor = StructuralBorder
                         )
                     )
-                    Button(
-                        onClick = {
-                            if (promptInput.isNotBlank()) {
-                                viewModel.sendAiAssistantPrompt(promptInput)
-                                promptInput = ""
-                            }
-                        },
-                        enabled = !isGenerating && promptInput.isNotBlank(),
-                        modifier = Modifier
-                            .heightIn(min = 52.dp)
-                            .testTag("ai_send_btn"),
-                        shape = RoundedCornerShape(6.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
-                    ) {
-                        Text("Send")
+                    if (isGenerating && aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) {
+                        Button(
+                            onClick = { viewModel.stopActiveAiGeneration() },
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .testTag("ai_stop_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MutedCrimson)
+                        ) {
+                            Text("Stop")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (promptInput.isNotBlank()) {
+                                    viewModel.sendAiAssistantPrompt(promptInput)
+                                    promptInput = ""
+                                }
+                            },
+                            enabled = !isGenerating && promptInput.isNotBlank(),
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .testTag("ai_send_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                        ) {
+                            Text("Send")
+                        }
                     }
                 }
             }

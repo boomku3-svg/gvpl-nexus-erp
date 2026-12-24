@@ -75,6 +75,7 @@ import {
   type AiSettingsStatus,
   type RuleImportCandidate,
 } from '../lib/aiSettingsEngine';
+import { normalizeUserScopeKey, setActiveAiUserScope } from '../lib/aiProviderConfig';
 import {
   normalizeIsoDate,
   validateEInvoiceIrn,
@@ -725,6 +726,8 @@ const ErpContext = createContext<ErpContextValue | null>(null);
 
 const PREFS_KEY = 'gvpl_desktop_prefs_v1';
 const AI_PREFS_KEY = 'gvpl_desktop_ai_prefs_v1';
+const AI_PREFS_SCOPED_PREFIX = 'gvpl_desktop_ai_prefs_u_';
+const AI_PREFS_MIGRATED_KEY = 'gvpl_desktop_ai_prefs_migrated_v1';
 const CHAT_READ_KEY = 'gvpl_chat_last_read_v1';
 const STRICT_INT_FIELDS = new Set(['creditDays', 'leadTimeDays', 'holdTimeSec', 'boxCount', 'downtimeMinutes']);
 
@@ -1040,9 +1043,41 @@ function loadPrefs(): {
   };
 }
 
-function loadAiPrefs(): { apiKey: string; model: string; preference: AiKeyPreference } {
+function getScopedAiPrefsKey(scope: string): string {
+  const norm = normalizeUserScopeKey(scope);
+  return norm ? `${AI_PREFS_SCOPED_PREFIX}${norm}` : AI_PREFS_KEY;
+}
+
+function migrateLegacyAiPrefsOnce(scope: string): void {
+  const norm = normalizeUserScopeKey(scope);
+  if (!norm) return;
   try {
-    const raw = localStorage.getItem(AI_PREFS_KEY);
+    if (localStorage.getItem(AI_PREFS_MIGRATED_KEY) === '1') return;
+    const legacyRaw = localStorage.getItem(AI_PREFS_KEY);
+    if (legacyRaw) {
+      const scopedKey = getScopedAiPrefsKey(norm);
+      if (!localStorage.getItem(scopedKey)) {
+        const parsed = JSON.parse(legacyRaw);
+        if (parsed && typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
+          localStorage.setItem(scopedKey, JSON.stringify(parsed));
+        }
+      }
+      localStorage.removeItem(AI_PREFS_KEY);
+    }
+    localStorage.setItem(AI_PREFS_MIGRATED_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadAiPrefsForScope(scope: string): { apiKey: string; model: string; preference: AiKeyPreference } {
+  const norm = normalizeUserScopeKey(scope);
+  if (!norm) {
+    return { apiKey: '', model: ERP_CONSTANTS.AI_MODELS[0], preference: 'AUTO' };
+  }
+  try {
+    migrateLegacyAiPrefsOnce(norm);
+    const raw = localStorage.getItem(getScopedAiPrefsKey(norm));
     if (raw) {
       const p = JSON.parse(raw);
       return {
@@ -1054,6 +1089,23 @@ function loadAiPrefs(): { apiKey: string; model: string; preference: AiKeyPrefer
   } catch {
     // ignore
   }
+  return { apiKey: '', model: ERP_CONSTANTS.AI_MODELS[0], preference: 'AUTO' };
+}
+
+function saveAiPrefsForScope(
+  scope: string,
+  next: { apiKey: string; model: string; preference: AiKeyPreference }
+): void {
+  const norm = normalizeUserScopeKey(scope);
+  if (!norm) return;
+  try {
+    localStorage.setItem(getScopedAiPrefsKey(norm), JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadAiPrefs(): { apiKey: string; model: string; preference: AiKeyPreference } {
   return { apiKey: '', model: ERP_CONSTANTS.AI_MODELS[0], preference: 'AUTO' };
 }
 
@@ -1305,6 +1357,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [personalAiKey, setPersonalAiKey] = useState<string>(initialAiPrefs.apiKey);
   const [personalAiModel, setPersonalAiModel] = useState<string>(initialAiPrefs.model);
   const [aiKeyPreference, setAiKeyPreference] = useState<AiKeyPreference>(initialAiPrefs.preference);
+  const activeAiScopeRef = useRef<string>('');
   const [sharedAiConfig, setSharedAiConfig] = useState<SharedAiConfig | null>(null);
   const [adminSharedAiKey, setAdminSharedAiKey] = useState<string>('');
   const [universalStorageConfig, setUniversalStorageConfig] = useState<UniversalStoragePublicConfig>(() =>
@@ -1571,16 +1624,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [webAppSettings.pinLockEnabled, webAppSettings.pinHash, webAppSettings.autoLockMinutes]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        AI_PREFS_KEY,
-        JSON.stringify({ apiKey: personalAiKey, model: personalAiModel, preference: aiKeyPreference })
-      );
-    } catch {
-      // ignore storage errors
-    }
-  }, [personalAiKey, personalAiModel, aiKeyPreference]);
+  // Per-user AI prefs are persisted explicitly in setPersonalAiSettings / clearPersonalAiKey
+  // and reloaded on auth user transitions so signing out never overwrites a user's stored key.
 
   // Initialize Firebase whenever config changes
   useEffect(() => {
@@ -2142,6 +2187,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!handles) return;
     const unsub = onAuthStateChanged(handles.auth, (u) => {
       setUser(u);
+      const nextScope = setActiveAiUserScope(u?.uid, u?.email);
+      activeAiScopeRef.current = nextScope;
+      const scopedPrefs = loadAiPrefsForScope(nextScope);
+      setPersonalAiKey(scopedPrefs.apiKey);
+      setPersonalAiModel(scopedPrefs.model);
+      setAiKeyPreference(scopedPrefs.preference);
       if (!u) {
         clearListeners();
         setAccessStatus('SIGNED_OUT');
@@ -4378,9 +4429,19 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const setPersonalAiSettings = (patch: { apiKey?: string; model?: string; preference?: AiKeyPreference }) => {
-    if (patch.apiKey !== undefined) setPersonalAiKey(patch.apiKey);
-    if (patch.model !== undefined) setPersonalAiModel(patch.model);
-    if (patch.preference !== undefined) setAiKeyPreference(patch.preference);
+    const nextKey = patch.apiKey !== undefined ? patch.apiKey : personalAiKey;
+    const nextModel = patch.model !== undefined ? patch.model : personalAiModel;
+    const nextPref = patch.preference !== undefined ? patch.preference : aiKeyPreference;
+    setPersonalAiKey(nextKey);
+    setPersonalAiModel(nextModel);
+    setAiKeyPreference(nextPref);
+    if (activeAiScopeRef.current) {
+      saveAiPrefsForScope(activeAiScopeRef.current, {
+        apiKey: nextKey,
+        model: nextModel,
+        preference: nextPref,
+      });
+    }
   };
 
   const clearPersonalAiKey = async (): Promise<boolean> => {
@@ -4393,6 +4454,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     if (!ok) return false;
     setPersonalAiKey('');
+    if (activeAiScopeRef.current) {
+      saveAiPrefsForScope(activeAiScopeRef.current, {
+        apiKey: '',
+        model: personalAiModel,
+        preference: aiKeyPreference,
+      });
+    }
     notify('Cleared personal Gemini API key on this browser/PC.', 'info');
     return true;
   };

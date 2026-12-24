@@ -38,11 +38,19 @@ import {
 } from '../lib/erpDiagnostics';
 import {
   buildErpAgentContextSummary,
-  callGeminiErpAgent,
   testGeminiConnection,
   type AgentAction,
   type ScreenCopilotLanguage,
 } from '../lib/geminiAi';
+import { callUnifiedErpAgent } from '../lib/unifiedAiRouter';
+import { NvidiaApiError } from '../lib/nvidiaNemotronClient';
+import type { AiProviderId } from '../lib/aiProviderConfig';
+import { AiProviderSettingsCard } from '../components/AiProviderSettingsCard';
+import {
+  AiProviderQuickBadge,
+  CollapsibleThinkingBlock,
+  useAiProviderSettings,
+} from '../components/AiProviderBadgeAndThinking';
 import { LEGACY_FLAG_DESCRIPTIONS } from '../lib/legacyFlags';
 import {
   maskApiKey,
@@ -102,6 +110,9 @@ interface ChatTurn {
   fallbackReason?: string;
   feedback?: 'UP' | 'DOWN';
   error?: boolean;
+  reasoningContent?: string;
+  isStreaming?: boolean;
+  providerUsed?: AiProviderId;
 }
 
 export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
@@ -533,7 +544,9 @@ export const AiCopilotView: React.FC = () => {
     instruction?: string;
     moduleScope?: string;
   } | null>(null);
+  const providerSettings = useAiProviderSettings();
   const stopMicRef = useRef<(() => void) | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return subscribeDostPrefs((next) => setPrefs(next));
@@ -667,8 +680,32 @@ export const AiCopilotView: React.FC = () => {
     const remarkIntent = detectRemarkVoiceIntent(q);
     if (!customText) setPrompt('');
     setPrefs((prev) => pushRecentPrompt(prev, q));
-    setTurns((prev) => [...prev, { id: `u_${Date.now()}`, role: 'user', text: q }]);
+    const userTurnId = `u_${Date.now()}`;
+    const assistantTurnId = `a_${Date.now() + 1}`;
+    const historySnapshot = turns.map((t) => ({ role: t.role, text: t.text, error: t.error }));
+    const wantsStreamBubble = providerSettings.activeProvider === 'NVIDIA_NEMOTRON';
+
+    setTurns((prev) => [
+      ...prev,
+      { id: userTurnId, role: 'user', text: q },
+      ...(wantsStreamBubble
+        ? [
+            {
+              id: assistantTurnId,
+              role: 'assistant' as const,
+              text: '',
+              questionAsked: q,
+              isStreaming: true,
+              providerUsed: 'NVIDIA_NEMOTRON' as AiProviderId,
+            },
+          ]
+        : []),
+    ]);
     setLoading(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    let fallbackNoticeText: string | undefined;
+
     try {
       const liveSnapshot = {
         configMasters,
@@ -691,13 +728,14 @@ export const AiCopilotView: React.FC = () => {
       const expanded = q.startsWith('/')
         ? AI_POWER_COMMANDS.find((c) => c.slash.toLowerCase() === q.toLowerCase())
         : undefined;
-      const reply = await callGeminiErpAgent({
+      const reply = await callUnifiedErpAgent({
         apiKey: resolvedAiKey.apiKey,
         model: resolvedAiKey.model,
         prompt: expanded ? expanded.prompt : q,
         erpContext: ctxSummary,
         agentEnabled,
-        history: turns.map((t) => ({ role: t.role, text: t.text, error: t.error })),
+        history: historySnapshot,
+        signal: controller.signal,
         persona: {
           vibe: prefs.vibe,
           humorLevel: prefs.humorLevel,
@@ -711,29 +749,80 @@ export const AiCopilotView: React.FC = () => {
           diagnostics,
           learningRules: aiLearningRules,
         },
-      });
-      const turnId = `a_${Date.now()}`;
-      setTurns((prev) => [
-        ...prev,
-        {
-          id: turnId,
-          role: 'assistant',
-          text: reply.text,
-          questionAsked: q,
-          actions: reply.actions,
-          followUps: reply.followUps,
-          modelUsed: reply.modelUsed,
-          isFallbackOffline: reply.isFallbackOffline,
-          fallbackReason: reply.fallbackReason,
+        onContentDelta: wantsStreamBubble
+          ? (_delta, fullContent) => {
+              setTurns((prev) =>
+                prev.map((t) =>
+                  t.id === assistantTurnId ? { ...t, text: fullContent } : t
+                )
+              );
+            }
+          : undefined,
+        onReasoningDelta: wantsStreamBubble
+          ? (_delta, fullReasoning) => {
+              setTurns((prev) =>
+                prev.map((t) =>
+                  t.id === assistantTurnId ? { ...t, reasoningContent: fullReasoning } : t
+                )
+              );
+            }
+          : undefined,
+        onFallbackNotice: (notice) => {
+          fallbackNoticeText = notice;
+          if (wantsStreamBubble) {
+            setTurns((prev) =>
+              prev.map((t) =>
+                t.id === assistantTurnId
+                  ? { ...t, fallbackReason: notice, reasoningContent: undefined, text: '' }
+                  : t
+              )
+            );
+          }
         },
-      ]);
+      });
+      const finalTurn: ChatTurn = {
+        id: assistantTurnId,
+        role: 'assistant',
+        text: reply.text,
+        questionAsked: q,
+        actions: reply.actions,
+        followUps: reply.followUps,
+        modelUsed: reply.modelUsed,
+        isFallbackOffline: reply.isFallbackOffline,
+        fallbackReason: reply.fallbackReason || fallbackNoticeText,
+        reasoningContent: reply.reasoningContent,
+        providerUsed: reply.providerUsed,
+        isStreaming: false,
+      };
+      setTurns((prev) =>
+        wantsStreamBubble
+          ? prev.map((t) => (t.id === assistantTurnId ? finalTurn : t))
+          : [...prev, finalTurn]
+      );
       if ((prefs.autoSpeak || forceSpeakReply || remarkIntent.wantsSpeech) && isTtsSupported()) {
-        startTurnSpeech(turnId, reply.text);
+        startTurnSpeech(assistantTurnId, reply.text);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI request failed.';
-      setTurns((prev) => [...prev, { id: `e_${Date.now()}`, role: 'assistant', text: msg, questionAsked: q, error: true }]);
+      const isAborted = err instanceof NvidiaApiError && err.code === 'ABORTED';
+      const msg = isAborted
+        ? 'Generation stopped by user.'
+        : err instanceof Error
+          ? err.message
+          : 'AI request failed.';
+      setTurns((prev) => {
+        const exists = prev.some((t) => t.id === assistantTurnId);
+        const errTurn: ChatTurn = {
+          id: assistantTurnId,
+          role: 'assistant',
+          text: msg,
+          questionAsked: q,
+          error: !isAborted,
+          isStreaming: false,
+        };
+        return exists ? prev.map((t) => (t.id === assistantTurnId ? { ...t, ...errTurn } : t)) : [...prev, errTurn];
+      });
     } finally {
+      abortControllerRef.current = null;
       setLoading(false);
     }
   };
@@ -963,6 +1052,8 @@ export const AiCopilotView: React.FC = () => {
             Auto-Fix ({diagnostics.length})
           </button>
 
+          <AiProviderQuickBadge onOpenSettings={() => setDestination('AI_SETTINGS')} />
+
           <button
             type="button"
             onClick={() => setDestination('AI_SETTINGS')}
@@ -1170,13 +1261,29 @@ export const AiCopilotView: React.FC = () => {
                 </div>
               )}
 
-              {turn.isFallbackOffline && turn.fallbackReason && (
+              {turn.fallbackReason && (
                 <div className="rounded border border-amber-300/60 bg-amber-50/70 px-2.5 py-1 text-[10px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
                   {turn.fallbackReason}
                 </div>
               )}
 
-              <div className="whitespace-pre-wrap leading-relaxed">{turn.text}</div>
+              {turn.role === 'assistant' &&
+                providerSettings.nvidia.showThinkingProcess &&
+                turn.reasoningContent && (
+                  <CollapsibleThinkingBlock
+                    reasoning={turn.reasoningContent}
+                    isStreaming={Boolean(turn.isStreaming)}
+                    hasContent={turn.text.trim().length > 0}
+                  />
+                )}
+
+              {turn.isStreaming && !turn.text ? (
+                <div className="text-[11px] italic text-[var(--gvpl-text-meta)]">
+                  Generating response...
+                </div>
+              ) : (
+                <div className="whitespace-pre-wrap leading-relaxed">{turn.text}</div>
+              )}
 
               {turn.actions && turn.actions.length > 0 && (
                 <div className="flex flex-wrap gap-2 pt-1.5 border-t border-[var(--gvpl-border)]">
@@ -1247,14 +1354,26 @@ export const AiCopilotView: React.FC = () => {
           placeholder="Ask GVPL Dost anything (e.g., draft Purchase Indent for 10 Gate Valves, or /commands)..."
           className="flex-1 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3.5 py-2.5 text-xs text-[var(--gvpl-text)] focus:border-[var(--gvpl-accent)] focus:outline-none"
         />
-        <button
-          type="submit"
-          disabled={loading || !prompt.trim()}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-4 py-2.5 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50"
-        >
-          <Send className="h-3.5 w-3.5" />
-          Send
-        </button>
+        {loading ? (
+          <button
+            type="button"
+            onClick={() => abortControllerRef.current?.abort()}
+            data-testid="ai_stop_generation_btn"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-rose-700"
+          >
+            <Square className="h-3.5 w-3.5" />
+            Stop
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!prompt.trim()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-4 py-2.5 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50"
+          >
+            <Send className="h-3.5 w-3.5" />
+            Send
+          </button>
+        )}
       </form>
 
       <AiCommandDrawer
@@ -1276,6 +1395,7 @@ export const AiCopilotView: React.FC = () => {
 
 export const AiSettingsPanel: React.FC = () => {
   const {
+    user,
     isAdmin,
     personalAiKey,
     personalAiModel,
@@ -1595,6 +1715,19 @@ export const AiSettingsPanel: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <AiProviderSettingsCard
+        userEmail={user?.email || ''}
+        onApplyGeminiWizard={({ apiKey, model }) => {
+          setPersonalAiSettings({ apiKey, model, preference: 'PERSONAL' });
+          setLocalKey(apiKey);
+          setLocalModel(model);
+          setLocalPref('PERSONAL');
+          setPersonalDirty(false);
+          setTestResult(null);
+        }}
+        onNotify={notify}
+      />
+
       {/* Status & Readiness Header */}
       <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
