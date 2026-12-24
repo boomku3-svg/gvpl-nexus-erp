@@ -366,12 +366,17 @@ fun RejectionReviewDialog(
         employees.map { SearchableOption(it.name, it.name, "${it.empCode} • ${it.department}") }
     }
 
+    val isLockedConsequence = existingQc?.consequenceApplied == true
     ErpFormDialog(
         title = if (isOverrideEdit) "Admin Override Review — ${existingQc?.reportNo}" else "Rejection Review ($sourceType)",
         confirmLabel = if (isOverrideEdit) "Override Review" else "Save Decision",
         onDismiss = onDismiss,
-        confirmEnabled = !isOverrideEdit || isAdmin,
+        confirmEnabled = !isLockedConsequence && (!isOverrideEdit || isAdmin),
         onConfirm = {
+            if (isLockedConsequence) {
+                errorText = "Consequences already applied for ${existingQc?.reportNo}. Record is read-only."
+                return@ErpFormDialog
+            }
             val qty = reviewedQtyText.toDoubleOrNull() ?: 0.0
             val reportNoToUse = existingQc?.reportNo?.ifBlank { nextReportNo } ?: nextReportNo
             val reviewDateToUse = existingQc?.inspectionDate?.ifBlank { today } ?: today
@@ -419,7 +424,8 @@ fun RejectionReviewDialog(
                 machineName = machineName.trim(),
                 operatorName = operatorName.trim(),
                 decision = decision,
-                detailsJson = GvplQualityCatalog.serializeDetails(det)
+                detailsJson = GvplQualityCatalog.serializeDetails(det),
+                consequenceApplied = isLockedConsequence
             )
             if (isOverrideEdit) {
                 pendingOverrideRecord = built
@@ -429,6 +435,9 @@ fun RejectionReviewDialog(
         }
     ) {
         QualityDialogErrorBanner(errorText)
+        if (isLockedConsequence) {
+            StatusBadge("Consequences Locked (Read-Only)", BadgeTone.NEUTRAL)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(refNo, { refNo = it }, if (sourceType == "GRN") "GRN No." else "PRC / Ref No.", modifier = Modifier.weight(1f))
             ErpTextField(reviewedQtyText, { reviewedQtyText = it; errorText = null }, "Reviewed Qty *", modifier = Modifier.weight(0.9f))

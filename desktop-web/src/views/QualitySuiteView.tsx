@@ -21,6 +21,7 @@ import { nextFyScopedDocNo } from '../lib/financialYear';
 import { openOfficialQualitySuitePrint } from '../lib/gvplPrintBrand';
 import { openOfficialGvplGrnPrint } from '../lib/storePrint';
 import { isStoreOrQcIbr } from '../lib/ibrEngine';
+import { syncGaugeMaintenancePlan } from '../lib/gaugeMaintenanceSync';
 import {
   buildDefaultPrcMaterials,
   buildDefaultPrcRoute,
@@ -93,6 +94,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     allPrcOrders,
     processLogs,
     outsourceChallans,
+    machineDowntime,
     items,
     bomDefinitions,
     parties,
@@ -478,6 +480,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       decision: payload.decision || '',
       detailsJson: payload.detailsJson || '',
       reportImageThumb: payload.reportImageThumb || '',
+      consequenceApplied: Boolean(payload.consequenceApplied),
     };
     return await saveRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, id, fullPayload, label, fullPayload.reportNo);
   };
@@ -739,12 +742,16 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   };
 
   const handleRetryRejectionConsequence = async (row: QcRecord) => {
+    if (row.consequenceApplied) {
+      notify(`Downstream consequences are already applied and locked for ${row.reportNo}.`, 'info');
+      return;
+    }
     const lockKey = (row.id || row.reportNo || '').trim().toLowerCase();
     if (lockKey && rejConsequenceLockRef.current.has(lockKey)) return;
     if (lockKey) rejConsequenceLockRef.current.add(lockKey);
     try {
       await executeRejectionDownstream(row, undefined);
-      await handleSaveQcDoc(row.id, { ...row, subStatus: 'REVIEWED' }, 'Rejection Review');
+      await handleSaveQcDoc(row.id, { ...row, subStatus: 'REVIEWED', consequenceApplied: true }, 'Rejection Review');
       notify(`Downstream action completed for ${row.reportNo}.`, 'success');
     } catch (err) {
       notify(
@@ -763,6 +770,13 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     const parsedRecDetails = parseQualityDetails(rec.detailsJson);
     const sourceDocId = (sourceCtx?.sourceDocId || parsedRecDetails.sourceDocId || '').trim();
     const refNoCheck = (rec.refDocNo || sourceCtx?.refDocNo || rec.reportNo || '').trim();
+    const existingRecord =
+      (rec.id ? reviewedRejections.find((r) => r.id === rec.id) : undefined) ||
+      (rec.reportNo
+        ? reviewedRejections.find(
+            (r) => r.reportNo.trim().toLowerCase() === rec.reportNo!.trim().toLowerCase()
+          )
+        : undefined);
     const lockKey = (rec.id || sourceDocId || rec.reportNo || refNoCheck || '').trim().toLowerCase();
     if (adminOverride && !rbac.canOverrideCompletedQc) {
       notify('Only an active Admin can override reviewed rejections.', 'error');
@@ -790,8 +804,13 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     if (lockKey) rejConsequenceLockRef.current.add(lockKey);
 
     try {
-      const targetDocId = adminOverride ? rec.id || null : null;
-      const savedId = await handleSaveQcDocWithId(targetDocId, rec, 'Rejection Review');
+      const targetDocId = adminOverride ? rec.id || existingRecord?.id || null : null;
+      const alreadyApplied = Boolean(existingRecord?.consequenceApplied);
+      const savedId = await handleSaveQcDocWithId(
+        targetDocId,
+        { ...rec, consequenceApplied: alreadyApplied },
+        'Rejection Review'
+      );
       if (adminOverride) {
         await logAdminAudit(
           'Quality & NDT',
@@ -800,14 +819,22 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
           `Admin overrode Rejection Review ${rec.reportNo || refNoCheck} (${rec.decision || rec.testMethod || 'Updated'})`
         );
       }
+      if (alreadyApplied) {
+        return;
+      }
 
       try {
         await executeRejectionDownstream({ ...rec, id: savedId }, sourceCtx);
+        await handleSaveQcDocWithId(
+          savedId,
+          { ...rec, id: savedId, subStatus: rec.subStatus || 'REVIEWED', consequenceApplied: true },
+          'Rejection Review'
+        );
       } catch (conseqErr) {
         try {
           await handleSaveQcDoc(
             savedId,
-            { ...rec, id: savedId, subStatus: 'PARTIAL_PENDING' },
+            { ...rec, id: savedId, subStatus: 'PARTIAL_PENDING', consequenceApplied: false },
             'Rejection Review'
           );
         } catch {
@@ -1769,7 +1796,13 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 qcRowActions(
                   row,
                   <>
-                    {rbac.canModifyQuality && row.subStatus === 'PARTIAL_PENDING' && (
+                    {row.consequenceApplied && (
+                      <StatusBadge
+                        label="Locked"
+                        className="bg-slate-500/15 text-slate-600 dark:text-slate-300"
+                      />
+                    )}
+                    {rbac.canModifyQuality && !row.consequenceApplied && row.subStatus === 'PARTIAL_PENDING' && (
                       <button
                         type="button"
                         onClick={() => void handleRetryRejectionConsequence(row)}
@@ -1779,7 +1812,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                         Retry Action
                       </button>
                     )}
-                    {rbac.canOverrideCompletedQc && (
+                    {rbac.canOverrideCompletedQc && !row.consequenceApplied && (
                       <button
                         type="button"
                         onClick={() => {
@@ -2511,7 +2544,23 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             setGaugeFormOpen(false);
             setEditingGauge(null);
           }}
-          onSave={(id, payload) => handleSaveQcDoc(id, payload, 'Gauges Stock')}
+          onSave={async (id, payload) => {
+            await handleSaveQcDoc(id, payload, 'Gauges Stock');
+            try {
+              await syncGaugeMaintenancePlan({
+                source: 'GAUGE',
+                gaugeRecord: payload,
+                allQcRecords,
+                machineDowntime,
+                financialYear,
+                actorName: payload.inspectorName || 'GVPL QC Engineer',
+                saveRecord,
+                notify,
+              });
+            } catch {
+              // Keep primary gauge save successful if user lacks Maintenance write permission
+            }
+          }}
         />
       )}
 

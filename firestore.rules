@@ -833,6 +833,7 @@ service cloud.firestore {
         data.get('detailsJson', '') is string && data.get('detailsJson', '').size() <= 16000 &&
         data.get('reportImageThumb', '') is string && data.get('reportImageThumb', '').size() <= 150000 &&
         data.get('photoProofDataUrl', '') is string && data.get('photoProofDataUrl', '').size() <= 150000 &&
+        optBool(data, 'consequenceApplied') &&
         isValidMemberUids(data.memberUids) &&
         data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
@@ -1030,6 +1031,7 @@ service cloud.firestore {
         optString(data, 'sparesJson', 8000) &&
         optNumber(data, 'spareCostTotal') &&
         optString(data, 'remark', 500) &&
+        optString(data, 'linkedGaugeCode', 60) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -1687,7 +1689,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['reportNo', 'inspectionDate', 'productName', 'testCategory', 'testMethod', 'result', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidQcRecord(incoming()) &&
           canQcRecordWrite(workspaceId, incoming().testCategory, 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1695,7 +1697,7 @@ service cloud.firestore {
           canQcRecordWrite(workspaceId, incoming().testCategory, 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && (
           canModuleAction(workspaceId, 'Quality & NDT', 'D') ||
           ((existing().testCategory == 'INWARD_QC' || existing().get('qcModule', '') == 'INWARD_QC') &&
@@ -1767,7 +1769,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['logNo', 'logDate', 'machineName', 'category', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark', 'linkedGaugeCode', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidMachineDowntime(incoming()) &&
           (canModuleAction(workspaceId, 'Maintenance', 'W') || canModuleAction(workspaceId, 'Production', 'W'));
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1775,7 +1777,7 @@ service cloud.firestore {
           (canModuleAction(workspaceId, 'Maintenance', 'M') || canModuleAction(workspaceId, 'Production', 'M')) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark', 'linkedGaugeCode', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && (isWorkspaceAdmin(workspaceId) || canModuleAction(workspaceId, 'Maintenance', 'D'));
       }
 

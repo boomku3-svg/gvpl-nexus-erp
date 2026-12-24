@@ -49,6 +49,7 @@ import {
 import { nextStoreDocNo } from '../data/storeCatalog';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { openOfficialBreakdownSlipPrint, openOfficialMaintenancePrint } from '../lib/gvplPrintBrand';
+import { syncGaugeMaintenancePlan } from '../lib/gaugeMaintenanceSync';
 import {
   AddManualPmModal,
   BreakdownFormModal,
@@ -87,6 +88,7 @@ export const MaintenanceSuiteView: React.FC = () => {
     currentMember,
     isAdmin,
     machineDowntime,
+    allQcRecords,
     processLogs,
     configMasters,
     items,
@@ -373,6 +375,25 @@ export const MaintenanceSuiteView: React.FC = () => {
       isPm ? 'Maintenance Plan' : 'Machine Breakdown',
       docNo
     );
+    if (isPm) {
+      const nextRec = { ...payload, id: existingId || '', logNo: docNo } as MachineDowntimeRecord;
+      if (effectiveWorkflowStage(nextRec) === 'COMPLETED' || payload.status === 'RESOLVED') {
+        try {
+          await syncGaugeMaintenancePlan({
+            source: 'MAINTENANCE',
+            maintenanceRecord: nextRec,
+            allQcRecords,
+            machineDowntime,
+            financialYear,
+            actorName: currentMember?.displayName || 'GVPL Maintenance',
+            saveRecord,
+            notify,
+          });
+        } catch {
+          // Keep primary PM completion successful if user lacks Quality write permission
+        }
+      }
+    }
   };
 
   const syncSparesToStoreAndPurchase = async (rec: MachineDowntimeRecord, spares: MaintenanceSpareItem[]) => {
@@ -583,6 +604,7 @@ export const MaintenanceSuiteView: React.FC = () => {
         vendorName,
         sparesJson: existing?.sparesJson || '',
         remark,
+        linkedGaugeCode: existing?.linkedGaugeCode || '',
         memberUids: existing?.memberUids || [],
         createdBy: existing?.createdBy || currentMember?.uid || '',
       };

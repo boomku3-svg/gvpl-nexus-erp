@@ -3450,7 +3450,29 @@ class ErpViewModel(
                                 )
                             )
                         } else emptyList()
-                        StoreValidation.validateStoreStockIssue(
+                        val typeGuardErr = if (effectiveTxn.txnType.uppercase() in setOf("RM_ISSUE", "TOOL_ISSUE")) {
+                            val allowedTypes = if (effectiveTxn.txnType.equals("TOOL_ISSUE", ignoreCase = true)) {
+                                setOf("CONSUMABLE")
+                            } else {
+                                setOf("RAW_MATERIAL", "SEMI_FINISH")
+                            }
+                            issueEntries.firstNotNullOfOrNull { line ->
+                                val matchedItem = items.value.firstOrNull {
+                                    it.itemName.equals(line.itemName.trim(), ignoreCase = true)
+                                }
+                                when {
+                                    matchedItem == null -> null
+                                    matchedItem.itemType == "FINISH_GOODS" -> "Cannot issue Finished Goods via RM/Tool Issue."
+                                    matchedItem.itemType !in allowedTypes -> if (effectiveTxn.txnType.equals("TOOL_ISSUE", ignoreCase = true)) {
+                                        "Tool Issue allows only Consumable items (\"${matchedItem.itemName}\" is ${matchedItem.itemType.replace('_', ' ')})."
+                                    } else {
+                                        "RM/SF Issue allows only Raw Material and Semi-Finish items (\"${matchedItem.itemName}\" is ${matchedItem.itemType.replace('_', ' ')})."
+                                    }
+                                    else -> null
+                                }
+                            }
+                        } else null
+                        typeGuardErr ?: StoreValidation.validateStoreStockIssue(
                             txnType = effectiveTxn.txnType,
                             entries = issueEntries,
                             items = items.value,
@@ -4953,14 +4975,19 @@ class ErpViewModel(
                 "detailsJson" to qc.detailsJson.take(16000),
                 "reportImageThumb" to qc.reportImageThumb.take(150000),
                 "photoProofDataUrl" to qc.photoProofDataUrl.take(150000),
-                "photoCaption" to qc.photoCaption.trim().take(200)
+                "photoCaption" to qc.photoCaption.trim().take(200),
+                "consequenceApplied" to qc.consequenceApplied
             )
             repository.saveDocument("qc_records", qc.id.ifBlank { null }, { u, m -> qc.toCreateMap(u, m) }, updates)
                 .fold(
                     onSuccess = { savedId ->
-                        val nextQc = upsertOptimistic(allQcRecords.value, savedId, qc.copy(id = savedId)) { it.id }
+                        val savedQc = qc.copy(id = savedId)
+                        val nextQc = upsertOptimistic(allQcRecords.value, savedId, savedQc) { it.id }
                         syncItemOperationalCounters(qcRecordsOverride = nextQc)
                         showMessage("Saved Quality Record ${qc.reportNo} (${qc.result})")
+                        if (mod == "GAUGE_STOCK") {
+                            runCatching { syncGaugeMaintenancePlan(source = "GAUGE", gaugeRecord = savedQc) }
+                        }
                     },
                     onFailure = { showMessage("Quality save failed: ${it.localizedMessage}") }
                 )
@@ -5235,13 +5262,15 @@ class ErpViewModel(
         }
         viewModelScope.launch {
             val targetDocId = existingMatch?.id?.ifBlank { null } ?: qc.id.ifBlank { null }
+            val existingApplied = existingMatch?.consequenceApplied == true
             val recordToSave = if (alreadyReviewed && adminOverride) {
                 qc.copy(
                     id = targetDocId.orEmpty(),
-                    subStatus = existingMatch?.subStatus?.ifBlank { "REVIEWED" } ?: "REVIEWED"
+                    subStatus = existingMatch?.subStatus?.ifBlank { "REVIEWED" } ?: "REVIEWED",
+                    consequenceApplied = existingApplied
                 )
             } else {
-                qc.copy(subStatus = "REVIEWED")
+                qc.copy(subStatus = "REVIEWED", consequenceApplied = existingApplied)
             }
             val updates = mapOf(
                 "productName" to recordToSave.productName,
@@ -5255,7 +5284,8 @@ class ErpViewModel(
                 "operatorName" to recordToSave.operatorName,
                 "remarks" to recordToSave.remarks,
                 "subStatus" to recordToSave.subStatus,
-                "detailsJson" to recordToSave.detailsJson
+                "detailsJson" to recordToSave.detailsJson,
+                "consequenceApplied" to recordToSave.consequenceApplied
             )
             val res = repository.saveDocument("qc_records", targetDocId, { u, m -> recordToSave.toCreateMap(u, m) }, if (targetDocId != null) updates else emptyMap())
             if (res.isFailure) {
@@ -5272,6 +5302,11 @@ class ErpViewModel(
                 repository.recordAuditLog("Quality & NDT", "ADMIN_OVERRIDE", recordToSave.reportNo, msg)
                 return@launch
             }
+            if (existingMatch?.consequenceApplied == true) {
+                syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                showMessage("Rejection Review ${recordToSave.reportNo} saved (consequences already applied).")
+                return@launch
+            }
 
             val (actionNote, nextPrcsOverride) = executeRejectionDownstream(
                 qc = recordToSave.copy(id = savedId),
@@ -5281,13 +5316,15 @@ class ErpViewModel(
             )
             if (actionNote.startsWith("FAILED:")) {
                 val reason = actionNote.removePrefix("FAILED:")
-                repository.updateFields("qc_records", savedId, mapOf("subStatus" to "PARTIAL_PENDING"))
-                nextQc = upsertOptimistic(nextQc, savedId, recordToSave.copy(id = savedId, subStatus = "PARTIAL_PENDING")) { it.id }
+                repository.updateFields("qc_records", savedId, mapOf("subStatus" to "PARTIAL_PENDING", "consequenceApplied" to false))
+                nextQc = upsertOptimistic(nextQc, savedId, recordToSave.copy(id = savedId, subStatus = "PARTIAL_PENDING", consequenceApplied = false)) { it.id }
                 syncItemOperationalCounters(qcRecordsOverride = nextQc)
                 val warnMsg = "${recordToSave.reportNo} saved, but $reason. Tap Retry Downstream in Reviewed list."
                 showMessage(warnMsg)
                 repository.recordAuditLog("Quality & NDT", "UPDATE", recordToSave.reportNo, warnMsg)
             } else {
+                repository.updateFields("qc_records", savedId, mapOf("consequenceApplied" to true))
+                nextQc = upsertOptimistic(nextQc, savedId, recordToSave.copy(id = savedId, consequenceApplied = true)) { it.id }
                 syncItemOperationalCounters(prcsOverride = nextPrcsOverride, qcRecordsOverride = nextQc)
                 showMessage(actionNote)
                 repository.recordAuditLog("Quality & NDT", "CREATE", recordToSave.reportNo, actionNote)
@@ -5298,6 +5335,10 @@ class ErpViewModel(
     fun retryRejectionReviewConsequence(qc: QcRecord) {
         if (!requireModuleAction("Quality & NDT", 'M')) return
         if (qc.id.isBlank()) return
+        if (qc.consequenceApplied) {
+            showMessage("Downstream consequences are already applied and locked for ${qc.reportNo}.")
+            return
+        }
         val det = com.example.data.GvplQualityCatalog.parseDetails(qc.detailsJson)
         viewModelScope.launch {
             val (note, nextPrcsOverride) = executeRejectionDownstream(
@@ -5309,8 +5350,8 @@ class ErpViewModel(
             if (note.startsWith("FAILED:")) {
                 showMessage("Retry failed: ${note.removePrefix("FAILED:")}")
             } else {
-                repository.updateFields("qc_records", qc.id, mapOf("subStatus" to "REVIEWED"))
-                val nextQc = upsertOptimistic(allQcRecords.value, qc.id, qc.copy(subStatus = "REVIEWED")) { it.id }
+                repository.updateFields("qc_records", qc.id, mapOf("subStatus" to "REVIEWED", "consequenceApplied" to true))
+                val nextQc = upsertOptimistic(allQcRecords.value, qc.id, qc.copy(subStatus = "REVIEWED", consequenceApplied = true)) { it.id }
                 syncItemOperationalCounters(prcsOverride = nextPrcsOverride, qcRecordsOverride = nextQc)
                 val cleanMsg = if (note == "ACCEPT_ALREADY_APPLIED" || note == "REWORK_ALREADY_CREATED") {
                     "${qc.reportNo} downstream link verified and marked REVIEWED."
@@ -7869,12 +7910,14 @@ class ErpViewModel(
                 "vendorName" to normalized.vendorName,
                 "sparesJson" to normalized.sparesJson,
                 "spareCostTotal" to normalized.spareCostTotal,
-                "remark" to normalized.remark
+                "remark" to normalized.remark,
+                "linkedGaugeCode" to normalized.linkedGaugeCode
             )
             val isCreate = normalized.id.isBlank()
             repository.saveDocument("machine_downtime", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
                 .fold(
-                    onSuccess = {
+                    onSuccess = { savedId ->
+                        val savedRec = normalized.copy(id = savedId)
                         val label = if (normalizedType == "PM_PLAN") "PM Plan ${normalized.logNo}" else "Breakdown ${normalized.logNo}"
                         showMessage("Saved $label (${normalized.machineName})")
                         repository.recordAuditLog(
@@ -7883,10 +7926,153 @@ class ErpViewModel(
                             docRef = normalized.logNo,
                             summary = "${normalized.machineName} ${normalized.activityName.ifBlank { normalized.category }} -> ${normalized.status}${if (normalized.workflowStage.isNotBlank()) " (${normalized.workflowStage})" else ""}"
                         )
+                        if (normalizedType == "PM_PLAN" && (normalized.workflowStage.equals("COMPLETED", true) || normalized.status.equals("RESOLVED", true))) {
+                            runCatching { syncGaugeMaintenancePlan(source = "MAINTENANCE", maintenanceRecord = savedRec) }
+                        }
                         onSuccessCallback?.invoke()
                     },
                     onFailure = { showMessage("Maintenance save failed: ${it.localizedMessage}") }
                 )
+        }
+    }
+
+    private fun monthsToPmFrequency(months: Int): String = when {
+        months <= 1 -> "Monthly"
+        months <= 3 -> "Quarterly"
+        months <= 6 -> "Half Yearly"
+        else -> "Yearly"
+    }
+
+    private fun extractGaugeCodeFromPlan(plan: MachineDowntimeRecord): String {
+        val explicit = plan.linkedGaugeCode.trim()
+        if (explicit.isNotBlank()) return explicit
+        val act = plan.activityName.trim()
+        if (act.startsWith("Gauge Calibration:", ignoreCase = true)) {
+            return act.substringAfter(":").trim()
+        }
+        return ""
+    }
+
+    private suspend fun syncGaugeMaintenancePlan(
+        source: String,
+        gaugeRecord: QcRecord? = null,
+        maintenanceRecord: MachineDowntimeRecord? = null
+    ) {
+        val catalog = com.example.data.GvplMaintenanceCatalog
+        val todayIso = catalog.todayIso()
+        val fyShort = selectedFinancialYear.value.takeLast(5).ifBlank { "26-27" }
+
+        if (source == "GAUGE" && gaugeRecord != null) {
+            val det = com.example.data.GvplQualityCatalog.parseDetails(gaugeRecord.detailsJson)
+            val gaugeCode = det.gaugeCode.ifBlank { gaugeRecord.refDocNo }.trim()
+            val dueDate = det.dueDate.trim()
+            val subStatus = gaugeRecord.subStatus.trim().uppercase()
+            if (gaugeCode.isBlank() || dueDate.isBlank() || subStatus == "REJECTED" || subStatus == "NON_USE") return
+
+            val openPlan = machineDowntime.value.firstOrNull { m ->
+                catalog.effectiveRecordType(m) == "PM_PLAN" &&
+                    catalog.effectiveWorkflowStage(m) != "COMPLETED" &&
+                    m.status != "RESOLVED" &&
+                    (extractGaugeCodeFromPlan(m).equals(gaugeCode, ignoreCase = true) ||
+                        m.activityName.contains(gaugeCode, ignoreCase = true))
+            }
+            val targetMachineName = "$gaugeCode - ${gaugeRecord.productName.ifBlank { gaugeCode }}".take(100)
+            val targetFreq = monthsToPmFrequency(det.frequencyMonths)
+            val targetCalDate = det.calDate.ifBlank { gaugeRecord.inspectionDate.ifBlank { todayIso } }.trim()
+
+            if (openPlan != null) {
+                if (openPlan.dueDate.trim() == dueDate &&
+                    openPlan.lastMaintenanceDate.trim() == targetCalDate &&
+                    openPlan.frequency.trim() == targetFreq &&
+                    openPlan.machineName.trim() == targetMachineName &&
+                    openPlan.linkedGaugeCode.trim().equals(gaugeCode, ignoreCase = true)
+                ) return
+                val updated = openPlan.copy(
+                    machineName = targetMachineName,
+                    frequency = targetFreq,
+                    lastMaintenanceDate = targetCalDate,
+                    dueDate = dueDate,
+                    linkedGaugeCode = gaugeCode
+                )
+                val updates = mapOf(
+                    "machineName" to updated.machineName,
+                    "frequency" to updated.frequency,
+                    "lastMaintenanceDate" to updated.lastMaintenanceDate,
+                    "dueDate" to updated.dueDate,
+                    "linkedGaugeCode" to updated.linkedGaugeCode
+                )
+                repository.saveDocument("machine_downtime", openPlan.id, { u, m -> updated.toCreateMap(u, m) }, updates)
+            } else {
+                val logNo = catalog.nextMaintenanceDocNo("PM", fyShort, machineDowntime.value)
+                val newPlan = MachineDowntimeRecord(
+                    logNo = logNo,
+                    logDate = todayIso,
+                    machineName = targetMachineName,
+                    department = "Quality",
+                    category = "PREVENTIVE",
+                    reportedBy = gaugeRecord.inspectorName.ifBlank { "GVPL QC Engineer" },
+                    status = "OPEN",
+                    recordType = "PM_PLAN",
+                    activityName = "Gauge Calibration: $gaugeCode".take(160),
+                    frequency = targetFreq,
+                    lastMaintenanceDate = targetCalDate,
+                    dueDate = dueDate,
+                    workflowStage = "PLANNED",
+                    remark = "Auto-synced from Gauge Master ($gaugeCode)",
+                    linkedGaugeCode = gaugeCode
+                )
+                repository.saveDocument("machine_downtime", null, { u, m -> newPlan.toCreateMap(u, m) }, emptyMap())
+            }
+            return
+        }
+
+        if (source == "MAINTENANCE" && maintenanceRecord != null) {
+            if (catalog.effectiveRecordType(maintenanceRecord) != "PM_PLAN") return
+            val completed = catalog.effectiveWorkflowStage(maintenanceRecord) == "COMPLETED" ||
+                maintenanceRecord.status.equals("RESOLVED", ignoreCase = true)
+            if (!completed) return
+            val gaugeCode = extractGaugeCodeFromPlan(maintenanceRecord)
+            if (gaugeCode.isBlank()) return
+
+            val matchedGauge = allQcRecords.value.firstOrNull { q ->
+                com.example.data.GvplQualityCatalog.effectiveModule(q) == "GAUGE_STOCK" &&
+                    com.example.data.GvplQualityCatalog.parseDetails(q.detailsJson).gaugeCode
+                        .ifBlank { q.refDocNo }.trim().equals(gaugeCode, ignoreCase = true)
+            } ?: return
+
+            val gDet = com.example.data.GvplQualityCatalog.parseDetails(matchedGauge.detailsJson)
+            val freqMonths = if (gDet.frequencyMonths > 0) gDet.frequencyMonths else 12
+            val newCalDate = todayIso
+            val newDueDate = com.example.data.GvplQualityCatalog.computeNextDueDate(newCalDate, freqMonths)
+            val nextSubStatus = if (matchedGauge.subStatus == "IN_CALIBRATION") "IN_STOCK" else matchedGauge.subStatus.ifBlank { "IN_STOCK" }
+            if (gDet.calDate == newCalDate && gDet.dueDate == newDueDate && matchedGauge.subStatus == nextSubStatus) return
+
+            val nextDet = gDet.copy(
+                gaugeCode = gDet.gaugeCode.ifBlank { matchedGauge.refDocNo.ifBlank { gaugeCode } }.trim(),
+                frequencyMonths = freqMonths,
+                calDate = newCalDate,
+                dueDate = newDueDate,
+                planDate = newDueDate
+            )
+            val serializedDet = com.example.data.GvplQualityCatalog.serializeDetails(nextDet)
+            val nextResult = if (nextSubStatus == "REJECTED") "FAIL" else "PASS"
+            val updates = mapOf(
+                "inspectionDate" to newCalDate,
+                "subStatus" to nextSubStatus,
+                "result" to nextResult,
+                "detailsJson" to serializedDet
+            )
+            val updatedGauge = matchedGauge.copy(
+                inspectionDate = newCalDate,
+                subStatus = nextSubStatus,
+                result = nextResult,
+                detailsJson = serializedDet
+            )
+            repository.saveDocument("qc_records", matchedGauge.id, { u, m -> updatedGauge.toCreateMap(u, m) }, updates)
+                .onSuccess { savedGaugeId ->
+                    val nextQc = upsertOptimistic(allQcRecords.value, savedGaugeId, updatedGauge.copy(id = savedGaugeId)) { it.id }
+                    syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                }
         }
     }
 
@@ -7986,7 +8172,8 @@ class ErpViewModel(
                     "assignedTo" to updated.assignedTo,
                     "vendorName" to updated.vendorName,
                     "sparesJson" to updated.sparesJson,
-                    "remark" to updated.remark
+                    "remark" to updated.remark,
+                    "linkedGaugeCode" to updated.linkedGaugeCode
                 )
                 val res = repository.saveDocument("machine_downtime", updated.id.ifBlank { null }, { u, m -> updated.toCreateMap(u, m) }, updates)
                 if (res.isSuccess) {

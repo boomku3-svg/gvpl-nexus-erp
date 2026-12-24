@@ -827,6 +827,16 @@ export const StoreIssueFormModal: React.FC<{
     return Array.from(names.values()).sort((a, b) => a.label.localeCompare(b.label));
   }, [employees, members]);
 
+  const eligibleItems = useMemo(
+    () =>
+      items.filter((it) =>
+        mode === 'TOOL_ISSUE'
+          ? it.itemType === 'CONSUMABLE'
+          : it.itemType === 'RAW_MATERIAL' || it.itemType === 'SEMI_FINISH'
+      ),
+    [items, mode]
+  );
+
   const batches = useMemo(
     () => computeBatchStockForItem(itemName, allStoreTxns, items),
     [itemName, allStoreTxns, items]
@@ -849,6 +859,26 @@ export const StoreIssueFormModal: React.FC<{
     );
     const resolvedItem = matchedGrn?.itemName || matchedItemObj?.itemName || parsed.itemName;
     if (resolvedItem) {
+      const resolvedMaster = items.find((it) => it.itemName.toLowerCase() === resolvedItem.trim().toLowerCase());
+      if (resolvedMaster) {
+        if (resolvedMaster.itemType === 'FINISH_GOODS') {
+          const msg = 'Cannot issue Finished Goods via RM/Tool Issue.';
+          setError(msg);
+          notify(msg, 'error');
+          return;
+        }
+        const allowed = mode === 'TOOL_ISSUE' ? ['CONSUMABLE'] : ['RAW_MATERIAL', 'SEMI_FINISH'];
+        if (!allowed.includes(resolvedMaster.itemType)) {
+          const msg =
+            mode === 'TOOL_ISSUE'
+              ? `Tool Issue allows only Consumable items ("${resolvedMaster.itemName}" is ${resolvedMaster.itemType.replace(/_/g, ' ')}).`
+              : `RM/SF Issue allows only Raw Material and Semi-Finish items ("${resolvedMaster.itemName}" is ${resolvedMaster.itemType.replace(/_/g, ' ')}).`;
+          setError(msg);
+          notify(msg, 'error');
+          return;
+        }
+      }
+      setError(null);
       setItemName(resolvedItem);
       const batchCode = matchedGrn?.heatBatchNo || parsed.heatBatchNo;
       const bList = computeBatchStockForItem(resolvedItem, allStoreTxns, items);
@@ -933,6 +963,21 @@ export const StoreIssueFormModal: React.FC<{
       }
     }
     const matchItemCheck = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
+    if (matchItemCheck) {
+      if (matchItemCheck.itemType === 'FINISH_GOODS') {
+        setError('Cannot issue Finished Goods via RM/Tool Issue.');
+        return;
+      }
+      const allowedTypes = mode === 'TOOL_ISSUE' ? ['CONSUMABLE'] : ['RAW_MATERIAL', 'SEMI_FINISH'];
+      if (!allowedTypes.includes(matchItemCheck.itemType)) {
+        setError(
+          mode === 'TOOL_ISSUE'
+            ? `Tool Issue allows only Consumable items ("${matchItemCheck.itemName}" is ${matchItemCheck.itemType.replace(/_/g, ' ')}).`
+            : `RM/SF Issue allows only Raw Material and Semi-Finish items ("${matchItemCheck.itemName}" is ${matchItemCheck.itemType.replace(/_/g, ' ')}).`
+        );
+        return;
+      }
+    }
 
     setSaving(true);
     setError(null);
@@ -1229,7 +1274,7 @@ export const StoreIssueFormModal: React.FC<{
           <SearchableSelect
             label="Item *"
             value={itemName}
-            options={items.map((it) => ({
+            options={eligibleItems.map((it) => ({
               value: it.itemName,
               label: it.itemName,
               sublabel: [it.itemCode, it.materialGrade, it.category].filter(Boolean).join(' • '),

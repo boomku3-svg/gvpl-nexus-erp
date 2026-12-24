@@ -423,6 +423,7 @@ fun PrcStartGateDialog(
     var steps by remember(prc, items, bomDefinitions, configMasters) {
         mutableStateOf(ProductionCatalog.buildDefaultPrcRoute(prc, items, bomDefinitions, configMasters))
     }
+    var materialsConfirmed by remember(prc.id) { mutableStateOf(false) }
     val initialStep = steps.firstOrNull { it.isInitial } ?: steps.firstOrNull()
     val bomSummary = remember(materials, items) {
         ProductionValidation.evaluatePrcStartGateBom(materials, items)
@@ -432,8 +433,12 @@ fun PrcStartGateDialog(
         title = "Start Production Gate — ${prc.prcNo}",
         confirmLabel = "Confirm & Start PRC",
         onDismiss = onDismiss,
-        confirmEnabled = steps.isNotEmpty(),
-        onConfirm = { onConfirmStart(materials, steps) }
+        confirmEnabled = steps.isNotEmpty() && materialsConfirmed,
+        onConfirm = {
+            if (steps.isNotEmpty() && materialsConfirmed) {
+                onConfirmStart(materials, steps)
+            }
+        }
     ) {
         Text(
             "${prc.productName} • Qty: ${ErpFormatters.qty(prc.qty)} • Batch: ${prc.batchNo.ifBlank { "-" }}",
@@ -505,6 +510,31 @@ fun PrcStartGateDialog(
                     }
                     if (materials.size > 5) {
                         Text("+ ${materials.size - 5} more material rows", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                    }
+                }
+                Surface(
+                    onClick = { materialsConfirmed = !materialsConfirmed },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (materialsConfirmed) t.successBg else t.cardSurface,
+                    border = BorderStroke(1.dp, if (materialsConfirmed) t.successInk.copy(alpha = 0.6f) else t.border),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gate_materials_confirm_chk")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Checkbox(
+                            checked = materialsConfirmed,
+                            onCheckedChange = null,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                        Text(
+                            "I confirm Required Material has been reviewed/issued for this stage.",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (materialsConfirmed) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (materialsConfirmed) t.successInk else t.textPrimary
+                        )
                     }
                 }
             }

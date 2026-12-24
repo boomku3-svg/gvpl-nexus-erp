@@ -642,7 +642,9 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     Text(r.refDocNo.ifBlank { r.reportNo }, style = MonoCodeStyle, color = t.accentPrimary)
                                                     StatusBadge(r.decision.ifBlank { r.result }, if (r.result == "PASS") BadgeTone.SUCCESS else BadgeTone.DANGER)
-                                                    if (r.subStatus.equals("PARTIAL_PENDING", ignoreCase = true)) {
+                                                    if (r.consequenceApplied) {
+                                                        StatusBadge("LOCKED", BadgeTone.NEUTRAL)
+                                                    } else if (r.subStatus.equals("PARTIAL_PENDING", ignoreCase = true)) {
                                                         StatusBadge("PARTIAL PENDING", BadgeTone.WARNING)
                                                     }
                                                 }
@@ -650,7 +652,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text("Date: ${r.inspectionDate} | Belongs To: ${det.rejBelongsTo} | Qty: ${ErpFormatters.qty(r.inspectedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                if (canModify && r.subStatus.equals("PARTIAL_PENDING", ignoreCase = true)) {
+                                                if (canModify && !r.consequenceApplied && r.subStatus.equals("PARTIAL_PENDING", ignoreCase = true)) {
                                                     Button(
                                                         onClick = { viewModel.retryRejectionReviewConsequence(r) },
                                                         modifier = Modifier.heightIn(min = 48.dp),
@@ -659,7 +661,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                         Text("Retry Action")
                                                     }
                                                 }
-                                                if (session.isAdmin) {
+                                                if (session.isAdmin && !r.consequenceApplied) {
                                                     OutlinedButton(
                                                         onClick = { overridingRejQc = r },
                                                         modifier = Modifier.heightIn(min = 48.dp),

@@ -601,6 +601,8 @@ export const RejectionReviewModal: React.FC<{
   const activeReportNo = existingQc?.reportNo || reportNo;
   const maxAvail = source?.sourceDocId ? (source.maxAvailableQty ?? source.qty) : 0;
 
+  const isLockedConsequence = Boolean(existingQc?.consequenceApplied);
+
   return (
     <Modal
       open={open}
@@ -609,92 +611,103 @@ export const RejectionReviewModal: React.FC<{
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">Cancel</button>
-          <SaveActionButton
-            saving={saving}
-            label={isOverride ? 'Confirm Admin Override' : 'Save Review Decision'}
-            onClick={async () => {
-              const q = Number(qty) || 0;
-              const check = validateRejectionReview({
-                reportNo: activeReportNo,
-                reviewDate: date,
-                productName: itemName,
-                decision,
-                reviewQty: q,
-                maxAvailableQty: isOverride ? 0 : maxAvail,
-                existingReviews,
-                editingId: existingQc?.id,
-              });
-              if (!check.valid) {
-                setErr(check.errors[0]);
-                return;
-              }
-              if (isOverride) {
-                if (!isAdmin) {
-                  setErr('Only an active Admin can override a reviewed Rejection decision.');
+          {!isLockedConsequence && (
+            <SaveActionButton
+              saving={saving}
+              label={isOverride ? 'Confirm Admin Override' : 'Save Review Decision'}
+              onClick={async () => {
+                if (isLockedConsequence) {
+                  setErr('Consequences already applied. Record is read-only.');
                   return;
                 }
-                const okOverride = await confirmAction({
-                  title: 'Admin Override — Rejection Review?',
-                  message: `Confirm Admin Override for Rejection Review ${activeReportNo}? Changes will update this record and log ADMIN_OVERRIDE.`,
-                  confirmLabel: 'Yes, Override',
-                  cancelLabel: 'No, Cancel',
-                  tone: 'warning',
+                const q = Number(qty) || 0;
+                const check = validateRejectionReview({
+                  reportNo: activeReportNo,
+                  reviewDate: date,
+                  productName: itemName,
+                  decision,
+                  reviewQty: q,
+                  maxAvailableQty: isOverride ? 0 : maxAvail,
+                  existingReviews,
+                  editingId: existingQc?.id,
                 });
-                if (!okOverride) {
+                if (!check.valid) {
+                  setErr(check.errors[0]);
                   return;
                 }
-              }
-              setErr(null);
-              setSaving(true);
-              try {
-                const existingDetails = existingQc ? parseQualityDetails(existingQc.detailsJson) : null;
-                const details: QualityDetails = {
-                  ...(existingDetails || {}),
-                  sourceType: existingDetails?.sourceType || source?.sourceType || 'MANUAL',
-                  sourceDocId: existingDetails?.sourceDocId || source?.sourceDocId,
-                  rejFound: reason.trim() || 'Dimensional / Visual Defect',
-                  rejBelongsTo: belongsTo,
-                };
-                await onSave(
-                  {
-                    ...(existingQc || {}),
-                    id: existingQc?.id,
-                    reportNo: activeReportNo,
-                    inspectionDate: date,
-                    qcModule: 'REJECTION_REVIEW',
-                    subStatus: 'REVIEWED',
-                    testCategory: 'REJECTION_REVIEW',
-                    testMethod: decision,
-                    refDocNo: refDocNo.trim(),
-                    prcNo: existingQc?.prcNo || source?.prcNo || '',
-                    productName: itemName.trim(),
-                    partyName: existingQc?.partyName || source?.partyName || '',
-                    processName: existingQc?.processName || source?.processName || '',
-                    machineName: machineName.trim(),
-                    operatorName: operatorName.trim(),
-                    inspectedQty: q,
-                    acceptedQty: decision.startsWith('Accept') ? q : 0,
-                    rejectedQty: decision.startsWith('Accept') ? 0 : q,
-                    decision,
-                    result: decision.startsWith('Accept') ? 'PASS' : 'FAIL',
-                    detailsJson: serializeQualityDetails(details),
-                    remarks: remarks.trim(),
-                  },
-                  isOverride
-                );
-                onClose();
-              } catch (e) {
-                setErr(e instanceof Error ? e.message : 'Failed to save review');
-              } finally {
-                setSaving(false);
-              }
-            }}
-          />
+                if (isOverride) {
+                  if (!isAdmin) {
+                    setErr('Only an active Admin can override a reviewed Rejection decision.');
+                    return;
+                  }
+                  const okOverride = await confirmAction({
+                    title: 'Admin Override — Rejection Review?',
+                    message: `Confirm Admin Override for Rejection Review ${activeReportNo}? Changes will update this record and log ADMIN_OVERRIDE.`,
+                    confirmLabel: 'Yes, Override',
+                    cancelLabel: 'No, Cancel',
+                    tone: 'warning',
+                  });
+                  if (!okOverride) {
+                    return;
+                  }
+                }
+                setErr(null);
+                setSaving(true);
+                try {
+                  const existingDetails = existingQc ? parseQualityDetails(existingQc.detailsJson) : null;
+                  const details: QualityDetails = {
+                    ...(existingDetails || {}),
+                    sourceType: existingDetails?.sourceType || source?.sourceType || 'MANUAL',
+                    sourceDocId: existingDetails?.sourceDocId || source?.sourceDocId,
+                    rejFound: reason.trim() || 'Dimensional / Visual Defect',
+                    rejBelongsTo: belongsTo,
+                  };
+                  await onSave(
+                    {
+                      ...(existingQc || {}),
+                      id: existingQc?.id,
+                      reportNo: activeReportNo,
+                      inspectionDate: date,
+                      qcModule: 'REJECTION_REVIEW',
+                      subStatus: 'REVIEWED',
+                      testCategory: 'REJECTION_REVIEW',
+                      testMethod: decision,
+                      refDocNo: refDocNo.trim(),
+                      prcNo: existingQc?.prcNo || source?.prcNo || '',
+                      productName: itemName.trim(),
+                      partyName: existingQc?.partyName || source?.partyName || '',
+                      processName: existingQc?.processName || source?.processName || '',
+                      machineName: machineName.trim(),
+                      operatorName: operatorName.trim(),
+                      inspectedQty: q,
+                      acceptedQty: decision.startsWith('Accept') ? q : 0,
+                      rejectedQty: decision.startsWith('Accept') ? 0 : q,
+                      decision,
+                      result: decision.startsWith('Accept') ? 'PASS' : 'FAIL',
+                      detailsJson: serializeQualityDetails(details),
+                      remarks: remarks.trim(),
+                    },
+                    isOverride
+                  );
+                  onClose();
+                } catch (e) {
+                  setErr(e instanceof Error ? e.message : 'Failed to save review');
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            />
+          )}
         </>
       }
     >
       <InlineFormError message={err} />
-      {isOverride && (
+      {isLockedConsequence && (
+        <div className="p-2.5 rounded-lg bg-slate-500/10 border border-slate-500/40 text-xs text-slate-700 dark:text-slate-300">
+          <strong>Consequences Locked ({activeReportNo}):</strong> Downstream Rework / Scrap / Challan actions have already been applied. This record is read-only.
+        </div>
+      )}
+      {isOverride && !isLockedConsequence && (
         <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs text-amber-700 dark:text-amber-300">
           <strong>Admin Override Mode ({activeReportNo}):</strong> Updating disposition details for an already-reviewed rejection. Idempotency checks guard against duplicate Rework/Scrap/Challan records.
         </div>

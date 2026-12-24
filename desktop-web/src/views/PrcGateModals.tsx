@@ -479,6 +479,7 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
   const { items, bomDefinitions, configMasters, currentMember, saveRecord, syncItemOperationalCounters, allPrcOrders, notify } =
     useErp();
   const [steps, setSteps] = useState<PrcProcessStep[]>([]);
+  const [materialsConfirmed, setMaterialsConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const materials = useMemo(
@@ -494,6 +495,7 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
   useEffect(() => {
     if (!prc) return;
     setSteps(buildDefaultPrcRoute(prc, items, bomDefinitions, configMasters));
+    setMaterialsConfirmed(false);
   }, [prc, items, bomDefinitions, configMasters]);
 
   if (!prc) return null;
@@ -501,7 +503,7 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
   const initialStage = steps.find((s) => s.isInitial)?.processName || steps[0]?.processName || prc.currentStage || 'Cutting';
 
   const handleConfirmStart = async () => {
-    if (saving || steps.length === 0) return;
+    if (saving || steps.length === 0 || !materialsConfirmed) return;
     setSaving(true);
     try {
       const normalized = steps.map((s, i) => ({ ...s, seq: i + 1 }));
@@ -573,7 +575,7 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={saving || steps.length === 0}
+            disabled={saving || steps.length === 0 || !materialsConfirmed}
             onClick={handleConfirmStart}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
           >
@@ -635,6 +637,21 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
               ))}
             </div>
           )}
+          <label
+            className={`mt-2 p-2 rounded border flex items-center gap-2 cursor-pointer ${
+              materialsConfirmed
+                ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold'
+                : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={materialsConfirmed}
+              onChange={(e) => setMaterialsConfirmed(e.target.checked)}
+              className="rounded accent-emerald-600"
+            />
+            <span>I confirm Required Material has been reviewed/issued for this stage.</span>
+          </label>
         </div>
 
         <div className="p-3 rounded-lg border border-[var(--gvpl-border)] space-y-2">

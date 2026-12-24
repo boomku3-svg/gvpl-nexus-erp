@@ -794,7 +794,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty',
     'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName',
     'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision',
-    'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption',
+    'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied',
   ]),
   [FIRESTORE_COLLECTIONS.SALES_DOCS]: new Set([
     'docType', 'docNo', 'docDate', 'revNo', 'customerName', 'customerGstin', 'currency', 'gstType',
@@ -818,7 +818,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime',
     'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo',
     'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate',
-    'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark',
+    'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark', 'linkedGaugeCode',
   ]),
   [FIRESTORE_COLLECTIONS.AI_CONFIG]: new Set([
     'sharedApiKey', 'defaultModel', 'workspaceKeyEnabled', 'aiAgentEnabled', 'legacyFeatureFlags', 'updatedByName',

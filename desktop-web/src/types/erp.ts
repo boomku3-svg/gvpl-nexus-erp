@@ -891,6 +891,7 @@ export interface QcRecord {
   reportImageThumb?: string;
   photoProofDataUrl?: string;
   photoCaption?: string;
+  consequenceApplied?: boolean;
   memberUids: string[];
   createdBy: string;
 }
@@ -1014,6 +1015,7 @@ export interface MachineDowntimeRecord {
   sparesJson?: string;
   spareCostTotal?: number;
   remark?: string;
+  linkedGaugeCode?: string;
   memberUids: string[];
   createdBy: string;
 }
