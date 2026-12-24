@@ -305,6 +305,24 @@ object StoreValidation {
         return null
     }
 
+    fun validateIssueItemType(txnType: String, item: ItemRecord?): String? {
+        if (item == null) return null
+        val normalizedType = txnType.trim().uppercase()
+        if (normalizedType !in setOf("RM_ISSUE", "TOOL_ISSUE")) return null
+        if (item.itemType == "FINISH_GOODS") {
+            return "Cannot issue Finished Goods via RM/Tool Issue."
+        }
+        val allowedTypes = if (normalizedType == "TOOL_ISSUE") setOf("CONSUMABLE") else setOf("RAW_MATERIAL", "SEMI_FINISH")
+        if (item.itemType !in allowedTypes) {
+            return if (normalizedType == "TOOL_ISSUE") {
+                "Tool Issue allows only Consumable items (\"${item.itemName}\" is ${item.itemType.replace('_', ' ')})."
+            } else {
+                "RM/SF Issue allows only Raw Material and Semi-Finish items (\"${item.itemName}\" is ${item.itemType.replace('_', ' ')})."
+            }
+        }
+        return null
+    }
+
     fun validateStoreStockIssue(
         txnType: String,
         entries: List<StoreStockCheckLine>,

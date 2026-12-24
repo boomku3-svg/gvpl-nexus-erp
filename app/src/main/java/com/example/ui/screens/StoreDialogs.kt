@@ -739,20 +739,9 @@ fun StoreIssueDialog(
                 return@ErpFormDialog
             }
             val matched = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
-            if (matched != null) {
-                if (matched.itemType == "FINISH_GOODS") {
-                    errorText = "Cannot issue Finished Goods via RM/Tool Issue."
-                    return@ErpFormDialog
-                }
-                val allowedTypes = if (mode == "TOOL_ISSUE") setOf("CONSUMABLE") else setOf("RAW_MATERIAL", "SEMI_FINISH")
-                if (matched.itemType !in allowedTypes) {
-                    errorText = if (mode == "TOOL_ISSUE") {
-                        "Tool Issue allows only Consumable items (\"${matched.itemName}\" is ${matched.itemType.replace('_', ' ')})."
-                    } else {
-                        "RM/SF Issue allows only Raw Material and Semi-Finish items (\"${matched.itemName}\" is ${matched.itemType.replace('_', ' ')})."
-                    }
-                    return@ErpFormDialog
-                }
+            StoreValidation.validateIssueItemType(mode, matched)?.let { msg ->
+                errorText = msg
+                return@ErpFormDialog
             }
             onSave(
                 StoreTxnRecord(
@@ -996,22 +985,10 @@ fun StoreIssueDialog(
                 val resolvedMaster = if (resolvedItem.isNotBlank()) {
                     itemsList.firstOrNull { it.itemName.equals(resolvedItem.trim(), true) }
                 } else null
-                if (resolvedMaster != null) {
-                    if (resolvedMaster.itemType == "FINISH_GOODS") {
-                        errorText = "Cannot issue Finished Goods via RM/Tool Issue."
-                        qrBanner = null
-                        return@QrScannerDialog
-                    }
-                    val allowedTypes = if (mode == "TOOL_ISSUE") setOf("CONSUMABLE") else setOf("RAW_MATERIAL", "SEMI_FINISH")
-                    if (resolvedMaster.itemType !in allowedTypes) {
-                        errorText = if (mode == "TOOL_ISSUE") {
-                            "Tool Issue allows only Consumable items (\"${resolvedMaster.itemName}\" is ${resolvedMaster.itemType.replace('_', ' ')})."
-                        } else {
-                            "RM/SF Issue allows only Raw Material and Semi-Finish items (\"${resolvedMaster.itemName}\" is ${resolvedMaster.itemType.replace('_', ' ')})."
-                        }
-                        qrBanner = null
-                        return@QrScannerDialog
-                    }
+                StoreValidation.validateIssueItemType(mode, resolvedMaster)?.let { msg ->
+                    errorText = msg
+                    qrBanner = null
+                    return@QrScannerDialog
                 }
                 errorText = null
                 if (resolvedItem.isNotBlank()) itemName = resolvedItem

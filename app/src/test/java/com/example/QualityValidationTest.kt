@@ -8,6 +8,7 @@ import com.example.data.QcRecord
 import com.example.data.QualityDetails
 import com.example.data.QualityValidation
 import com.example.data.ValveSerialRecord
+import com.example.data.toCreateMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -386,5 +387,20 @@ class QualityValidationTest {
         assertEquals("Quality & NDT", GvplUserCatalog.collectionToModuleKey("capa_records"))
         assertEquals("Quality & NDT", GvplUserCatalog.collectionToModuleKey("valve_serials"))
         assertEquals("Quality & NDT", GvplUserCatalog.collectionToModuleKey("qc_records"))
+    }
+
+    @Test
+    fun rejectionReviewConsequenceFlagAndGaugeNextDueDateCalculation() {
+        val defaultQc = QcRecord(reportNo = "RR/26-27/010", qcModule = "REJECTION_REVIEW")
+        assertFalse(defaultQc.consequenceApplied)
+        assertEquals(false, defaultQc.toCreateMap("u1", emptyList())["consequenceApplied"])
+
+        val lockedQc = defaultQc.copy(consequenceApplied = true)
+        assertTrue(lockedQc.consequenceApplied)
+        assertEquals(true, lockedQc.toCreateMap("u1", emptyList())["consequenceApplied"])
+
+        assertEquals("2027-06-15", GvplQualityCatalog.computeNextDueDate("2026-06-15", 12))
+        assertEquals("2026-07-15", GvplQualityCatalog.computeNextDueDate("15-01-2026", 6))
+        assertEquals("2027-02-28", GvplQualityCatalog.computeNextDueDate("2026-02-28", 12))
     }
 }

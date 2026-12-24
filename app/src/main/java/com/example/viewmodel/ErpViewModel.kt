@@ -5266,7 +5266,7 @@ class ErpViewModel(
             val recordToSave = if (alreadyReviewed && adminOverride) {
                 qc.copy(
                     id = targetDocId.orEmpty(),
-                    subStatus = existingMatch?.subStatus?.ifBlank { "REVIEWED" } ?: "REVIEWED",
+                    subStatus = existingMatch.subStatus.ifBlank { "REVIEWED" },
                     consequenceApplied = existingApplied
                 )
             } else {

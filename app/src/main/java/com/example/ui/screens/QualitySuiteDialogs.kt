@@ -43,12 +43,14 @@ import com.example.data.QcRecord
 import com.example.data.QualityDetails
 import com.example.data.QualityValidation
 import com.example.data.StoreTxnRecord
+import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.SearchableOption
+import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
@@ -368,13 +370,13 @@ fun RejectionReviewDialog(
 
     val isLockedConsequence = existingQc?.consequenceApplied == true
     ErpFormDialog(
-        title = if (isOverrideEdit) "Admin Override Review — ${existingQc?.reportNo}" else "Rejection Review ($sourceType)",
+        title = if (isOverrideEdit) "Admin Override Review — ${existingQc.reportNo}" else "Rejection Review ($sourceType)",
         confirmLabel = if (isOverrideEdit) "Override Review" else "Save Decision",
         onDismiss = onDismiss,
         confirmEnabled = !isLockedConsequence && (!isOverrideEdit || isAdmin),
         onConfirm = {
             if (isLockedConsequence) {
-                errorText = "Consequences already applied for ${existingQc?.reportNo}. Record is read-only."
+                errorText = "Consequences already applied for ${existingQc.reportNo}. Record is read-only."
                 return@ErpFormDialog
             }
             val qty = reviewedQtyText.toDoubleOrNull() ?: 0.0

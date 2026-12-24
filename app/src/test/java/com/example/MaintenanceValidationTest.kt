@@ -10,6 +10,7 @@ import com.example.data.MaintenanceSpareItem
 import com.example.data.MaintenanceValidation
 import com.example.data.PmDueStatus
 import com.example.data.StoreTxnRecord
+import com.example.data.toCreateMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -421,5 +422,15 @@ class MaintenanceValidationTest {
             items = listOf(bearing)
         )
         assertEquals(1260.0, totalCost, 0.01)
+    }
+
+    @Test
+    fun linkedGaugeCodeFieldDefaultsAndSerializesCleanly() {
+        val blankPlan = makeDowntime(id = "pm_g0", recordType = "PM_PLAN")
+        assertEquals("", blankPlan.linkedGaugeCode)
+        assertEquals("", blankPlan.toCreateMap("u1", emptyList())["linkedGaugeCode"])
+
+        val linkedPlan = blankPlan.copy(linkedGaugeCode = "  PG-104  ")
+        assertEquals("PG-104", linkedPlan.toCreateMap("u1", emptyList())["linkedGaugeCode"])
     }
 }
