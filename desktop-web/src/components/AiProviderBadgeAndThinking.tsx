@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  Globe,
   Settings2,
   Sparkles,
 } from 'lucide-react';
@@ -52,6 +53,7 @@ export const AiProviderQuickBadge: React.FC<{
   };
 
   const isNvidia = badge.provider === 'NVIDIA_NEMOTRON';
+  const isOpenRouter = badge.provider === 'OPENROUTER';
 
   return (
     <div ref={containerRef} className="relative inline-flex items-center">
@@ -66,10 +68,18 @@ export const AiProviderQuickBadge: React.FC<{
         } ${
           isNvidia
             ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
-            : 'border-[var(--gvpl-accent)]/35 bg-[var(--gvpl-accent)]/10 text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)]/15'
+            : isOpenRouter
+              ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15'
+              : 'border-[var(--gvpl-accent)]/35 bg-[var(--gvpl-accent)]/10 text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)]/15'
         }`}
       >
-        {isNvidia ? <Cpu className="w-3 h-3 shrink-0" /> : <Sparkles className="w-3 h-3 shrink-0" />}
+        {isNvidia ? (
+          <Cpu className="w-3 h-3 shrink-0" />
+        ) : isOpenRouter ? (
+          <Globe className="w-3 h-3 shrink-0" />
+        ) : (
+          <Sparkles className="w-3 h-3 shrink-0" />
+        )}
         <span className="truncate max-w-[140px]">{badge.label}</span>
         <ChevronDown className={`w-3 h-3 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
@@ -124,6 +134,29 @@ export const AiProviderQuickBadge: React.FC<{
               </span>
             </span>
             {settings.activeProvider === 'NVIDIA_NEMOTRON' && <Check className="w-3.5 h-3.5 shrink-0" />}
+          </button>
+
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={settings.activeProvider === 'OPENROUTER'}
+            onClick={() => selectProvider('OPENROUTER')}
+            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-left text-xs transition-colors ${
+              settings.activeProvider === 'OPENROUTER'
+                ? 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-semibold'
+                : 'text-[var(--gvpl-text)] hover:bg-[var(--gvpl-bg)]'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                <span className="block">OpenRouter (Ultra 550B)</span>
+                <span className="block text-[10px] text-[var(--gvpl-text-meta)] font-normal">
+                  {settings.openRouter.apiKey.trim() ? 'Free Nemotron 3 Ultra 550B' : 'Add sk-or- key in Settings'}
+                </span>
+              </span>
+            </span>
+            {settings.activeProvider === 'OPENROUTER' && <Check className="w-3.5 h-3.5 shrink-0" />}
           </button>
 
           {onOpenSettings && (

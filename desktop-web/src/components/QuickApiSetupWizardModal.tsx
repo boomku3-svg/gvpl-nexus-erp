@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Loader2,
   ShieldCheck,
@@ -20,8 +21,10 @@ import {
 import {
   GEMINI_PORTAL_URL,
   NVIDIA_PORTAL_URL,
+  OPENROUTER_PORTAL_URL,
   analyzeGeminiApiKey,
   analyzeNvidiaApiKey,
+  analyzeOpenRouterApiKey,
   detectApiKeyProvider,
   maskWizardApiKey,
   openPortalForWeb,
@@ -31,6 +34,7 @@ import {
 } from '../lib/apiKeyWizardEngine';
 import {
   NVIDIA_MODEL_PRESETS,
+  OPENROUTER_MODEL_PRESETS,
   loadAiProviderSettings,
   saveAiProviderSettings,
   type AiProviderSettings,
@@ -55,6 +59,7 @@ export interface QuickApiSetupWizardModalProps {
   open: boolean;
   onClose: () => void;
   userEmail: string;
+  initialProvider?: WizardProviderId | null;
   onApplyGemini: (params: { apiKey: string; model: string }) => void;
   onApplyNvidia: (params: { settings: AiProviderSettings }) => void;
   onNotify?: (msg: string, tone?: 'info' | 'success' | 'error') => void;
@@ -68,10 +73,17 @@ const STEP_LABELS = [
   '3. Save & Activate',
 ] as const;
 
+const PROVIDER_DISPLAY_LABEL: Record<WizardProviderId, string> = {
+  GEMINI: 'Google AI Studio (Gemini)',
+  NVIDIA_NEMOTRON: 'NVIDIA Nemotron (Ultra / Super)',
+  OPENROUTER: 'OpenRouter Free (Ultra 550B)',
+};
+
 export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> = ({
   open,
   onClose,
   userEmail,
+  initialProvider = null,
   onApplyGemini,
   onApplyNvidia,
   onNotify,
@@ -127,8 +139,12 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
   useEffect(() => {
     if (open) {
       resetWizardState();
+      if (initialProvider) {
+        setProvider(initialProvider);
+        setStep(1);
+      }
     }
-  }, [open, resetWizardState]);
+  }, [open, initialProvider, resetWizardState]);
 
   const runAnalysis = useCallback(
     async (targetProvider: WizardProviderId, rawKey: string) => {
@@ -147,11 +163,7 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
       if (detected.provider !== targetProvider && detected.isComplete) {
         setMismatchTarget({ detected: detected.provider, key: detected.sanitized });
         setInputHint(
-          `You pasted a ${
-            detected.provider === 'GEMINI' ? 'Google AI Studio (Gemini)' : 'NVIDIA Nemotron'
-          } key while setting up ${
-            targetProvider === 'GEMINI' ? 'Google AI Studio (Gemini)' : 'NVIDIA Nemotron'
-          }.`
+          `You pasted a ${PROVIDER_DISPLAY_LABEL[detected.provider]} key while setting up ${PROVIDER_DISPLAY_LABEL[targetProvider]}.`
         );
         return;
       }
@@ -171,7 +183,9 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
       setProgressText(
         targetProvider === 'GEMINI'
           ? 'Checking Google AI Studio key & available models...'
-          : 'Probing NVIDIA Nemotron 3 Ultra 550B...'
+          : targetProvider === 'OPENROUTER'
+            ? 'Probing OpenRouter Free (Nemotron 3 Ultra 550B)...'
+            : 'Probing NVIDIA Nemotron 3 Ultra 550B...'
       );
 
       try {
@@ -179,6 +193,16 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
         if (targetProvider === 'GEMINI') {
           probeResult = await analyzeGeminiApiKey(detected.sanitized, (status) =>
             setProgressText(status)
+          );
+        } else if (targetProvider === 'OPENROUTER') {
+          const currentProviderSettings = loadAiProviderSettings();
+          probeResult = await analyzeOpenRouterApiKey(
+            detected.sanitized,
+            {
+              baseUrl: currentProviderSettings.openRouter.baseUrl,
+              corsProxyUrl: currentProviderSettings.openRouter.corsProxyUrl,
+            },
+            (status) => setProgressText(status)
           );
         } else {
           const currentProviderSettings = loadAiProviderSettings();
@@ -312,8 +336,13 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
 
   const handleLaunchPortal = async () => {
     if (!provider) return;
-    const url = provider === 'GEMINI' ? GEMINI_PORTAL_URL : NVIDIA_PORTAL_URL;
-    const label = provider === 'GEMINI' ? 'Google AI Studio (Gemini)' : 'NVIDIA Nemotron';
+    const url =
+      provider === 'GEMINI'
+        ? GEMINI_PORTAL_URL
+        : provider === 'OPENROUTER'
+          ? OPENROUTER_PORTAL_URL
+          : NVIDIA_PORTAL_URL;
+    const label = PROVIDER_DISPLAY_LABEL[provider];
     portalLaunchedRef.current = true;
     setPopupBlocked(false);
     setPortalNote(null);
@@ -358,6 +387,26 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
 
     const current = loadAiProviderSettings();
     const chosenModel = selectedModel || result.recommendedModel;
+
+    if (result.provider === 'OPENROUTER') {
+      const isPreset = OPENROUTER_MODEL_PRESETS.some((p) => p.id === chosenModel);
+      const updated = saveAiProviderSettings({
+        activeProvider: 'OPENROUTER',
+        nvidia: current.nvidia,
+        openRouter: {
+          ...current.openRouter,
+          apiKey: result.sanitizedKey,
+          modelSelection: isPreset ? chosenModel : 'CUSTOM',
+          customModelId: isPreset ? current.openRouter.customModelId : chosenModel,
+          autoFallbackToDefault: true,
+        },
+      });
+      onApplyNvidia({ settings: updated });
+      onNotify?.(`OpenRouter Free (Ultra 550B) activated for ${acct}`, 'success');
+      onClose();
+      return;
+    }
+
     const isPreset = NVIDIA_MODEL_PRESETS.some((p) => p.id === chosenModel);
     const updated = saveAiProviderSettings({
       activeProvider: 'NVIDIA_NEMOTRON',
@@ -368,15 +417,20 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
         customModelId: isPreset ? current.nvidia.customModelId : chosenModel,
         autoFallbackToDefault: true,
       },
+      openRouter: current.openRouter,
     });
     onApplyNvidia({ settings: updated });
     onNotify?.(`NVIDIA Nemotron activated for ${acct}`, 'success');
     onClose();
   };
 
-  const portalUrl = provider === 'GEMINI' ? GEMINI_PORTAL_URL : NVIDIA_PORTAL_URL;
-  const providerTitle =
-    provider === 'GEMINI' ? 'Google AI Studio (Gemini)' : 'NVIDIA Nemotron (Ultra / Super)';
+  const portalUrl =
+    provider === 'GEMINI'
+      ? GEMINI_PORTAL_URL
+      : provider === 'OPENROUTER'
+        ? OPENROUTER_PORTAL_URL
+        : NVIDIA_PORTAL_URL;
+  const providerTitle = provider ? PROVIDER_DISPLAY_LABEL[provider] : '';
 
   return (
     <div
@@ -476,7 +530,7 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
                 on this device for <strong>{displayEmail}</strong> and is never synced to Firestore
                 or shared with other users.
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
                   onClick={() => handleChooseProvider('GEMINI')}
@@ -532,6 +586,34 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
                     fallback probing.
                   </p>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleChooseProvider('OPENROUTER')}
+                  data-testid="wizard_select_openrouter"
+                  className="text-left rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]/50 p-4 hover:border-indigo-500 hover:bg-indigo-500/6 transition-all space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+                      <Globe className="w-5 h-5" />
+                    </div>
+                    <span className="rounded px-1.5 py-0.5 text-[10px] font-bold uppercase bg-indigo-500/10 text-indigo-700 dark:text-indigo-300">
+                      Free Ultra
+                    </span>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-[var(--gvpl-text)]">
+                      OpenRouter Free (Ultra 550B)
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)] mt-0.5">
+                      openrouter.ai/keys
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[var(--gvpl-text-sec)]">
+                    Free Nemotron 3 Ultra 550B access with its own isolated key slot that keeps your
+                    NVIDIA and Gemini keys untouched.
+                  </p>
+                </button>
               </div>
             </div>
           )}
@@ -559,13 +641,22 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
                 </div>
                 <ol className="list-decimal list-inside space-y-1 text-xs text-[var(--gvpl-text-sec)]">
                   <li>
-                    Open <strong>{provider === 'GEMINI' ? 'Google AI Studio' : 'NVIDIA Build'}</strong>{' '}
+                    Open{' '}
+                    <strong>
+                      {provider === 'GEMINI'
+                        ? 'Google AI Studio'
+                        : provider === 'OPENROUTER'
+                          ? 'OpenRouter Keys'
+                          : 'NVIDIA Build'}
+                    </strong>{' '}
                     and sign in with <strong className="font-mono">{displayEmail}</strong>.
                   </li>
                   <li>
                     {provider === 'GEMINI'
                       ? 'Click "Create API key", choose a project, and copy the key starting with "AIza".'
-                      : 'Generate an API key from Settings -> API Keys and copy the key starting with "nvapi-".'}
+                      : provider === 'OPENROUTER'
+                        ? 'Click "Create Key" and copy the key starting with "sk-or-".'
+                        : 'Generate an API key from Settings -> API Keys and copy the key starting with "nvapi-".'}
                   </li>
                   <li>
                     {isElectron
@@ -583,12 +674,20 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
                   className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2.5 text-xs font-semibold text-white transition-colors ${
                     provider === 'NVIDIA_NEMOTRON'
                       ? 'bg-emerald-600 hover:bg-emerald-700'
-                      : 'bg-[var(--gvpl-accent)] hover:opacity-90'
+                      : provider === 'OPENROUTER'
+                        ? 'bg-indigo-600 hover:bg-indigo-700'
+                        : 'bg-[var(--gvpl-accent)] hover:opacity-90'
                   }`}
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>
-                    Open {provider === 'GEMINI' ? 'Google AI Studio' : 'NVIDIA Build'} Portal
+                    Open{' '}
+                    {provider === 'GEMINI'
+                      ? 'Google AI Studio'
+                      : provider === 'OPENROUTER'
+                        ? 'OpenRouter'
+                        : 'NVIDIA Build'}{' '}
+                    Portal
                   </span>
                 </button>
                 <button
@@ -649,7 +748,13 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
                       setInputHint(null);
                       setMismatchTarget(null);
                     }}
-                    placeholder={provider === 'GEMINI' ? 'AIzaSy...' : 'nvapi-...'}
+                    placeholder={
+                      provider === 'GEMINI'
+                        ? 'AIzaSy...'
+                        : provider === 'OPENROUTER'
+                          ? 'sk-or-v1-...'
+                          : 'nvapi-...'
+                    }
                     className="flex-1 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-xs font-mono text-[var(--gvpl-text)] focus:outline-none focus:ring-2 focus:ring-[var(--gvpl-accent)]/40"
                   />
                   <button
@@ -692,11 +797,7 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
                         className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
                       >
                         <span>
-                          Switch to{' '}
-                          {mismatchTarget.detected === 'GEMINI'
-                            ? 'Google AI Studio (Gemini)'
-                            : 'NVIDIA Nemotron'}{' '}
-                          &amp; Analyze
+                          Switch to {PROVIDER_DISPLAY_LABEL[mismatchTarget.detected]} &amp; Analyze
                         </span>
                         <ArrowRight className="w-3 h-3" />
                       </button>
@@ -745,9 +846,7 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
                     )}
                     <div>
                       <div className="text-sm font-bold text-[var(--gvpl-text)]">
-                        {result.provider === 'GEMINI'
-                          ? 'Google AI Studio (Gemini)'
-                          : 'NVIDIA Nemotron'}
+                        {PROVIDER_DISPLAY_LABEL[result.provider]}
                       </div>
                       <div className="text-[11px] text-[var(--gvpl-text-sec)]">
                         {result.message}
@@ -828,7 +927,9 @@ export const QuickApiSetupWizardModal: React.FC<QuickApiSetupWizardModalProps> =
                     <p className="text-[10px] text-[var(--gvpl-text-meta)]">
                       {result.provider === 'GEMINI'
                         ? 'Applying saves this key to your account slot, sets Key Preference to Personal Key, and activates Default AI.'
-                        : 'Applying saves this key to your account slot, activates NVIDIA Nemotron, and keeps Auto-Fallback to Default AI enabled.'}
+                        : result.provider === 'OPENROUTER'
+                          ? 'Applying saves this key to its separate OpenRouter account slot (leaving NVIDIA & Gemini untouched), activates OpenRouter Free, and keeps Auto-Fallback enabled.'
+                          : 'Applying saves this key to your account slot, activates NVIDIA Nemotron, and keeps Auto-Fallback to Default AI enabled.'}
                     </p>
                   </div>
                 )}

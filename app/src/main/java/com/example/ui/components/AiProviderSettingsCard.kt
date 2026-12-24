@@ -53,7 +53,9 @@ import com.example.data.AiProviderEngine
 import com.example.data.AiProviderId
 import com.example.data.AiProviderSettings
 import com.example.data.NvidiaConnectionTestResult
+import com.example.data.NvidiaErrorCode
 import com.example.data.NvidiaProviderConfig
+import com.example.data.WizardProviderId
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
@@ -70,75 +72,88 @@ fun AiProviderSettingsCard(
     modifier: Modifier = Modifier,
     userEmail: String = "",
     onApplyGeminiWizard: ((apiKey: String, model: String) -> Unit)? = null,
-    onApplyNvidiaWizard: ((apiKey: String, modelId: String) -> Unit)? = null
+    onApplyNvidiaWizard: ((apiKey: String, modelId: String) -> Unit)? = null,
+    onApplyOpenRouterWizard: ((apiKey: String, modelId: String) -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
     var draftActiveProvider by remember(savedSettings.activeProvider) {
         mutableStateOf(savedSettings.activeProvider)
     }
-    var baseUrlInput by remember { mutableStateOf(savedSettings.nvidia.baseUrl) }
-    var apiKeyInput by remember { mutableStateOf(savedSettings.nvidia.apiKey) }
-    var modelSelection by remember { mutableStateOf(savedSettings.nvidia.modelSelection) }
-    var customModelInput by remember { mutableStateOf(savedSettings.nvidia.customModelId) }
-    var temperatureInput by remember { mutableStateOf(savedSettings.nvidia.temperature.toString()) }
-    var topPInput by remember { mutableStateOf(savedSettings.nvidia.topP.toString()) }
-    var maxTokensInput by remember { mutableStateOf(savedSettings.nvidia.maxTokens.toString()) }
-    var enableThinking by remember { mutableStateOf(savedSettings.nvidia.enableThinking) }
-    var showThinking by remember { mutableStateOf(savedSettings.nvidia.showThinkingProcess) }
-    var autoFallback by remember { mutableStateOf(savedSettings.nvidia.autoFallbackToDefault) }
+    var draftNvidia by remember { mutableStateOf(savedSettings.nvidia) }
+    var draftOpenRouter by remember { mutableStateOf(savedSettings.openRouter) }
+    var nvTempText by remember { mutableStateOf(savedSettings.nvidia.temperature.toString()) }
+    var nvTopPText by remember { mutableStateOf(savedSettings.nvidia.topP.toString()) }
+    var nvMaxTokText by remember { mutableStateOf(savedSettings.nvidia.maxTokens.toString()) }
+    var orTempText by remember { mutableStateOf(savedSettings.openRouter.temperature.toString()) }
+    var orTopPText by remember { mutableStateOf(savedSettings.openRouter.topP.toString()) }
+    var orMaxTokText by remember { mutableStateOf(savedSettings.openRouter.maxTokens.toString()) }
     var dirty by remember { mutableStateOf(false) }
 
     var showKey by remember { mutableStateOf(false) }
     var advancedExpanded by remember { mutableStateOf(false) }
     var showWizardDialog by remember { mutableStateOf(false) }
+    var wizardInitialProvider by remember { mutableStateOf<WizardProviderId?>(null) }
 
     LaunchedEffect(savedSettings) {
         if (!dirty) {
-            baseUrlInput = savedSettings.nvidia.baseUrl
-            apiKeyInput = savedSettings.nvidia.apiKey
-            modelSelection = savedSettings.nvidia.modelSelection
-            customModelInput = savedSettings.nvidia.customModelId
-            temperatureInput = savedSettings.nvidia.temperature.toString()
-            topPInput = savedSettings.nvidia.topP.toString()
-            maxTokensInput = savedSettings.nvidia.maxTokens.toString()
-            enableThinking = savedSettings.nvidia.enableThinking
-            showThinking = savedSettings.nvidia.showThinkingProcess
-            autoFallback = savedSettings.nvidia.autoFallbackToDefault
+            draftNvidia = savedSettings.nvidia
+            draftOpenRouter = savedSettings.openRouter
+            nvTempText = savedSettings.nvidia.temperature.toString()
+            nvTopPText = savedSettings.nvidia.topP.toString()
+            nvMaxTokText = savedSettings.nvidia.maxTokens.toString()
+            orTempText = savedSettings.openRouter.temperature.toString()
+            orTopPText = savedSettings.openRouter.topP.toString()
+            orMaxTokText = savedSettings.openRouter.maxTokens.toString()
         }
     }
 
-    fun buildDraftNvidiaConfig(): NvidiaProviderConfig {
-        return NvidiaProviderConfig(
-            baseUrl = baseUrlInput.trim().ifBlank { AiProviderEngine.DEFAULT_BASE_URL },
-            corsProxyUrl = savedSettings.nvidia.corsProxyUrl,
-            apiKey = apiKeyInput.trim(),
-            modelSelection = modelSelection,
-            customModelId = customModelInput.trim(),
-            temperature = temperatureInput.toFloatOrNull() ?: savedSettings.nvidia.temperature,
-            topP = topPInput.toFloatOrNull() ?: savedSettings.nvidia.topP,
-            maxTokens = maxTokensInput.toIntOrNull() ?: savedSettings.nvidia.maxTokens,
-            enableThinking = enableThinking,
-            showThinkingProcess = showThinking,
-            autoFallbackToDefault = autoFallback
-        )
+    val isNvidiaSelected = draftActiveProvider == AiProviderId.NVIDIA_NEMOTRON
+    val isOpenRouterSelected = draftActiveProvider == AiProviderId.OPENROUTER
+    val isCompatSelected = isNvidiaSelected || isOpenRouterSelected
+    val activeDraft = if (isOpenRouterSelected) draftOpenRouter else draftNvidia
+    val savedActiveConfig = if (isOpenRouterSelected) savedSettings.openRouter else savedSettings.nvidia
+    val defaultBaseUrl = if (isOpenRouterSelected) AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL else AiProviderEngine.DEFAULT_BASE_URL
+
+    fun updateActiveDraft(transform: (NvidiaProviderConfig) -> NvidiaProviderConfig) {
+        if (isOpenRouterSelected) {
+            draftOpenRouter = transform(draftOpenRouter)
+        } else {
+            draftNvidia = transform(draftNvidia)
+        }
+        dirty = true
+        onClearTestResult()
     }
 
-    val draftConfig = buildDraftNvidiaConfig()
+    val temperatureInput = if (isOpenRouterSelected) orTempText else nvTempText
+    val topPInput = if (isOpenRouterSelected) orTopPText else nvTopPText
+    val maxTokensInput = if (isOpenRouterSelected) orMaxTokText else nvMaxTokText
+
+    val draftConfig = activeDraft.copy(
+        baseUrl = activeDraft.baseUrl.trim().ifBlank { defaultBaseUrl },
+        apiKey = activeDraft.apiKey.trim(),
+        customModelId = activeDraft.customModelId.trim(),
+        temperature = temperatureInput.toFloatOrNull() ?: activeDraft.temperature,
+        topP = topPInput.toFloatOrNull() ?: activeDraft.topP,
+        maxTokens = maxTokensInput.toIntOrNull() ?: activeDraft.maxTokens
+    )
     val validation = remember(draftConfig) { AiProviderEngine.validateConfig(draftConfig) }
     val effectiveModelId = AiProviderEngine.resolveModelId(draftConfig)
-    val isNvidiaSelected = draftActiveProvider == AiProviderId.NVIDIA_NEMOTRON
 
-    val modelDropdownOptions = remember {
-        AiProviderEngine.MODEL_PRESETS.map { "${it.label} — ${it.description}" } +
-            "Custom Editable Model ID"
+    val presets = if (isOpenRouterSelected) AiProviderEngine.OPENROUTER_MODEL_PRESETS else AiProviderEngine.MODEL_PRESETS
+    val modelDropdownOptions = remember(isOpenRouterSelected) {
+        presets.map { "${it.label} — ${it.description}" } + "Custom Editable Model ID"
     }
-    val modelKeys = remember {
-        AiProviderEngine.MODEL_PRESETS.map { it.id } + AiProviderEngine.CUSTOM_MODEL_KEY
+    val modelKeys = remember(isOpenRouterSelected) {
+        presets.map { it.id } + AiProviderEngine.CUSTOM_MODEL_KEY
     }
-    val selectedModelLabel = remember(modelSelection) {
-        val idx = modelKeys.indexOf(modelSelection).coerceAtLeast(0)
+    val selectedModelLabel = remember(activeDraft.modelSelection, isOpenRouterSelected) {
+        val idx = modelKeys.indexOf(activeDraft.modelSelection).coerceAtLeast(0)
         modelDropdownOptions[idx]
     }
+    val showNvidia404Recovery = isNvidiaSelected &&
+        testResult != null &&
+        !testResult.ok &&
+        (testResult.errorCode == NvidiaErrorCode.MODEL_NOT_ENABLED_404 || testResult.statusCode == 404)
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = t.accentPrimary,
@@ -167,19 +182,30 @@ fun AiProviderSettingsCard(
                         color = t.textPrimary
                     )
                     Text(
-                        text = "Switch instantly between Existing Default AI and NVIDIA Nemotron without losing your session or ERP data.",
+                        text = "Switch instantly between Existing Default AI, NVIDIA Nemotron, and OpenRouter (Free Ultra 550B) without losing your session or ERP data.",
                         style = MaterialTheme.typography.bodySmall,
                         color = t.textSecondary
                     )
                 }
                 StatusBadge(
-                    label = if (savedSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) "NVIDIA" else "DEFAULT",
-                    tone = if (savedSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) BadgeTone.SUCCESS else BadgeTone.INFO
+                    label = when (savedSettings.activeProvider) {
+                        AiProviderId.NVIDIA_NEMOTRON -> "NVIDIA"
+                        AiProviderId.OPENROUTER -> "OPENROUTER"
+                        AiProviderId.DEFAULT -> "DEFAULT"
+                    },
+                    tone = when (savedSettings.activeProvider) {
+                        AiProviderId.NVIDIA_NEMOTRON -> BadgeTone.SUCCESS
+                        AiProviderId.OPENROUTER -> BadgeTone.INFO
+                        AiProviderId.DEFAULT -> BadgeTone.INFO
+                    }
                 )
             }
 
             Button(
-                onClick = { showWizardDialog = true },
+                onClick = {
+                    wizardInitialProvider = null
+                    showWizardDialog = true
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
@@ -193,7 +219,7 @@ fun AiProviderSettingsCard(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Quick API Setup Wizard (Gemini / NVIDIA)")
+                Text("Quick API Setup Wizard (Gemini / NVIDIA / OpenRouter)")
             }
 
             // Provider Radio Card: Default AI
@@ -207,10 +233,10 @@ fun AiProviderSettingsCard(
                         onSwitchProvider(AiProviderId.DEFAULT)
                     },
                 shape = RoundedCornerShape(10.dp),
-                color = if (!isNvidiaSelected) t.accentContainer else t.pageBackground,
+                color = if (!isCompatSelected) t.accentContainer else t.pageBackground,
                 border = BorderStroke(
-                    width = if (!isNvidiaSelected) 1.5.dp else 1.dp,
-                    color = if (!isNvidiaSelected) t.accentPrimary else t.border
+                    width = if (!isCompatSelected) 1.5.dp else 1.dp,
+                    color = if (!isCompatSelected) t.accentPrimary else t.border
                 )
             ) {
                 Row(
@@ -221,7 +247,7 @@ fun AiProviderSettingsCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RadioButton(
-                        selected = !isNvidiaSelected,
+                        selected = !isCompatSelected,
                         onClick = {
                             draftActiveProvider = AiProviderId.DEFAULT
                             onClearTestResult()
@@ -289,7 +315,7 @@ fun AiProviderSettingsCard(
                             color = t.textPrimary
                         )
                         Text(
-                            text = "OpenAI-Compatible API with streaming reasoning display",
+                            text = "Direct NVIDIA NIM (default: Super VL 120B) with reasoning display",
                             style = MaterialTheme.typography.bodySmall,
                             color = t.textSecondary
                         )
@@ -298,8 +324,59 @@ fun AiProviderSettingsCard(
                 }
             }
 
+            // Provider Radio Card: OpenRouter Free (Ultra 550B)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("provider_card_openrouter")
+                    .clickable {
+                        draftActiveProvider = AiProviderId.OPENROUTER
+                        onClearTestResult()
+                        onSwitchProvider(AiProviderId.OPENROUTER)
+                    },
+                shape = RoundedCornerShape(10.dp),
+                color = if (isOpenRouterSelected) t.infoBg else t.pageBackground,
+                border = BorderStroke(
+                    width = if (isOpenRouterSelected) 1.5.dp else 1.dp,
+                    color = if (isOpenRouterSelected) t.infoInk else t.border
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = isOpenRouterSelected,
+                        onClick = {
+                            draftActiveProvider = AiProviderId.OPENROUTER
+                            onClearTestResult()
+                            onSwitchProvider(AiProviderId.OPENROUTER)
+                        },
+                        colors = RadioButtonDefaults.colors(selectedColor = t.infoInk)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "OpenRouter Free (Ultra 550B)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = t.textPrimary
+                        )
+                        Text(
+                            text = "Free Nemotron 3 Ultra 550B with separate saved key slot",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.textSecondary
+                        )
+                    }
+                    StatusBadge(label = "FREE ULTRA", tone = BadgeTone.INFO)
+                }
+            }
+
             AnimatedVisibility(
-                visible = isNvidiaSelected,
+                visible = isCompatSelected,
                 enter = expandVertically(),
                 exit = shrinkVertically()
             ) {
@@ -321,11 +398,15 @@ fun AiProviderSettingsCard(
                             Icon(
                                 imageVector = GvplIcons.ShieldLock,
                                 contentDescription = null,
-                                tint = t.successInk,
+                                tint = if (isOpenRouterSelected) t.infoInk else t.successInk,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "API key is stored only on this device (never synced to cloud).",
+                                text = if (isOpenRouterSelected) {
+                                    "Stored in its own device-local slot (never overwrites NVIDIA/Gemini keys)."
+                                } else {
+                                    "API key is stored only on this device (never synced to cloud)."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = t.textSecondary
                             )
@@ -334,12 +415,8 @@ fun AiProviderSettingsCard(
                         // Base URL
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             OutlinedTextField(
-                                value = baseUrlInput,
-                                onValueChange = {
-                                    baseUrlInput = it
-                                    dirty = true
-                                    onClearTestResult()
-                                },
+                                value = activeDraft.baseUrl,
+                                onValueChange = { nextUrl -> updateActiveDraft { it.copy(baseUrl = nextUrl) } },
                                 label = { Text("Base URL") },
                                 singleLine = true,
                                 modifier = Modifier
@@ -348,13 +425,9 @@ fun AiProviderSettingsCard(
                                 textStyle = MonoCodeStyle.copy(color = t.textPrimary),
                                 colors = fieldColors
                             )
-                            if (baseUrlInput.trim() != AiProviderEngine.DEFAULT_BASE_URL) {
+                            if (activeDraft.baseUrl.trim() != defaultBaseUrl) {
                                 TextButton(
-                                    onClick = {
-                                        baseUrlInput = AiProviderEngine.DEFAULT_BASE_URL
-                                        dirty = true
-                                        onClearTestResult()
-                                    },
+                                    onClick = { updateActiveDraft { it.copy(baseUrl = defaultBaseUrl) } },
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text("Reset Default Base URL")
@@ -365,14 +438,10 @@ fun AiProviderSettingsCard(
                         // API Key
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             OutlinedTextField(
-                                value = apiKeyInput,
-                                onValueChange = {
-                                    apiKeyInput = it
-                                    dirty = true
-                                    onClearTestResult()
-                                },
-                                label = { Text("NVIDIA API Key") },
-                                placeholder = { Text("nvapi-...") },
+                                value = activeDraft.apiKey,
+                                onValueChange = { nextKey -> updateActiveDraft { it.copy(apiKey = nextKey) } },
+                                label = { Text(if (isOpenRouterSelected) "OpenRouter API Key" else "NVIDIA API Key") },
+                                placeholder = { Text(if (isOpenRouterSelected) "sk-or-v1-..." else "nvapi-...") },
                                 singleLine = true,
                                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                                 trailingIcon = {
@@ -392,7 +461,7 @@ fun AiProviderSettingsCard(
                                 colors = fieldColors
                             )
                             Text(
-                                text = "Saved key: ${AiProviderEngine.maskKey(savedSettings.nvidia.apiKey)}",
+                                text = "Saved key: ${AiProviderEngine.maskKey(savedActiveConfig.apiKey)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = t.textMeta
                             )
@@ -405,23 +474,22 @@ fun AiProviderSettingsCard(
                             options = modelDropdownOptions,
                             onSelect = { label ->
                                 val idx = modelDropdownOptions.indexOf(label).coerceAtLeast(0)
-                                modelSelection = modelKeys[idx]
-                                dirty = true
-                                onClearTestResult()
+                                updateActiveDraft { it.copy(modelSelection = modelKeys[idx]) }
                             },
                             modifier = Modifier.testTag("nvidia_model_preset_dropdown")
                         )
 
-                        if (modelSelection == AiProviderEngine.CUSTOM_MODEL_KEY) {
+                        if (activeDraft.modelSelection == AiProviderEngine.CUSTOM_MODEL_KEY) {
                             OutlinedTextField(
-                                value = customModelInput,
-                                onValueChange = {
-                                    customModelInput = it
-                                    dirty = true
-                                    onClearTestResult()
-                                },
+                                value = activeDraft.customModelId,
+                                onValueChange = { nextId -> updateActiveDraft { it.copy(customModelId = nextId) } },
                                 label = { Text("Custom Editable Model ID") },
-                                placeholder = { Text("nvidia/nemotron-3-ultra-550b-a55b") },
+                                placeholder = {
+                                    Text(
+                                        if (isOpenRouterSelected) "nvidia/nemotron-3-ultra-550b-a55b:free"
+                                        else "nvidia/nemotron-3.5-super-vl-120b-a12b"
+                                    )
+                                },
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -494,8 +562,8 @@ fun AiProviderSettingsCard(
                                         ) {
                                             OutlinedTextField(
                                                 value = temperatureInput,
-                                                onValueChange = {
-                                                    temperatureInput = it
+                                                onValueChange = { v ->
+                                                    if (isOpenRouterSelected) orTempText = v else nvTempText = v
                                                     dirty = true
                                                 },
                                                 label = { Text("Temp") },
@@ -507,8 +575,8 @@ fun AiProviderSettingsCard(
                                             )
                                             OutlinedTextField(
                                                 value = topPInput,
-                                                onValueChange = {
-                                                    topPInput = it
+                                                onValueChange = { v ->
+                                                    if (isOpenRouterSelected) orTopPText = v else nvTopPText = v
                                                     dirty = true
                                                 },
                                                 label = { Text("Top P") },
@@ -520,8 +588,8 @@ fun AiProviderSettingsCard(
                                             )
                                             OutlinedTextField(
                                                 value = maxTokensInput,
-                                                onValueChange = {
-                                                    maxTokensInput = it
+                                                onValueChange = { v ->
+                                                    if (isOpenRouterSelected) orMaxTokText = v else nvMaxTokText = v
                                                     dirty = true
                                                 },
                                                 label = { Text("Max Tok") },
@@ -535,30 +603,25 @@ fun AiProviderSettingsCard(
 
                                         ProviderToggleRow(
                                             title = "Enable Thinking",
-                                            subtitle = "Requests reasoning tokens (chat_template_kwargs.enable_thinking)",
-                                            checked = enableThinking,
-                                            onCheckedChange = {
-                                                enableThinking = it
-                                                dirty = true
-                                            }
+                                            subtitle = if (isOpenRouterSelected) {
+                                                "NVIDIA endpoints only (omitted on OpenRouter)"
+                                            } else {
+                                                "Requests reasoning tokens on NVIDIA endpoints"
+                                            },
+                                            checked = activeDraft.enableThinking,
+                                            onCheckedChange = { checked -> updateActiveDraft { it.copy(enableThinking = checked) } }
                                         )
                                         ProviderToggleRow(
                                             title = "Show Thinking Process in UI",
                                             subtitle = "Displays collapsible Thought Process block above answers",
-                                            checked = showThinking,
-                                            onCheckedChange = {
-                                                showThinking = it
-                                                dirty = true
-                                            }
+                                            checked = activeDraft.showThinkingProcess,
+                                            onCheckedChange = { checked -> updateActiveDraft { it.copy(showThinkingProcess = checked) } }
                                         )
                                         ProviderToggleRow(
                                             title = "Auto-Fallback to Default AI",
-                                            subtitle = "Safely falls back if NVIDIA errors or image needs vision",
-                                            checked = autoFallback,
-                                            onCheckedChange = {
-                                                autoFallback = it
-                                                dirty = true
-                                            }
+                                            subtitle = "Safely falls back on error or when image needs vision",
+                                            checked = activeDraft.autoFallbackToDefault,
+                                            onCheckedChange = { checked -> updateActiveDraft { it.copy(autoFallbackToDefault = checked) } }
                                         )
                                     }
                                 }
@@ -599,29 +662,79 @@ fun AiProviderSettingsCard(
                                     if (testResult.ok) t.successBorder else t.dangerBorder
                                 )
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.Top
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = if (testResult.ok) GvplIcons.Check else GvplIcons.AlertTriangle,
-                                        contentDescription = null,
-                                        tint = if (testResult.ok) t.successInk else t.dangerInk,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (testResult.ok) "Connection Successful" else "Connection Failed",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (testResult.ok) t.successInk else t.dangerInk
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Icon(
+                                            imageVector = if (testResult.ok) GvplIcons.Check else GvplIcons.AlertTriangle,
+                                            contentDescription = null,
+                                            tint = if (testResult.ok) t.successInk else t.dangerInk,
+                                            modifier = Modifier.size(18.dp)
                                         )
-                                        Text(
-                                            text = testResult.message,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (testResult.ok) t.successInk else t.dangerInk
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (testResult.ok) "Connection Successful" else "Connection Failed",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (testResult.ok) t.successInk else t.dangerInk
+                                            )
+                                            Text(
+                                                text = testResult.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (testResult.ok) t.successInk else t.dangerInk
+                                            )
+                                        }
+                                    }
+                                    if (showNvidia404Recovery) {
+                                        HorizontalDivider(color = t.dangerBorder)
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    val switched = draftConfig.copy(
+                                                        modelSelection = AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID,
+                                                        customModelId = ""
+                                                    )
+                                                    draftNvidia = switched
+                                                    onSaveSettings(
+                                                        AiProviderSettings(
+                                                            activeProvider = AiProviderId.NVIDIA_NEMOTRON,
+                                                            nvidia = switched,
+                                                            openRouter = draftOpenRouter
+                                                        )
+                                                    )
+                                                    dirty = false
+                                                    onTestConnection(switched)
+                                                },
+                                                enabled = !isTesting,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("recover_switch_super_btn"),
+                                                shape = RoundedCornerShape(8.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                                            ) {
+                                                Text("Switch to Nemotron 3.5 Super")
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    wizardInitialProvider = WizardProviderId.OPENROUTER
+                                                    showWizardDialog = true
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("recover_openrouter_btn"),
+                                                shape = RoundedCornerShape(8.dp),
+                                                border = BorderStroke(1.dp, t.infoInk)
+                                            ) {
+                                                Text("Set up OpenRouter Free Ultra", color = t.infoInk)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -639,28 +752,37 @@ fun AiProviderSettingsCard(
                                     .heightIn(min = 48.dp)
                                     .testTag("nvidia_test_connection_btn"),
                                 shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, t.successInk)
+                                border = BorderStroke(1.dp, if (isOpenRouterSelected) t.infoInk else t.successInk)
                             ) {
+                                val accentColor = if (isOpenRouterSelected) t.infoInk else t.successInk
                                 if (isTesting) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
-                                        color = t.successInk
+                                        color = accentColor
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Testing...", color = t.successInk)
+                                    Text("Testing...", color = accentColor)
                                 } else {
-                                    Text("Test Connection", color = t.successInk)
+                                    Text("Test Connection", color = accentColor)
                                 }
                             }
                             Button(
                                 onClick = {
-                                    onSaveSettings(
+                                    val nextSettings = if (isOpenRouterSelected) {
                                         AiProviderSettings(
                                             activeProvider = draftActiveProvider,
-                                            nvidia = draftConfig
+                                            nvidia = draftNvidia,
+                                            openRouter = draftConfig
                                         )
-                                    )
+                                    } else {
+                                        AiProviderSettings(
+                                            activeProvider = draftActiveProvider,
+                                            nvidia = draftConfig,
+                                            openRouter = draftOpenRouter
+                                        )
+                                    }
+                                    onSaveSettings(nextSettings)
                                     dirty = false
                                 },
                                 modifier = Modifier
@@ -668,7 +790,9 @@ fun AiProviderSettingsCard(
                                     .heightIn(min = 48.dp)
                                     .testTag("nvidia_save_settings_btn"),
                                 shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = t.successInk)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isOpenRouterSelected) t.infoInk else t.successInk
+                                )
                             ) {
                                 Text("Save Settings")
                             }
@@ -680,7 +804,12 @@ fun AiProviderSettingsCard(
                 QuickApiSetupWizardDialog(
                     userEmail = userEmail,
                     nvidiaBaseConfig = savedSettings.nvidia,
-                    onDismiss = { showWizardDialog = false },
+                    openRouterBaseConfig = savedSettings.openRouter,
+                    initialProvider = wizardInitialProvider,
+                    onDismiss = {
+                        showWizardDialog = false
+                        wizardInitialProvider = null
+                    },
                     onApplyGemini = { apiKey, model ->
                         draftActiveProvider = AiProviderId.DEFAULT
                         dirty = false
@@ -700,12 +829,34 @@ fun AiProviderSettingsCard(
                         } else {
                             val isPreset = AiProviderEngine.MODEL_PRESETS.any { it.id == modelId }
                             onSaveSettings(
-                                AiProviderSettings(
+                                savedSettings.copy(
                                     activeProvider = AiProviderId.NVIDIA_NEMOTRON,
                                     nvidia = savedSettings.nvidia.copy(
                                         apiKey = apiKey,
                                         modelSelection = if (isPreset) modelId else AiProviderEngine.CUSTOM_MODEL_KEY,
                                         customModelId = if (isPreset) savedSettings.nvidia.customModelId else modelId,
+                                        autoFallbackToDefault = true
+                                    )
+                                )
+                            )
+                        }
+                    },
+                    onApplyOpenRouter = { apiKey, modelId ->
+                        draftActiveProvider = AiProviderId.OPENROUTER
+                        dirty = false
+                        onClearTestResult()
+                        if (onApplyOpenRouterWizard != null) {
+                            onApplyOpenRouterWizard(apiKey, modelId)
+                        } else {
+                            val isPreset = AiProviderEngine.OPENROUTER_MODEL_PRESETS.any { it.id == modelId }
+                            onSaveSettings(
+                                savedSettings.copy(
+                                    activeProvider = AiProviderId.OPENROUTER,
+                                    openRouter = savedSettings.openRouter.copy(
+                                        baseUrl = savedSettings.openRouter.baseUrl.ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL },
+                                        apiKey = apiKey,
+                                        modelSelection = if (isPreset) modelId else AiProviderEngine.CUSTOM_MODEL_KEY,
+                                        customModelId = if (isPreset) savedSettings.openRouter.customModelId else modelId,
                                         autoFallbackToDefault = true
                                     )
                                 )

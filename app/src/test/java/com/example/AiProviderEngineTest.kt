@@ -26,6 +26,11 @@ class AiProviderEngineTest {
         val defaults = AiProviderSettings()
         assertEquals(AiProviderId.DEFAULT, defaults.activeProvider)
         assertEquals(AiProviderEngine.DEFAULT_BASE_URL, defaults.nvidia.baseUrl)
+        assertEquals("nvidia/nemotron-3.5-super-vl-120b-a12b", AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID)
+        assertEquals("nvidia/nemotron-3.5-super-vl-120b-a12b", defaults.nvidia.modelSelection)
+        assertEquals(AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL, defaults.openRouter.baseUrl)
+        assertEquals(AiProviderEngine.DEFAULT_OPENROUTER_MODEL, defaults.openRouter.modelSelection)
+        assertFalse(defaults.openRouter.enableThinking)
         assertEquals(1.0f, defaults.nvidia.temperature, 0.0001f)
         assertEquals(0.95f, defaults.nvidia.topP, 0.0001f)
         assertEquals(16384, defaults.nvidia.maxTokens)
@@ -158,5 +163,36 @@ class AiProviderEngineTest {
         assertTrue(AiProviderEngine.isModelVisionCapable("nvidia/nemotron-3.5-super-vl-120b-a12b"))
         assertFalse(AiProviderEngine.isModelVisionCapable("nvidia/nemotron-3-ultra-550b-a55b"))
         assertTrue(AiProviderEngine.isModelVisionCapable("custom/my-vision-model"))
+    }
+
+    @Test
+    fun openRouterHeadersPayloadGatingAndSlotIsolationWorkStrictly() {
+        val orCfg = AiProviderEngine.defaultOpenRouterConfig().copy(apiKey = "sk-or-v1-1234567890abcdef1234")
+        val nvCfg = NvidiaProviderConfig(apiKey = "nvapi-1234567890abcdef1234")
+
+        val orHeaders = AiProviderEngine.buildRequestHeaders(orCfg)
+        assertEquals(AiProviderEngine.OPENROUTER_REFERER_HEADER, orHeaders["HTTP-Referer"])
+        assertEquals(AiProviderEngine.OPENROUTER_TITLE_HEADER, orHeaders["X-Title"])
+
+        val nvHeaders = AiProviderEngine.buildRequestHeaders(nvCfg)
+        assertFalse(nvHeaders.containsKey("HTTP-Referer"))
+        assertFalse(nvHeaders.containsKey("X-Title"))
+
+        val orPayload = AiProviderEngine.buildPayloadJson(
+            config = orCfg.copy(enableThinking = true),
+            messages = listOf(NvidiaChatMessage(role = "user", text = "hi")),
+            stream = true,
+            enableThinkingOverride = true
+        )
+        assertFalse(orPayload.has("chat_template_kwargs"))
+
+        val settings = AiProviderSettings(
+            activeProvider = AiProviderId.OPENROUTER,
+            nvidia = nvCfg,
+            openRouter = orCfg
+        )
+        assertTrue(settings.isOpenAiCompatActive())
+        assertEquals(orCfg.apiKey, settings.activeCompatConfig().apiKey)
+        assertEquals(nvCfg.apiKey, settings.nvidia.apiKey)
     }
 }

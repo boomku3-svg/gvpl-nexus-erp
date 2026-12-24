@@ -5,7 +5,8 @@ import org.json.JSONObject
 
 enum class AiProviderId(val label: String, val subLabel: String) {
     DEFAULT("Default AI", "Current ERP AI"),
-    NVIDIA_NEMOTRON("NVIDIA Nemotron", "OpenAI-Compatible API")
+    NVIDIA_NEMOTRON("NVIDIA Nemotron", "OpenAI-Compatible API"),
+    OPENROUTER("OpenRouter", "Free Ultra 550B")
 }
 
 data class NvidiaPresetModel(
@@ -34,7 +35,7 @@ data class NvidiaProviderConfig(
     val baseUrl: String = AiProviderEngine.DEFAULT_BASE_URL,
     val corsProxyUrl: String = "",
     val apiKey: String = "",
-    val modelSelection: String = AiProviderEngine.MODEL_PRESETS.first().id,
+    val modelSelection: String = AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID,
     val customModelId: String = "",
     val temperature: Float = 1.0f,
     val topP: Float = 0.95f,
@@ -46,8 +47,15 @@ data class NvidiaProviderConfig(
 
 data class AiProviderSettings(
     val activeProvider: AiProviderId = AiProviderId.DEFAULT,
-    val nvidia: NvidiaProviderConfig = NvidiaProviderConfig()
-)
+    val nvidia: NvidiaProviderConfig = NvidiaProviderConfig(),
+    val openRouter: NvidiaProviderConfig = AiProviderEngine.defaultOpenRouterConfig()
+) {
+    fun activeCompatConfig(): NvidiaProviderConfig =
+        if (activeProvider == AiProviderId.OPENROUTER) openRouter else nvidia
+
+    fun isOpenAiCompatActive(): Boolean =
+        activeProvider == AiProviderId.NVIDIA_NEMOTRON || activeProvider == AiProviderId.OPENROUTER
+}
 
 data class NvidiaConfigValidation(
     val ok: Boolean,
@@ -88,6 +96,10 @@ class NvidiaApiException(
  */
 object AiProviderEngine {
     const val DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
+    const val DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+    const val DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    const val OPENROUTER_REFERER_HEADER = "https://gvpl-nexus-erp.local"
+    const val OPENROUTER_TITLE_HEADER = "GVPL Nexus ERP"
     const val CUSTOM_MODEL_KEY = "CUSTOM"
 
     val MODEL_PRESETS: List<NvidiaPresetModel> = listOf(
@@ -114,18 +126,80 @@ object AiProviderEngine {
         )
     )
 
+    val DEFAULT_NVIDIA_MODEL_ID: String = MODEL_PRESETS[1].id // nvidia/nemotron-3.5-super-vl-120b-a12b
+
+    val OPENROUTER_MODEL_PRESETS: List<NvidiaPresetModel> = listOf(
+        NvidiaPresetModel(
+            id = DEFAULT_OPENROUTER_MODEL,
+            label = "Nemotron 3 Ultra 550B (Free)",
+            shortLabel = "OR Ultra Free",
+            description = "Flagship Free Reasoning via OpenRouter",
+            supportsVision = false
+        )
+    )
+
+    fun defaultOpenRouterConfig(): NvidiaProviderConfig = NvidiaProviderConfig(
+        baseUrl = DEFAULT_OPENROUTER_BASE_URL,
+        corsProxyUrl = "",
+        apiKey = "",
+        modelSelection = DEFAULT_OPENROUTER_MODEL,
+        customModelId = "",
+        temperature = 0.7f,
+        topP = 0.95f,
+        maxTokens = 16384,
+        enableThinking = false,
+        showThinkingProcess = true,
+        autoFallbackToDefault = true
+    )
+
+    fun isOpenRouterEndpoint(rawUrl: String): Boolean {
+        val clean = rawUrl.trim().lowercase()
+        return try {
+            val host = java.net.URI(clean).host?.lowercase().orEmpty()
+            host == "openrouter.ai" || host.endsWith(".openrouter.ai")
+        } catch (_: Exception) {
+            clean.contains("openrouter.ai")
+        }
+    }
+
+    fun isNvidiaEndpoint(rawUrl: String): Boolean {
+        val clean = rawUrl.trim().lowercase()
+        return try {
+            val host = java.net.URI(clean).host?.lowercase().orEmpty()
+            host == "nvidia.com" || host.endsWith(".nvidia.com")
+        } catch (_: Exception) {
+            clean.contains("nvidia.com")
+        }
+    }
+
+    fun buildRequestHeaders(config: NvidiaProviderConfig): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        map["Authorization"] = "Bearer ${config.apiKey.trim()}"
+        map["Content-Type"] = "application/json"
+        map["Accept"] = "application/json"
+        if (isOpenRouterEndpoint(config.baseUrl)) {
+            map["HTTP-Referer"] = OPENROUTER_REFERER_HEADER
+            map["X-Title"] = OPENROUTER_TITLE_HEADER
+        }
+        return map
+    }
+
     fun resolveModelId(config: NvidiaProviderConfig): String {
         return if (config.modelSelection == CUSTOM_MODEL_KEY) {
             config.customModelId.trim()
         } else {
-            config.modelSelection.trim().ifBlank { MODEL_PRESETS.first().id }
+            val fallback = if (isOpenRouterEndpoint(config.baseUrl)) DEFAULT_OPENROUTER_MODEL else DEFAULT_NVIDIA_MODEL_ID
+            config.modelSelection.trim().ifBlank { fallback }
         }
     }
 
     fun getShortModelLabel(config: NvidiaProviderConfig): String {
         val id = resolveModelId(config)
+        if (isOpenRouterEndpoint(config.baseUrl)) {
+            OPENROUTER_MODEL_PRESETS.firstOrNull { it.id == id }?.let { return it.shortLabel }
+        }
         MODEL_PRESETS.firstOrNull { it.id == id }?.let { return it.shortLabel }
-        if (id.isBlank()) return "Nemotron"
+        if (id.isBlank()) return if (isOpenRouterEndpoint(config.baseUrl)) "OpenRouter" else "Nemotron"
         val tail = id.substringAfterLast('/')
         return if (tail.length > 22) "${tail.take(19)}..." else tail
     }
@@ -166,14 +240,17 @@ object AiProviderEngine {
             warnings += "Using plain HTTP for a remote endpoint. HTTPS is strongly recommended."
         }
 
+        val isOr = isOpenRouterEndpoint(base)
         val key = config.apiKey.trim()
         if (key.isEmpty()) {
-            errors += "Enter your NVIDIA API key first."
+            errors += if (isOr) "Enter your OpenRouter API key first." else "Enter your NVIDIA API key first."
         } else if (key.any { it.isWhitespace() }) {
             errors += "API key cannot contain spaces or line breaks."
         } else if (key.length < 16) {
-            errors += "API key looks too short. Verify your NVIDIA API key."
-        } else if (!key.startsWith("nvapi-")) {
+            errors += if (isOr) "API key looks too short. Verify your OpenRouter API key." else "API key looks too short. Verify your NVIDIA API key."
+        } else if (isOr && !key.startsWith("sk-or-")) {
+            warnings += "Key does not start with 'sk-or-'. Verify it is an OpenRouter API key."
+        } else if (!isOr && !key.startsWith("nvapi-")) {
             warnings += "Key does not start with 'nvapi-'. Verify it matches your OpenAI-compatible provider."
         }
 
@@ -229,7 +306,7 @@ object AiProviderEngine {
             put("temperature", config.temperature.toDouble())
             put("top_p", config.topP.toDouble())
             put("max_tokens", maxTokensOverride ?: config.maxTokens)
-            if (useThinking) {
+            if (useThinking && isNvidiaEndpoint(config.baseUrl)) {
                 put(
                     "chat_template_kwargs",
                     JSONObject().put("enable_thinking", true)

@@ -1,6 +1,10 @@
-export type AiProviderId = 'DEFAULT' | 'NVIDIA_NEMOTRON';
+export type AiProviderId = 'DEFAULT' | 'NVIDIA_NEMOTRON' | 'OPENROUTER';
 
 export const NVIDIA_DEFAULT_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+export const OPENROUTER_DEFAULT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+export const OPENROUTER_REFERER_HEADER = 'https://gvpl-nexus-erp.local';
+export const OPENROUTER_TITLE_HEADER = 'GVPL Nexus ERP';
 export const NVIDIA_CUSTOM_MODEL_KEY = 'CUSTOM';
 
 export interface NvidiaPresetModel {
@@ -35,6 +39,18 @@ export const NVIDIA_MODEL_PRESETS: readonly NvidiaPresetModel[] = [
   },
 ];
 
+export const DEFAULT_NVIDIA_MODEL_ID = NVIDIA_MODEL_PRESETS[1].id; // nvidia/nemotron-3.5-super-vl-120b-a12b
+
+export const OPENROUTER_MODEL_PRESETS: readonly NvidiaPresetModel[] = [
+  {
+    id: OPENROUTER_DEFAULT_MODEL,
+    label: 'Nemotron 3 Ultra 550B (Free)',
+    shortLabel: 'OR Ultra Free',
+    description: 'Flagship Free Reasoning via OpenRouter',
+    supportsVision: false,
+  },
+];
+
 export interface NvidiaProviderConfig {
   baseUrl: string;
   corsProxyUrl: string;
@@ -52,13 +68,14 @@ export interface NvidiaProviderConfig {
 export interface AiProviderSettings {
   activeProvider: AiProviderId;
   nvidia: NvidiaProviderConfig;
+  openRouter: NvidiaProviderConfig;
 }
 
 export const DEFAULT_NVIDIA_CONFIG: NvidiaProviderConfig = {
   baseUrl: NVIDIA_DEFAULT_BASE_URL,
   corsProxyUrl: '',
   apiKey: '',
-  modelSelection: NVIDIA_MODEL_PRESETS[0].id,
+  modelSelection: DEFAULT_NVIDIA_MODEL_ID,
   customModelId: '',
   temperature: 1,
   topP: 0.95,
@@ -68,10 +85,59 @@ export const DEFAULT_NVIDIA_CONFIG: NvidiaProviderConfig = {
   autoFallbackToDefault: true,
 };
 
+export const DEFAULT_OPENROUTER_CONFIG: NvidiaProviderConfig = {
+  baseUrl: OPENROUTER_DEFAULT_BASE_URL,
+  corsProxyUrl: '',
+  apiKey: '',
+  modelSelection: OPENROUTER_DEFAULT_MODEL,
+  customModelId: '',
+  temperature: 0.7,
+  topP: 0.95,
+  maxTokens: 16384,
+  enableThinking: false,
+  showThinkingProcess: true,
+  autoFallbackToDefault: true,
+};
+
 export const DEFAULT_AI_PROVIDER_SETTINGS: AiProviderSettings = {
   activeProvider: 'DEFAULT',
   nvidia: { ...DEFAULT_NVIDIA_CONFIG },
+  openRouter: { ...DEFAULT_OPENROUTER_CONFIG },
 };
+
+function createDefaultAiProviderSettings(): AiProviderSettings {
+  return {
+    activeProvider: 'DEFAULT',
+    nvidia: { ...DEFAULT_NVIDIA_CONFIG },
+    openRouter: { ...DEFAULT_OPENROUTER_CONFIG },
+  };
+}
+
+export function isOpenRouterEndpoint(rawUrl: string): boolean {
+  try {
+    const host = new URL((rawUrl || '').trim()).hostname.toLowerCase();
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+  } catch {
+    return (rawUrl || '').toLowerCase().includes('openrouter.ai');
+  }
+}
+
+export function isNvidiaEndpoint(rawUrl: string): boolean {
+  try {
+    const host = new URL((rawUrl || '').trim()).hostname.toLowerCase();
+    return host === 'nvidia.com' || host.endsWith('.nvidia.com');
+  } catch {
+    return (rawUrl || '').toLowerCase().includes('nvidia.com');
+  }
+}
+
+export function getActiveCompatConfig(settings: AiProviderSettings): NvidiaProviderConfig {
+  return settings.activeProvider === 'OPENROUTER' ? settings.openRouter : settings.nvidia;
+}
+
+export function isOpenAiCompatProvider(provider: AiProviderId): boolean {
+  return provider === 'NVIDIA_NEMOTRON' || provider === 'OPENROUTER';
+}
 
 const STORAGE_KEY = 'gvpl_ai_provider_settings_v1';
 const SCOPED_STORAGE_PREFIX = 'gvpl_ai_provider_settings_u_';
@@ -152,7 +218,7 @@ export function setActiveAiUserScope(uid?: string | null, email?: string | null)
   if (changed && typeof window !== 'undefined') {
     const nextSettings = nextScope
       ? loadAiProviderSettingsForUser(nextScope)
-      : { ...DEFAULT_AI_PROVIDER_SETTINGS, nvidia: { ...DEFAULT_NVIDIA_CONFIG } };
+      : createDefaultAiProviderSettings();
     window.dispatchEvent(new CustomEvent<AiProviderSettings>(PROVIDER_EVENT, { detail: nextSettings }));
   }
   return nextScope;
@@ -162,14 +228,19 @@ export function resolveNvidiaModelId(config: NvidiaProviderConfig): string {
   if (config.modelSelection === NVIDIA_CUSTOM_MODEL_KEY) {
     return config.customModelId.trim();
   }
-  return (config.modelSelection || NVIDIA_MODEL_PRESETS[0].id).trim();
+  const fallback = isOpenRouterEndpoint(config.baseUrl) ? OPENROUTER_DEFAULT_MODEL : DEFAULT_NVIDIA_MODEL_ID;
+  return (config.modelSelection || fallback).trim();
 }
 
 export function getNvidiaShortModelLabel(config: NvidiaProviderConfig): string {
   const id = resolveNvidiaModelId(config);
+  if (isOpenRouterEndpoint(config.baseUrl)) {
+    const orPreset = OPENROUTER_MODEL_PRESETS.find((p) => p.id === id);
+    if (orPreset) return orPreset.shortLabel;
+  }
   const preset = NVIDIA_MODEL_PRESETS.find((p) => p.id === id);
   if (preset) return preset.shortLabel;
-  if (!id) return 'Nemotron';
+  if (!id) return isOpenRouterEndpoint(config.baseUrl) ? 'OpenRouter' : 'Nemotron';
   const tail = id.split('/').pop() || id;
   return tail.length > 22 ? `${tail.slice(0, 19)}...` : tail;
 }
@@ -242,14 +313,17 @@ export function validateNvidiaConfig(config: NvidiaProviderConfig): NvidiaConfig
     errors.push('CORS Proxy URL must start with https:// or http:// and contain no spaces.');
   }
 
+  const isOr = isOpenRouterEndpoint(base);
   const key = config.apiKey.trim();
   if (!key) {
-    errors.push('Enter your NVIDIA API key first.');
+    errors.push(isOr ? 'Enter your OpenRouter API key first.' : 'Enter your NVIDIA API key first.');
   } else if (/\s/.test(key)) {
     errors.push('API key cannot contain spaces or line breaks.');
   } else if (key.length < 16) {
-    errors.push('API key looks too short. Verify your NVIDIA API key.');
-  } else if (!key.startsWith('nvapi-')) {
+    errors.push(isOr ? 'API key looks too short. Verify your OpenRouter API key.' : 'API key looks too short. Verify your NVIDIA API key.');
+  } else if (isOr && !key.startsWith('sk-or-')) {
+    warnings.push('Key does not start with "sk-or-". Confirm this is an OpenRouter API key.');
+  } else if (!isOr && !key.startsWith('nvapi-')) {
     warnings.push('Key does not start with "nvapi-". Confirm this matches your OpenAI-compatible provider.');
   }
 
@@ -279,34 +353,47 @@ function clampNum(value: unknown, min: number, max: number, fallback: number): n
   return Math.min(max, Math.max(min, n));
 }
 
-export function sanitizeAiProviderSettings(raw: unknown): AiProviderSettings {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_AI_PROVIDER_SETTINGS, nvidia: { ...DEFAULT_NVIDIA_CONFIG } };
-  const obj = raw as Record<string, unknown>;
-  const activeProvider: AiProviderId = obj.activeProvider === 'NVIDIA_NEMOTRON' ? 'NVIDIA_NEMOTRON' : 'DEFAULT';
-  const n = obj.nvidia && typeof obj.nvidia === 'object' ? (obj.nvidia as Record<string, unknown>) : {};
+function sanitizeCompatConfig(
+  raw: unknown,
+  defaults: NvidiaProviderConfig
+): NvidiaProviderConfig {
+  const n = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const modelSelection =
     typeof n.modelSelection === 'string' && n.modelSelection.trim()
       ? n.modelSelection.trim()
-      : NVIDIA_MODEL_PRESETS[0].id;
+      : defaults.modelSelection;
+  return {
+    baseUrl: typeof n.baseUrl === 'string' && n.baseUrl.trim() ? n.baseUrl.trim() : defaults.baseUrl,
+    corsProxyUrl: typeof n.corsProxyUrl === 'string' ? n.corsProxyUrl.trim() : '',
+    apiKey: typeof n.apiKey === 'string' ? n.apiKey.trim() : '',
+    modelSelection,
+    customModelId: typeof n.customModelId === 'string' ? n.customModelId.trim() : '',
+    temperature: clampNum(n.temperature, 0, 2, defaults.temperature),
+    topP: clampNum(n.topP, 0, 1, defaults.topP),
+    maxTokens: Math.round(clampNum(n.maxTokens, 64, 131072, defaults.maxTokens)),
+    enableThinking: typeof n.enableThinking === 'boolean' ? n.enableThinking : defaults.enableThinking,
+    showThinkingProcess:
+      typeof n.showThinkingProcess === 'boolean' ? n.showThinkingProcess : defaults.showThinkingProcess,
+    autoFallbackToDefault:
+      typeof n.autoFallbackToDefault === 'boolean'
+        ? n.autoFallbackToDefault
+        : defaults.autoFallbackToDefault,
+  };
+}
+
+export function sanitizeAiProviderSettings(raw: unknown): AiProviderSettings {
+  if (!raw || typeof raw !== 'object') return createDefaultAiProviderSettings();
+  const obj = raw as Record<string, unknown>;
+  const activeProvider: AiProviderId =
+    obj.activeProvider === 'OPENROUTER'
+      ? 'OPENROUTER'
+      : obj.activeProvider === 'NVIDIA_NEMOTRON'
+        ? 'NVIDIA_NEMOTRON'
+        : 'DEFAULT';
   return {
     activeProvider,
-    nvidia: {
-      baseUrl: typeof n.baseUrl === 'string' && n.baseUrl.trim() ? n.baseUrl.trim() : NVIDIA_DEFAULT_BASE_URL,
-      corsProxyUrl: typeof n.corsProxyUrl === 'string' ? n.corsProxyUrl.trim() : '',
-      apiKey: typeof n.apiKey === 'string' ? n.apiKey.trim() : '',
-      modelSelection,
-      customModelId: typeof n.customModelId === 'string' ? n.customModelId.trim() : '',
-      temperature: clampNum(n.temperature, 0, 2, DEFAULT_NVIDIA_CONFIG.temperature),
-      topP: clampNum(n.topP, 0, 1, DEFAULT_NVIDIA_CONFIG.topP),
-      maxTokens: Math.round(clampNum(n.maxTokens, 64, 131072, DEFAULT_NVIDIA_CONFIG.maxTokens)),
-      enableThinking: typeof n.enableThinking === 'boolean' ? n.enableThinking : DEFAULT_NVIDIA_CONFIG.enableThinking,
-      showThinkingProcess:
-        typeof n.showThinkingProcess === 'boolean' ? n.showThinkingProcess : DEFAULT_NVIDIA_CONFIG.showThinkingProcess,
-      autoFallbackToDefault:
-        typeof n.autoFallbackToDefault === 'boolean'
-          ? n.autoFallbackToDefault
-          : DEFAULT_NVIDIA_CONFIG.autoFallbackToDefault,
-    },
+    nvidia: sanitizeCompatConfig(obj.nvidia, DEFAULT_NVIDIA_CONFIG),
+    openRouter: sanitizeCompatConfig(obj.openRouter, DEFAULT_OPENROUTER_CONFIG),
   };
 }
 
@@ -317,15 +404,15 @@ export function loadAiProviderSettingsForUser(
   const norm = normalizeUserScopeKey(scope);
   const store = getStorageSafe(storageOverride);
   if (!store || !norm) {
-    return { ...DEFAULT_AI_PROVIDER_SETTINGS, nvidia: { ...DEFAULT_NVIDIA_CONFIG } };
+    return createDefaultAiProviderSettings();
   }
   try {
     migrateLegacyAiProviderSettingsOnce(norm, store);
     const raw = store.getItem(getScopedProviderStorageKey(norm));
-    if (!raw) return { ...DEFAULT_AI_PROVIDER_SETTINGS, nvidia: { ...DEFAULT_NVIDIA_CONFIG } };
+    if (!raw) return createDefaultAiProviderSettings();
     return sanitizeAiProviderSettings(JSON.parse(raw));
   } catch {
-    return { ...DEFAULT_AI_PROVIDER_SETTINGS, nvidia: { ...DEFAULT_NVIDIA_CONFIG } };
+    return createDefaultAiProviderSettings();
   }
 }
 
@@ -363,7 +450,7 @@ export function switchActiveAiProviderForUser(
 
 export function loadAiProviderSettings(): AiProviderSettings {
   if (!activeUserScope) {
-    return { ...DEFAULT_AI_PROVIDER_SETTINGS, nvidia: { ...DEFAULT_NVIDIA_CONFIG } };
+    return createDefaultAiProviderSettings();
   }
   return loadAiProviderSettingsForUser(activeUserScope);
 }
@@ -414,6 +501,13 @@ export function getActiveProviderBadge(settings: AiProviderSettings): {
   label: string;
   subLabel: string;
 } {
+  if (settings.activeProvider === 'OPENROUTER') {
+    return {
+      provider: 'OPENROUTER',
+      label: getNvidiaShortModelLabel(settings.openRouter),
+      subLabel: 'OpenRouter (Free Ultra 550B)',
+    };
+  }
   if (settings.activeProvider === 'NVIDIA_NEMOTRON') {
     return {
       provider: 'NVIDIA_NEMOTRON',

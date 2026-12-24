@@ -57,10 +57,28 @@ fun AiProviderQuickBadge(
     val t = LocalGvplTheme.current
     var menuExpanded by remember { mutableStateOf(false) }
     val isNvidia = settings.activeProvider == AiProviderId.NVIDIA_NEMOTRON
-    val label = if (isNvidia) AiProviderEngine.getShortModelLabel(settings.nvidia) else "Default AI"
-    val borderColor = if (isNvidia) t.successBorder else t.accentBorder
-    val bgColor = if (isNvidia) t.successBg else t.accentContainer
-    val fgColor = if (isNvidia) t.successInk else t.accentPrimary
+    val isOpenRouter = settings.activeProvider == AiProviderId.OPENROUTER
+    val isDefault = !isNvidia && !isOpenRouter
+    val label = when {
+        isNvidia -> AiProviderEngine.getShortModelLabel(settings.nvidia)
+        isOpenRouter -> AiProviderEngine.getShortModelLabel(settings.openRouter)
+        else -> "Default AI"
+    }
+    val borderColor = when {
+        isNvidia -> t.successBorder
+        isOpenRouter -> t.infoBorder
+        else -> t.accentBorder
+    }
+    val bgColor = when {
+        isNvidia -> t.successBg
+        isOpenRouter -> t.infoBg
+        else -> t.accentContainer
+    }
+    val fgColor = when {
+        isNvidia -> t.successInk
+        isOpenRouter -> t.infoInk
+        else -> t.accentPrimary
+    }
 
     Box(modifier = modifier) {
         Surface(
@@ -79,7 +97,11 @@ fun AiProviderQuickBadge(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
-                    imageVector = if (isNvidia) GvplIcons.ValveProcess else GvplIcons.NpdSpark,
+                    imageVector = when {
+                        isNvidia -> GvplIcons.ValveProcess
+                        isOpenRouter -> GvplIcons.GlobeWorld
+                        else -> GvplIcons.NpdSpark
+                    },
                     contentDescription = null,
                     tint = fgColor,
                     modifier = Modifier.size(13.dp)
@@ -114,8 +136,8 @@ fun AiProviderQuickBadge(
                         Text(
                             text = "Existing Default AI",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (!isNvidia) FontWeight.Bold else FontWeight.Medium,
-                            color = if (!isNvidia) t.accentPrimary else t.textPrimary
+                            fontWeight = if (isDefault) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isDefault) t.accentPrimary else t.textPrimary
                         )
                         Text(
                             text = "Current ERP AI (Default)",
@@ -126,9 +148,9 @@ fun AiProviderQuickBadge(
                 },
                 leadingIcon = {
                     Icon(
-                        imageVector = if (!isNvidia) GvplIcons.Check else GvplIcons.NpdSpark,
+                        imageVector = if (isDefault) GvplIcons.Check else GvplIcons.NpdSpark,
                         contentDescription = null,
-                        tint = if (!isNvidia) t.accentPrimary else t.textSecondary,
+                        tint = if (isDefault) t.accentPrimary else t.textSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                 },
@@ -164,6 +186,35 @@ fun AiProviderQuickBadge(
                 onClick = {
                     menuExpanded = false
                     onSwitchProvider(AiProviderId.NVIDIA_NEMOTRON)
+                }
+            )
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = "OpenRouter (Ultra 550B)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isOpenRouter) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isOpenRouter) t.infoInk else t.textPrimary
+                        )
+                        Text(
+                            text = if (settings.openRouter.apiKey.isNotBlank()) "Free Nemotron 3 Ultra 550B" else "Add sk-or- key in Settings",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = t.textMeta
+                        )
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isOpenRouter) GvplIcons.Check else GvplIcons.GlobeWorld,
+                        contentDescription = null,
+                        tint = if (isOpenRouter) t.infoInk else t.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onSwitchProvider(AiProviderId.OPENROUTER)
                 }
             )
             if (onOpenSettings != null) {

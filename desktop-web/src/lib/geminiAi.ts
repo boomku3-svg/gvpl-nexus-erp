@@ -103,7 +103,7 @@ export interface ScreenCopilotTurn {
   error?: boolean;
   reasoningContent?: string;
   isStreaming?: boolean;
-  providerUsed?: 'DEFAULT' | 'NVIDIA_NEMOTRON';
+  providerUsed?: 'DEFAULT' | 'NVIDIA_NEMOTRON' | 'OPENROUTER';
 }
 
 export interface DostPersonaOptions {

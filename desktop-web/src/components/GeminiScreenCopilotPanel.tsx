@@ -78,10 +78,15 @@ import {
 } from '../lib/unifiedAiRouter';
 import { NvidiaApiError } from '../lib/nvidiaNemotronClient';
 import {
+  getActiveCompatConfig,
+  isOpenAiCompatProvider,
+} from '../lib/aiProviderConfig';
+import {
   AiProviderQuickBadge,
   CollapsibleThinkingBlock,
   useAiProviderSettings,
 } from './AiProviderBadgeAndThinking';
+import { ChatMarkdownRenderer } from './ChatMarkdownRenderer';
 
 const DEFAULT_AUTO_ANALYZE_PROMPT =
   'Analyze the live data and active controls on this screen. Provide a structured overview, a Key Findings breakdown table, and any missing fields, mismatches, alerts, or recommended next actions.';
@@ -101,6 +106,12 @@ function renderFormattedInline(text: string): React.ReactNode {
 }
 
 const FormattedReportBody: React.FC<{ text: string }> = ({ text }) => {
+  return <ChatMarkdownRenderer text={text} />;
+};
+// Keep parseReportBlocks & renderFormattedInline unused-safe for report export imports
+void parseReportBlocks;
+void renderFormattedInline;
+const _LegacyFormattedUnused: React.FC<{ text: string }> = ({ text }) => {
   const blocks = useMemo(() => parseReportBlocks(text), [text]);
   return (
     <div className="space-y-2.5 text-xs leading-relaxed text-[var(--gvpl-text)]">
@@ -582,7 +593,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     const userTurnId = `u_${Date.now()}`;
     const assistantTurnId = `a_${Date.now() + 1}`;
     const historySnapshot = turns;
-    const wantsStreamBubble = providerSettings.activeProvider === 'NVIDIA_NEMOTRON';
+    const wantsStreamBubble = isOpenAiCompatProvider(providerSettings.activeProvider);
 
     setTurns((prev) => [
       ...prev,
@@ -606,7 +617,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
               screenTitle: activeSnapshot.screenTitle,
               questionAsked: isAutoAnalysis ? DEFAULT_AUTO_ANALYZE_PROMPT : q,
               isStreaming: true,
-              providerUsed: 'NVIDIA_NEMOTRON' as const,
+              providerUsed: providerSettings.activeProvider,
             },
           ]
         : []),
@@ -880,10 +891,10 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     turn: ScreenCopilotTurn,
     target: Exclude<ScreenCopilotLanguage, 'AUTO'>
   ) => {
-    const hasNvidiaKey =
-      providerSettings.activeProvider === 'NVIDIA_NEMOTRON' &&
-      providerSettings.nvidia.apiKey.trim().length > 0;
-    if ((!resolvedAiKey.apiKey && !hasNvidiaKey) || translatingTurnId) return;
+    const hasCompatKey =
+      isOpenAiCompatProvider(providerSettings.activeProvider) &&
+      getActiveCompatConfig(providerSettings).apiKey.trim().length > 0;
+    if ((!resolvedAiKey.apiKey && !hasCompatKey) || translatingTurnId) return;
     setTranslatingTurnId(turn.id);
     try {
       const translated = await translateUnifiedAiText({
@@ -1313,7 +1324,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                   </div>
                 )}
 
-                {providerSettings.nvidia.showThinkingProcess && turn.reasoningContent && (
+                {getActiveCompatConfig(providerSettings).showThinkingProcess && turn.reasoningContent && (
                   <CollapsibleThinkingBlock
                     reasoning={turn.reasoningContent}
                     isStreaming={Boolean(turn.isStreaming)}

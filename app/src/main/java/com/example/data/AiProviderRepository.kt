@@ -98,6 +98,19 @@ class AiProviderRepository(private val context: Context) {
     private fun keyAutoFallback(scope: String) =
         if (scope.isBlank()) legacyAutoFallback else booleanPreferencesKey("nvidia_auto_fallback_u_$scope")
 
+    // Strictly separate per-user DataStore keys for OpenRouter so adding sk-or-... never overwrites nvapi-...
+    private fun keyOrBaseUrl(scope: String) = stringPreferencesKey("openrouter_base_url_u_$scope")
+    private fun keyOrCorsProxy(scope: String) = stringPreferencesKey("openrouter_cors_proxy_url_u_$scope")
+    private fun keyOrApiKey(scope: String) = stringPreferencesKey("openrouter_api_key_u_$scope")
+    private fun keyOrModelSelection(scope: String) = stringPreferencesKey("openrouter_model_selection_u_$scope")
+    private fun keyOrCustomModel(scope: String) = stringPreferencesKey("openrouter_custom_model_id_u_$scope")
+    private fun keyOrTemperature(scope: String) = floatPreferencesKey("openrouter_temperature_u_$scope")
+    private fun keyOrTopP(scope: String) = floatPreferencesKey("openrouter_top_p_u_$scope")
+    private fun keyOrMaxTokens(scope: String) = intPreferencesKey("openrouter_max_tokens_u_$scope")
+    private fun keyOrEnableThinking(scope: String) = booleanPreferencesKey("openrouter_enable_thinking_u_$scope")
+    private fun keyOrShowThinking(scope: String) = booleanPreferencesKey("openrouter_show_thinking_u_$scope")
+    private fun keyOrAutoFallback(scope: String) = booleanPreferencesKey("openrouter_auto_fallback_u_$scope")
+
     private val streamClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -163,6 +176,7 @@ class AiProviderRepository(private val context: Context) {
         val provider = prefs[keyActiveProvider(scope)]?.let { raw ->
             AiProviderId.entries.firstOrNull { it.name == raw }
         } ?: AiProviderId.DEFAULT
+        val orDefaults = AiProviderEngine.defaultOpenRouterConfig()
         AiProviderSettings(
             activeProvider = provider,
             nvidia = NvidiaProviderConfig(
@@ -170,8 +184,8 @@ class AiProviderRepository(private val context: Context) {
                     ?: AiProviderEngine.DEFAULT_BASE_URL,
                 corsProxyUrl = prefs[keyCorsProxy(scope)] ?: "",
                 apiKey = prefs[keyApiKey(scope)] ?: "",
-                modelSelection = prefs[keyModelSelection(scope)]?.ifBlank { AiProviderEngine.MODEL_PRESETS.first().id }
-                    ?: AiProviderEngine.MODEL_PRESETS.first().id,
+                modelSelection = prefs[keyModelSelection(scope)]?.ifBlank { AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID }
+                    ?: AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID,
                 customModelId = prefs[keyCustomModel(scope)] ?: "",
                 temperature = (prefs[keyTemperature(scope)] ?: 1.0f).coerceIn(0f, 2f),
                 topP = (prefs[keyTopP(scope)] ?: 0.95f).coerceIn(0f, 1f),
@@ -179,6 +193,21 @@ class AiProviderRepository(private val context: Context) {
                 enableThinking = prefs[keyEnableThinking(scope)] ?: true,
                 showThinkingProcess = prefs[keyShowThinking(scope)] ?: true,
                 autoFallbackToDefault = prefs[keyAutoFallback(scope)] ?: true
+            ),
+            openRouter = NvidiaProviderConfig(
+                baseUrl = prefs[keyOrBaseUrl(scope)]?.ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL }
+                    ?: AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL,
+                corsProxyUrl = prefs[keyOrCorsProxy(scope)] ?: "",
+                apiKey = prefs[keyOrApiKey(scope)] ?: "",
+                modelSelection = prefs[keyOrModelSelection(scope)]?.ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_MODEL }
+                    ?: AiProviderEngine.DEFAULT_OPENROUTER_MODEL,
+                customModelId = prefs[keyOrCustomModel(scope)] ?: "",
+                temperature = (prefs[keyOrTemperature(scope)] ?: orDefaults.temperature).coerceIn(0f, 2f),
+                topP = (prefs[keyOrTopP(scope)] ?: orDefaults.topP).coerceIn(0f, 1f),
+                maxTokens = (prefs[keyOrMaxTokens(scope)] ?: orDefaults.maxTokens).coerceIn(64, 131072),
+                enableThinking = prefs[keyOrEnableThinking(scope)] ?: orDefaults.enableThinking,
+                showThinkingProcess = prefs[keyOrShowThinking(scope)] ?: orDefaults.showThinkingProcess,
+                autoFallbackToDefault = prefs[keyOrAutoFallback(scope)] ?: orDefaults.autoFallbackToDefault
             )
         )
     }
@@ -200,7 +229,7 @@ class AiProviderRepository(private val context: Context) {
             prefs[keyCorsProxy(scope)] = settings.nvidia.corsProxyUrl.trim()
             prefs[keyApiKey(scope)] = settings.nvidia.apiKey.trim()
             prefs[keyModelSelection(scope)] = settings.nvidia.modelSelection.trim()
-                .ifBlank { AiProviderEngine.MODEL_PRESETS.first().id }
+                .ifBlank { AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID }
             prefs[keyCustomModel(scope)] = settings.nvidia.customModelId.trim()
             prefs[keyTemperature(scope)] = settings.nvidia.temperature.coerceIn(0f, 2f)
             prefs[keyTopP(scope)] = settings.nvidia.topP.coerceIn(0f, 1f)
@@ -208,6 +237,20 @@ class AiProviderRepository(private val context: Context) {
             prefs[keyEnableThinking(scope)] = settings.nvidia.enableThinking
             prefs[keyShowThinking(scope)] = settings.nvidia.showThinkingProcess
             prefs[keyAutoFallback(scope)] = settings.nvidia.autoFallbackToDefault
+
+            prefs[keyOrBaseUrl(scope)] = settings.openRouter.baseUrl.trim().trimEnd('/')
+                .ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL }
+            prefs[keyOrCorsProxy(scope)] = settings.openRouter.corsProxyUrl.trim()
+            prefs[keyOrApiKey(scope)] = settings.openRouter.apiKey.trim()
+            prefs[keyOrModelSelection(scope)] = settings.openRouter.modelSelection.trim()
+                .ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_MODEL }
+            prefs[keyOrCustomModel(scope)] = settings.openRouter.customModelId.trim()
+            prefs[keyOrTemperature(scope)] = settings.openRouter.temperature.coerceIn(0f, 2f)
+            prefs[keyOrTopP(scope)] = settings.openRouter.topP.coerceIn(0f, 1f)
+            prefs[keyOrMaxTokens(scope)] = settings.openRouter.maxTokens.coerceIn(64, 131072)
+            prefs[keyOrEnableThinking(scope)] = settings.openRouter.enableThinking
+            prefs[keyOrShowThinking(scope)] = settings.openRouter.showThinkingProcess
+            prefs[keyOrAutoFallback(scope)] = settings.openRouter.autoFallbackToDefault
         }
     }
 
@@ -242,13 +285,11 @@ class AiProviderRepository(private val context: Context) {
                 maxTokensOverride = 50,
                 enableThinkingOverride = false
             )
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(endpoint)
-                .header("Authorization", "Bearer ${config.apiKey.trim()}")
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json")
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
+            AiProviderEngine.buildRequestHeaders(config).forEach { (k, v) -> reqBuilder.header(k, v) }
+            val req = reqBuilder.build()
 
             val startNs = System.nanoTime()
             try {
@@ -310,13 +351,11 @@ class AiProviderRepository(private val context: Context) {
         val modelId = AiProviderEngine.resolveModelId(config)
         val endpoint = AiProviderEngine.resolveChatEndpoint(config)
         val payload = AiProviderEngine.buildPayloadJson(config, messages, stream = true)
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(endpoint)
-            .header("Authorization", "Bearer ${config.apiKey.trim()}")
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
+        AiProviderEngine.buildRequestHeaders(config).forEach { (k, v) -> reqBuilder.header(k, v) }
+        val req = reqBuilder.build()
 
         val call = streamClient.newCall(req)
         activeCallRef.getAndSet(call)?.cancel()

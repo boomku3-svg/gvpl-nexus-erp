@@ -1,5 +1,9 @@
 import {
+  OPENROUTER_REFERER_HEADER,
+  OPENROUTER_TITLE_HEADER,
   isElectronDesktopBridgeAvailable,
+  isNvidiaEndpoint,
+  isOpenRouterEndpoint,
   resolveNvidiaChatEndpoint,
   resolveNvidiaModelId,
   validateNvidiaConfig,
@@ -66,6 +70,19 @@ export interface NvidiaChatPayload {
   stream: boolean;
 }
 
+export function buildOpenAiCompatHeaders(config: Pick<NvidiaProviderConfig, 'baseUrl' | 'apiKey'>): Record<string, string> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${config.apiKey.trim()}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (isOpenRouterEndpoint(config.baseUrl)) {
+    headers['HTTP-Referer'] = OPENROUTER_REFERER_HEADER;
+    headers['X-Title'] = OPENROUTER_TITLE_HEADER;
+  }
+  return headers;
+}
+
 export function buildNvidiaChatPayload(
   config: NvidiaProviderConfig,
   messages: NvidiaChatMessage[],
@@ -81,7 +98,7 @@ export function buildNvidiaChatPayload(
     max_tokens: overrides?.maxTokens ?? config.maxTokens,
     stream: overrides?.stream ?? true,
   };
-  if (useThinking) {
+  if (useThinking && isNvidiaEndpoint(config.baseUrl)) {
     payload.chat_template_kwargs = { enable_thinking: true };
   }
   return payload;
@@ -286,11 +303,7 @@ export async function streamNvidiaChatCompletion(params: {
   const electronBridge = getElectronBridge();
   const endpoint = resolveNvidiaChatEndpoint(params.config, Boolean(electronBridge));
   const usedProxy = !electronBridge && Boolean(params.config.corsProxyUrl.trim());
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${params.config.apiKey.trim()}`,
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
+  const headers = buildOpenAiCompatHeaders(params.config);
   const payload = buildNvidiaChatPayload(params.config, params.messages, {
     maxTokens: params.maxTokensOverride,
     stream: true,
@@ -437,11 +450,7 @@ export async function testNvidiaConnection(config: NvidiaProviderConfig): Promis
   const electronBridge = getElectronBridge();
   const endpoint = resolveNvidiaChatEndpoint(config, Boolean(electronBridge));
   const usedProxy = !electronBridge && Boolean(config.corsProxyUrl.trim());
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${config.apiKey.trim()}`,
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
+  const headers = buildOpenAiCompatHeaders(config);
   const bodyJson = JSON.stringify(
     buildNvidiaChatPayload(config, [{ role: 'user', content: 'hi' }], {
       maxTokens: 50,

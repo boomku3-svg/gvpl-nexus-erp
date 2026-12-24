@@ -2,21 +2,26 @@ import { ERP_CONSTANTS } from '../types/erp';
 import {
   NVIDIA_DEFAULT_BASE_URL,
   NVIDIA_MODEL_PRESETS,
+  OPENROUTER_DEFAULT_BASE_URL,
+  OPENROUTER_DEFAULT_MODEL,
+  OPENROUTER_MODEL_PRESETS,
   isElectronDesktopBridgeAvailable,
   resolveNvidiaChatEndpoint,
   type NvidiaProviderConfig,
 } from './aiProviderConfig';
 import {
   buildNvidiaChatPayload,
+  buildOpenAiCompatHeaders,
   classifyNvidiaHttpError,
   classifyNvidiaNetworkError,
   type NvidiaErrorCode,
 } from './nvidiaNemotronClient';
 
-export type WizardProviderId = 'GEMINI' | 'NVIDIA_NEMOTRON';
+export type WizardProviderId = 'GEMINI' | 'NVIDIA_NEMOTRON' | 'OPENROUTER';
 
 export const GEMINI_PORTAL_URL = 'https://aistudio.google.com/app/apikey';
 export const NVIDIA_PORTAL_URL = 'https://build.nvidia.com/settings/api-keys';
+export const OPENROUTER_PORTAL_URL = 'https://openrouter.ai/keys';
 export const GEMINI_MODELS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const NVIDIA_PRIMARY_PROBE_MODEL = NVIDIA_MODEL_PRESETS[0].id; // nvidia/nemotron-3-ultra-550b-a55b
 export const NVIDIA_FALLBACK_PROBE_MODEL = NVIDIA_MODEL_PRESETS[1].id; // nvidia/nemotron-3.5-super-vl-120b-a12b
@@ -82,7 +87,7 @@ export function detectApiKeyProvider(raw: string): DetectedKeyInfo {
       sanitized: '',
       provider: 'UNKNOWN',
       isComplete: false,
-      hint: 'Paste your API key from Google AI Studio or NVIDIA Build.',
+      hint: 'Paste your API key from Google AI Studio, NVIDIA Build, or OpenRouter.',
     };
   }
   if (/\s/.test(sanitized)) {
@@ -125,21 +130,43 @@ export function detectApiKeyProvider(raw: string): DetectedKeyInfo {
       hint: 'Looks like an NVIDIA key, but appears incomplete. Copy the full key starting with "nvapi-".',
     };
   }
+  if (sanitized.startsWith('sk-or-')) {
+    if (sanitized.length >= 20) {
+      return {
+        sanitized,
+        provider: 'OPENROUTER',
+        isComplete: true,
+        hint: 'Detected OpenRouter API key.',
+      };
+    }
+    return {
+      sanitized,
+      provider: 'OPENROUTER',
+      isComplete: false,
+      hint: 'Looks like an OpenRouter key, but appears incomplete. Copy the full key starting with "sk-or-".',
+    };
+  }
   return {
     sanitized,
     provider: 'UNKNOWN',
     isComplete: false,
-    hint: 'Unrecognized key format. Gemini keys start with "AIza" and NVIDIA keys start with "nvapi-".',
+    hint: 'Unrecognized key format. Gemini starts with "AIza", NVIDIA with "nvapi-", and OpenRouter with "sk-or-".',
   };
 }
 
 /**
- * Produces a safe masked key preview (e.g. nvapi-W6W7••••LMcr, AIzaSy••••xxxx).
+ * Produces a safe masked key preview (e.g. nvapi-W6W7••••LMcr, sk-or-v1-••••xxxx, AIzaSy••••xxxx).
  */
 export function maskWizardApiKey(raw: string): string {
   const clean = sanitizePastedApiKey(raw);
   if (!clean) return 'Not set';
   if (clean.length <= 10) return '••••';
+  if (clean.startsWith('sk-or-v1-') && clean.length > 14) {
+    return `${clean.slice(0, 9)}••••${clean.slice(-4)}`;
+  }
+  if (clean.startsWith('sk-or-') && clean.length > 12) {
+    return `${clean.slice(0, 6)}••••${clean.slice(-4)}`;
+  }
   if (clean.startsWith('nvapi-') && clean.length > 14) {
     return `${clean.slice(0, 10)}••••${clean.slice(-4)}`;
   }
@@ -429,11 +456,7 @@ export async function analyzeNvidiaApiKey(
   const electronBridge = getElectronStreamBridge();
   const endpoint = resolveNvidiaChatEndpoint(effectiveBase, Boolean(electronBridge));
   const usedProxy = !electronBridge && Boolean(effectiveBase.corsProxyUrl);
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${sanitizedKey}`,
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
+  const headers = buildOpenAiCompatHeaders(effectiveBase);
 
   const start = performance.now();
   onProgress?.('Probing NVIDIA Nemotron 3 Ultra 550B...');
@@ -535,6 +558,86 @@ export async function analyzeNvidiaApiKey(
     errorCode: classified.code,
     latencyMs,
     recommendedModel: NVIDIA_PRIMARY_PROBE_MODEL,
+    availableModels: presetIds,
+  };
+}
+
+/**
+ * Probes an OpenRouter API key against the Free Nemotron 3 Ultra 550B model using lightweight parameters.
+ * Attaches required HTTP-Referer and X-Title headers and omits NVIDIA-only chat_template_kwargs.
+ */
+export async function analyzeOpenRouterApiKey(
+  rawKey: string,
+  baseConfig?: Partial<NvidiaProviderConfig>,
+  onProgress?: (status: string) => void
+): Promise<WizardKeyAnalysisResult> {
+  const sanitizedKey = sanitizePastedApiKey(rawKey);
+  const maskedKey = maskWizardApiKey(sanitizedKey);
+  const presetIds = OPENROUTER_MODEL_PRESETS.map((p) => p.id);
+  const effectiveBase: NvidiaProviderConfig = {
+    baseUrl: baseConfig?.baseUrl?.trim() || OPENROUTER_DEFAULT_BASE_URL,
+    corsProxyUrl: baseConfig?.corsProxyUrl?.trim() || '',
+    apiKey: sanitizedKey,
+    modelSelection: OPENROUTER_DEFAULT_MODEL,
+    customModelId: '',
+    temperature: 0.7,
+    topP: 0.95,
+    maxTokens: 32,
+    enableThinking: false,
+    showThinkingProcess: true,
+    autoFallbackToDefault: true,
+  };
+  const electronBridge = getElectronStreamBridge();
+  const endpoint = resolveNvidiaChatEndpoint(effectiveBase, Boolean(electronBridge));
+  const usedProxy = !electronBridge && Boolean(effectiveBase.corsProxyUrl);
+  const headers = buildOpenAiCompatHeaders(effectiveBase);
+
+  const start = performance.now();
+  onProgress?.('Probing OpenRouter Free (Nemotron 3 Ultra 550B)...');
+  const payload = JSON.stringify(
+    buildNvidiaChatPayload(
+      effectiveBase,
+      [{ role: 'user', content: 'hi' }],
+      { maxTokens: 32, stream: false, enableThinking: false }
+    )
+  );
+  const res = await postJsonForProbe({
+    url: endpoint,
+    headers,
+    body: payload,
+    usedProxy,
+    modelId: OPENROUTER_DEFAULT_MODEL,
+  });
+
+  if (res.ok) {
+    const latencyMs = Math.max(1, Math.round(performance.now() - start));
+    return {
+      ok: true,
+      provider: 'OPENROUTER',
+      sanitizedKey,
+      maskedKey,
+      statusLabel: 'Valid & Ready',
+      message: `Key verified on ${OPENROUTER_DEFAULT_MODEL} in ${latencyMs} ms.`,
+      statusCode: 200,
+      latencyMs,
+      recommendedModel: OPENROUTER_DEFAULT_MODEL,
+      availableModels: presetIds,
+    };
+  }
+
+  const latencyMs = Math.max(0, Math.round(performance.now() - start));
+  const classified = classifyNvidiaNetworkError(res.error, usedProxy);
+  return {
+    ok: false,
+    provider: 'OPENROUTER',
+    sanitizedKey,
+    maskedKey,
+    statusLabel: formatNvidiaStatusLabel(classified.code, res.status),
+    message: redactKeyFromText(classified.message, sanitizedKey),
+    statusCode: res.status || undefined,
+    errorCode: classified.code,
+    latencyMs,
+    recommendedModel: OPENROUTER_DEFAULT_MODEL,
     availableModels: presetIds,
   };
 }

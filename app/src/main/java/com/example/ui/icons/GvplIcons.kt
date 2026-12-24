@@ -263,6 +263,16 @@ object GvplIcons {
         }
     }
 
+    val GlobeWorld: ImageVector by lazy {
+        geometricIcon("GlobeWorld") {
+            moveTo(12f, 3.5f); arcToRelative(8.5f, 8.5f, 0f, true, true, 0f, 17f)
+            arcToRelative(8.5f, 8.5f, 0f, true, true, 0f, -17f)
+            moveTo(3.8f, 12f); lineTo(20.2f, 12f)
+            moveTo(12f, 3.5f); curveTo(15.2f, 6.8f, 15.2f, 17.2f, 12f, 20.5f)
+            moveTo(12f, 3.5f); curveTo(8.8f, 6.8f, 8.8f, 17.2f, 12f, 20.5f)
+        }
+    }
+
     val SignOut: ImageVector by lazy {
         geometricIcon("SignOut") {
             moveTo(9f, 4f); lineTo(4f, 4f); lineTo(4f, 20f); lineTo(9f, 20f)

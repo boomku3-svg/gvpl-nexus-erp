@@ -44,13 +44,18 @@ import {
 } from '../lib/geminiAi';
 import { callUnifiedErpAgent } from '../lib/unifiedAiRouter';
 import { NvidiaApiError } from '../lib/nvidiaNemotronClient';
-import type { AiProviderId } from '../lib/aiProviderConfig';
+import {
+  getActiveCompatConfig,
+  isOpenAiCompatProvider,
+  type AiProviderId,
+} from '../lib/aiProviderConfig';
 import { AiProviderSettingsCard } from '../components/AiProviderSettingsCard';
 import {
   AiProviderQuickBadge,
   CollapsibleThinkingBlock,
   useAiProviderSettings,
 } from '../components/AiProviderBadgeAndThinking';
+import { ChatMarkdownRenderer } from '../components/ChatMarkdownRenderer';
 import { LEGACY_FLAG_DESCRIPTIONS } from '../lib/legacyFlags';
 import {
   maskApiKey,
@@ -683,7 +688,7 @@ export const AiCopilotView: React.FC = () => {
     const userTurnId = `u_${Date.now()}`;
     const assistantTurnId = `a_${Date.now() + 1}`;
     const historySnapshot = turns.map((t) => ({ role: t.role, text: t.text, error: t.error }));
-    const wantsStreamBubble = providerSettings.activeProvider === 'NVIDIA_NEMOTRON';
+    const wantsStreamBubble = isOpenAiCompatProvider(providerSettings.activeProvider);
 
     setTurns((prev) => [
       ...prev,
@@ -696,7 +701,7 @@ export const AiCopilotView: React.FC = () => {
               text: '',
               questionAsked: q,
               isStreaming: true,
-              providerUsed: 'NVIDIA_NEMOTRON' as AiProviderId,
+              providerUsed: providerSettings.activeProvider as AiProviderId,
             },
           ]
         : []),
@@ -1268,7 +1273,7 @@ export const AiCopilotView: React.FC = () => {
               )}
 
               {turn.role === 'assistant' &&
-                providerSettings.nvidia.showThinkingProcess &&
+                getActiveCompatConfig(providerSettings).showThinkingProcess &&
                 turn.reasoningContent && (
                   <CollapsibleThinkingBlock
                     reasoning={turn.reasoningContent}
@@ -1281,6 +1286,8 @@ export const AiCopilotView: React.FC = () => {
                 <div className="text-[11px] italic text-[var(--gvpl-text-meta)]">
                   Generating response...
                 </div>
+              ) : turn.role === 'assistant' ? (
+                <ChatMarkdownRenderer text={turn.text} />
               ) : (
                 <div className="whitespace-pre-wrap leading-relaxed">{turn.text}</div>
               )}

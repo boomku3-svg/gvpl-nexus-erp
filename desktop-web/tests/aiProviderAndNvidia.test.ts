@@ -3,8 +3,14 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_AI_PROVIDER_SETTINGS,
   DEFAULT_NVIDIA_CONFIG,
+  DEFAULT_NVIDIA_MODEL_ID,
+  DEFAULT_OPENROUTER_CONFIG,
   NVIDIA_CUSTOM_MODEL_KEY,
   NVIDIA_DEFAULT_BASE_URL,
+  OPENROUTER_DEFAULT_BASE_URL,
+  OPENROUTER_DEFAULT_MODEL,
+  OPENROUTER_REFERER_HEADER,
+  OPENROUTER_TITLE_HEADER,
   getActiveProviderBadge,
   isNvidiaModelVisionCapable,
   maskProviderApiKey,
@@ -15,6 +21,7 @@ import {
 } from '../src/lib/aiProviderConfig';
 import {
   buildNvidiaChatPayload,
+  buildOpenAiCompatHeaders,
   classifyNvidiaHttpError,
   classifyNvidiaNetworkError,
   createNvidiaSseAccumulator,
@@ -24,6 +31,11 @@ import {
 test('default provider preserves Existing Default AI untouched', () => {
   assert.equal(DEFAULT_AI_PROVIDER_SETTINGS.activeProvider, 'DEFAULT');
   assert.equal(DEFAULT_NVIDIA_CONFIG.baseUrl, NVIDIA_DEFAULT_BASE_URL);
+  assert.equal(DEFAULT_NVIDIA_MODEL_ID, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+  assert.equal(DEFAULT_NVIDIA_CONFIG.modelSelection, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+  assert.equal(DEFAULT_OPENROUTER_CONFIG.baseUrl, OPENROUTER_DEFAULT_BASE_URL);
+  assert.equal(DEFAULT_OPENROUTER_CONFIG.modelSelection, OPENROUTER_DEFAULT_MODEL);
+  assert.equal(DEFAULT_OPENROUTER_CONFIG.enableThinking, false);
   assert.equal(DEFAULT_NVIDIA_CONFIG.corsProxyUrl, '');
   assert.equal(DEFAULT_NVIDIA_CONFIG.temperature, 1);
   assert.equal(DEFAULT_NVIDIA_CONFIG.topP, 0.95);
@@ -174,4 +186,36 @@ test('error classifiers and vision capability detection return clear diagnostics
   assert.equal(isNvidiaModelVisionCapable('nvidia/nemotron-3.5-super-vl-120b-a12b'), true);
   assert.equal(isNvidiaModelVisionCapable('nvidia/nemotron-3-ultra-550b-a55b'), false);
   assert.equal(isNvidiaModelVisionCapable('custom/my-vision-model'), true);
+});
+
+test('OpenRouter headers, isolated slot, and chat_template_kwargs gating behave strictly', () => {
+  const orHeaders = buildOpenAiCompatHeaders({
+    baseUrl: OPENROUTER_DEFAULT_BASE_URL,
+    apiKey: 'sk-or-v1-1234567890abcdef1234',
+  });
+  assert.equal(orHeaders['HTTP-Referer'], OPENROUTER_REFERER_HEADER);
+  assert.equal(orHeaders['X-Title'], OPENROUTER_TITLE_HEADER);
+
+  const nvHeaders = buildOpenAiCompatHeaders({
+    baseUrl: NVIDIA_DEFAULT_BASE_URL,
+    apiKey: 'nvapi-1234567890abcdef1234',
+  });
+  assert.equal('HTTP-Referer' in nvHeaders, false);
+  assert.equal('X-Title' in nvHeaders, false);
+
+  const orPayload = buildNvidiaChatPayload(
+    { ...DEFAULT_OPENROUTER_CONFIG, enableThinking: true },
+    [{ role: 'user', content: 'hi' }],
+    { enableThinking: true }
+  );
+  assert.equal('chat_template_kwargs' in orPayload, false);
+
+  const sanitized = sanitizeAiProviderSettings({
+    activeProvider: 'OPENROUTER',
+    nvidia: { ...DEFAULT_NVIDIA_CONFIG, apiKey: 'nvapi-kept-secret-12345678' },
+    openRouter: { ...DEFAULT_OPENROUTER_CONFIG, apiKey: 'sk-or-v1-separate-87654321' },
+  });
+  assert.equal(sanitized.activeProvider, 'OPENROUTER');
+  assert.equal(sanitized.nvidia.apiKey, 'nvapi-kept-secret-12345678');
+  assert.equal(sanitized.openRouter.apiKey, 'sk-or-v1-separate-87654321');
 });

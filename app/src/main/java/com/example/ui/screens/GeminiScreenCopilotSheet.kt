@@ -104,6 +104,7 @@ import com.example.ui.components.AiActionPreviewCard
 import com.example.ui.components.AiCommandPickerSheet
 import com.example.ui.components.DostMascotMood
 import com.example.ui.components.GvplDostEmblem
+import com.example.ui.components.MarkdownChatText
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
@@ -1032,7 +1033,7 @@ private fun GeminiScreenCopilotContent(
                     msg = msg,
                     fallbackScreenTitle = snapshot.screenTitle,
                     fallbackModel = resolvedCreds.model,
-                    showThinkingProcess = aiProviderSettings.nvidia.showThinkingProcess,
+                    showThinkingProcess = aiProviderSettings.activeCompatConfig().showThinkingProcess,
                     canWrite = canWrite,
                     actionPermissionCheck = { actionType -> AiActionExecutor.canExecuteAction(actionType, session) },
                     isSpeaking = speakingMessageId == msg.id && ttsPlaybackState == TtsPlaybackState.SPEAKING,
@@ -1111,7 +1112,7 @@ private fun GeminiScreenCopilotContent(
                 val activeStream = streamingText
                 val activeReasoning = streamingReasoning
                 val showStreamCard = !activeStream.isNullOrBlank() ||
-                    (aiProviderSettings.nvidia.showThinkingProcess && !activeReasoning.isNullOrBlank())
+                    (aiProviderSettings.activeCompatConfig().showThinkingProcess && !activeReasoning.isNullOrBlank())
                 if (showStreamCard) {
                     item {
                         Surface(
@@ -1122,11 +1123,11 @@ private fun GeminiScreenCopilotContent(
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "${snapshot.screenTitle} (${if (aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) AiProviderEngine.getShortModelLabel(aiProviderSettings.nvidia) else resolvedCreds.model})",
+                                    text = "${snapshot.screenTitle} (${if (aiProviderSettings.isOpenAiCompatActive()) AiProviderEngine.getShortModelLabel(aiProviderSettings.activeCompatConfig()) else resolvedCreds.model})",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = t.accentPrimary
                                 )
-                                if (aiProviderSettings.nvidia.showThinkingProcess && !activeReasoning.isNullOrBlank()) {
+                                if (aiProviderSettings.activeCompatConfig().showThinkingProcess && !activeReasoning.isNullOrBlank()) {
                                     CollapsibleThinkingBlock(
                                         reasoning = activeReasoning,
                                         isStreaming = true,
@@ -1367,7 +1368,7 @@ private fun GeminiScreenCopilotContent(
                         .testTag("gemini_copilot_input")
                 )
 
-                if (isGenerating && aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) {
+                if (isGenerating && aiProviderSettings.isOpenAiCompatActive()) {
                     Surface(
                         onClick = { viewModel.stopActiveAiGeneration() },
                         shape = RoundedCornerShape(8.dp),
@@ -1824,6 +1825,12 @@ private fun ScreenCopilotMessageCard(
 
 @Composable
 private fun FormattedReportBlockList(rawText: String) {
+    MarkdownChatText(text = rawText)
+}
+
+@Suppress("unused")
+@Composable
+private fun LegacyFormattedReportBlockListUnused(rawText: String) {
     val t = LocalGvplTheme.current
     val blocks = remember(rawText) { ScreenReportExporter.parseReportBlocks(rawText) }
 

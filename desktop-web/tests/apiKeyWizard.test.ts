@@ -111,6 +111,14 @@ test('detectApiKeyProvider identifies Gemini, NVIDIA, incomplete, and invalid st
   assert.equal(n.provider, 'NVIDIA_NEMOTRON');
   assert.equal(n.isComplete, true);
 
+  const orKey = detectApiKeyProvider('sk-or-v1-1234567890abcdef9876');
+  assert.equal(orKey.provider, 'OPENROUTER');
+  assert.equal(orKey.isComplete, true);
+
+  const shortOr = detectApiKeyProvider('sk-or-short');
+  assert.equal(shortOr.provider, 'OPENROUTER');
+  assert.equal(shortOr.isComplete, false);
+
   const shortG = detectApiKeyProvider('AIzaShort');
   assert.equal(shortG.provider, 'GEMINI');
   assert.equal(shortG.isComplete, false);
@@ -126,6 +134,7 @@ test('detectApiKeyProvider identifies Gemini, NVIDIA, incomplete, and invalid st
 
 test('maskWizardApiKey formats clean previews without leaking full keys', () => {
   assert.equal(maskWizardApiKey('nvapi-W6W7abcdef1234567890LMcr'), 'nvapi-W6W7••••LMcr');
+  assert.equal(maskWizardApiKey('sk-or-v1-1234567890abcdef9876'), 'sk-or-v1-••••9876');
   assert.equal(maskWizardApiKey('AIzaSyABCDEF123456789012345'), 'AIzaSy••••2345');
   assert.equal(maskWizardApiKey(''), 'Not set');
   assert.equal(maskWizardApiKey('short'), '••••');

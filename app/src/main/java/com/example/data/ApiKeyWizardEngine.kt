@@ -20,6 +20,10 @@ enum class WizardProviderId(val label: String, val portalUrl: String) {
     NVIDIA_NEMOTRON(
         label = "NVIDIA Nemotron",
         portalUrl = "https://build.nvidia.com/settings/api-keys"
+    ),
+    OPENROUTER(
+        label = "OpenRouter Free (Ultra 550B)",
+        portalUrl = "https://openrouter.ai/keys"
     )
 }
 
@@ -57,6 +61,7 @@ data class WizardKeyAnalysisResult(
 object ApiKeyWizardEngine {
     const val GEMINI_PORTAL_URL = "https://aistudio.google.com/app/apikey"
     const val NVIDIA_PORTAL_URL = "https://build.nvidia.com/settings/api-keys"
+    const val OPENROUTER_PORTAL_URL = "https://openrouter.ai/keys"
     const val GEMINI_MODELS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
     val NVIDIA_PRIMARY_PROBE_MODEL: String = AiProviderEngine.MODEL_PRESETS[0].id
     val NVIDIA_FALLBACK_PROBE_MODEL: String = AiProviderEngine.MODEL_PRESETS[1].id
@@ -91,7 +96,7 @@ object ApiKeyWizardEngine {
                 sanitized = "",
                 provider = null,
                 isComplete = false,
-                hint = "Paste your API key from Google AI Studio or NVIDIA Build."
+                hint = "Paste your API key from Google AI Studio, NVIDIA Build, or OpenRouter."
             )
         }
         if (sanitized.any { it.isWhitespace() }) {
@@ -136,11 +141,28 @@ object ApiKeyWizardEngine {
                 )
             }
         }
+        if (sanitized.startsWith("sk-or-")) {
+            return if (sanitized.length >= 20) {
+                DetectedWizardKey(
+                    sanitized = sanitized,
+                    provider = WizardProviderId.OPENROUTER,
+                    isComplete = true,
+                    hint = "Detected OpenRouter API key."
+                )
+            } else {
+                DetectedWizardKey(
+                    sanitized = sanitized,
+                    provider = WizardProviderId.OPENROUTER,
+                    isComplete = false,
+                    hint = "Looks like an OpenRouter key, but appears incomplete. Copy the full key starting with \"sk-or-\"."
+                )
+            }
+        }
         return DetectedWizardKey(
             sanitized = sanitized,
             provider = null,
             isComplete = false,
-            hint = "Unrecognized key format. Gemini keys start with \"AIza\" and NVIDIA keys start with \"nvapi-\"."
+            hint = "Unrecognized key format. Gemini starts with \"AIza\", NVIDIA with \"nvapi-\", and OpenRouter with \"sk-or-\"."
         )
     }
 
@@ -148,6 +170,12 @@ object ApiKeyWizardEngine {
         val clean = sanitizePastedApiKey(raw)
         if (clean.isEmpty()) return "Not set"
         if (clean.length <= 10) return "••••"
+        if (clean.startsWith("sk-or-v1-") && clean.length > 14) {
+            return "${clean.take(9)}••••${clean.takeLast(4)}"
+        }
+        if (clean.startsWith("sk-or-") && clean.length > 12) {
+            return "${clean.take(6)}••••${clean.takeLast(4)}"
+        }
         if (clean.startsWith("nvapi-") && clean.length > 14) {
             return "${clean.take(10)}••••${clean.takeLast(4)}"
         }
@@ -378,14 +406,13 @@ object ApiKeyWizardEngine {
             maxTokensOverride = 32,
             enableThinkingOverride = false
         )
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(endpoint)
-            .header("Authorization", "Bearer $sanitizedKey")
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        probeClient.newCall(req).execute().use { resp ->
+        AiProviderEngine.buildRequestHeaders(cfg).forEach { (k, v) ->
+            reqBuilder.header(k, v)
+        }
+        probeClient.newCall(reqBuilder.build()).execute().use { resp ->
             val bodyText = resp.body?.string().orEmpty()
             return Triple(resp.isSuccessful, resp.code, bodyText)
         }
@@ -494,6 +521,83 @@ object ApiKeyWizardEngine {
                 message = redactKeyFromText("Network error: ${e.message ?: "Unable to reach NVIDIA API."}", sanitizedKey),
                 latencyMs = latencyMs,
                 recommendedModel = NVIDIA_PRIMARY_PROBE_MODEL,
+                availableModels = presetIds
+            )
+        }
+    }
+
+    suspend fun analyzeOpenRouterKey(
+        rawKey: String,
+        baseConfig: NvidiaProviderConfig = AiProviderEngine.defaultOpenRouterConfig(),
+        onProgress: (String) -> Unit = {}
+    ): WizardKeyAnalysisResult = withContext(Dispatchers.IO) {
+        val sanitizedKey = sanitizePastedApiKey(rawKey)
+        val maskedKey = maskWizardApiKey(sanitizedKey)
+        val presetIds = AiProviderEngine.OPENROUTER_MODEL_PRESETS.map { it.id }
+        val targetModel = AiProviderEngine.DEFAULT_OPENROUTER_MODEL
+        val startNs = System.nanoTime()
+
+        try {
+            onProgress("Probing OpenRouter Free (Nemotron 3 Ultra 550B)...")
+            val (ok, code, body) = probeNvidiaSingleModel(
+                baseConfig = baseConfig.copy(
+                    baseUrl = baseConfig.baseUrl.ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL }
+                ),
+                sanitizedKey = sanitizedKey,
+                modelId = targetModel
+            )
+            val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            if (ok) {
+                return@withContext WizardKeyAnalysisResult(
+                    ok = true,
+                    provider = WizardProviderId.OPENROUTER,
+                    sanitizedKey = sanitizedKey,
+                    maskedKey = maskedKey,
+                    statusLabel = "Valid & Ready",
+                    message = "Key verified on $targetModel in $latencyMs ms.",
+                    statusCode = 200,
+                    latencyMs = latencyMs,
+                    recommendedModel = targetModel,
+                    availableModels = presetIds
+                )
+            }
+            val ex = AiProviderEngine.classifyHttpError(code, body, targetModel)
+            WizardKeyAnalysisResult(
+                ok = false,
+                provider = WizardProviderId.OPENROUTER,
+                sanitizedKey = sanitizedKey,
+                maskedKey = maskedKey,
+                statusLabel = formatNvidiaStatusLabel(ex.code, code),
+                message = redactKeyFromText(ex.message, sanitizedKey),
+                statusCode = code,
+                latencyMs = latencyMs,
+                recommendedModel = targetModel,
+                availableModels = presetIds
+            )
+        } catch (_: SocketTimeoutException) {
+            val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+            WizardKeyAnalysisResult(
+                ok = false,
+                provider = WizardProviderId.OPENROUTER,
+                sanitizedKey = sanitizedKey,
+                maskedKey = maskedKey,
+                statusLabel = "Timeout",
+                message = "Request timed out waiting for OpenRouter API.",
+                latencyMs = latencyMs,
+                recommendedModel = targetModel,
+                availableModels = presetIds
+            )
+        } catch (e: IOException) {
+            val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+            WizardKeyAnalysisResult(
+                ok = false,
+                provider = WizardProviderId.OPENROUTER,
+                sanitizedKey = sanitizedKey,
+                maskedKey = maskedKey,
+                statusLabel = "Network Error",
+                message = redactKeyFromText("Network error: ${e.message ?: "Unable to reach OpenRouter API."}", sanitizedKey),
+                latencyMs = latencyMs,
+                recommendedModel = targetModel,
                 availableModels = presetIds
             )
         }

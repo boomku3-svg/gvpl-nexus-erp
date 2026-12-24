@@ -312,8 +312,10 @@ function isAllowedApiPortalUrl(rawUrl) {
     return (
       host === 'aistudio.google.com' ||
       host === 'build.nvidia.com' ||
+      host === 'openrouter.ai' ||
       host === 'accounts.google.com' ||
       host === 'login.nvgs.nvidia.com' ||
+      host.endsWith('.openrouter.ai') ||
       host.endsWith('.nvidia.com') ||
       host.endsWith('.google.com') ||
       host.endsWith('.googleusercontent.com') ||

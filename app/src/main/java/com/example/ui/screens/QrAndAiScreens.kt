@@ -98,6 +98,7 @@ import com.example.ui.components.CollapsibleThinkingBlock
 import com.example.ui.components.DostMascotMood
 import com.example.ui.components.GvplCard
 import com.example.ui.components.GvplDostEmblem
+import com.example.ui.components.MarkdownChatText
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.CrispCardSurface
@@ -539,7 +540,7 @@ fun AiAssistantDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("GVPL Dost 3.0 Command Center", style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${if (aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) AiProviderEngine.resolveModelId(aiProviderSettings.nvidia) else resolvedCreds.model} | ${aiSettings.personaVibe.shortLabel} | ${aiSettings.humorLevel.label}",
+                                "${if (aiProviderSettings.isOpenAiCompatActive()) AiProviderEngine.resolveModelId(aiProviderSettings.activeCompatConfig()) else resolvedCreds.model} | ${aiSettings.personaVibe.shortLabel} | ${aiSettings.humorLevel.label}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MutedSlateInk,
                                 maxLines = 1,
@@ -940,7 +941,7 @@ fun AiAssistantDialog(
                                         }
                                     }
 
-                                    if (!msg.isUser && aiProviderSettings.nvidia.showThinkingProcess && msg.reasoningContent.isNotBlank()) {
+                                    if (!msg.isUser && aiProviderSettings.activeCompatConfig().showThinkingProcess && msg.reasoningContent.isNotBlank()) {
                                         Spacer(Modifier.height(6.dp))
                                         CollapsibleThinkingBlock(
                                             reasoning = msg.reasoningContent,
@@ -950,7 +951,11 @@ fun AiAssistantDialog(
                                     }
 
                                     Spacer(Modifier.height(6.dp))
-                                    Text(msg.content, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
+                                    if (msg.isUser) {
+                                        Text(msg.content, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
+                                    } else {
+                                        MarkdownChatText(text = msg.content)
+                                    }
 
                                     if (!msg.isUser) {
                                         Spacer(Modifier.height(8.dp))
@@ -1102,7 +1107,7 @@ fun AiAssistantDialog(
                         val activeStream = streamingText
                         val activeReasoning = streamingReasoning
                         val showStreamCard = !activeStream.isNullOrEmpty() ||
-                            (aiProviderSettings.nvidia.showThinkingProcess && !activeReasoning.isNullOrBlank())
+                            (aiProviderSettings.activeCompatConfig().showThinkingProcess && !activeReasoning.isNullOrBlank())
                         if (showStreamCard) {
                             item {
                                 Surface(
@@ -1113,11 +1118,11 @@ fun AiAssistantDialog(
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
-                                            text = "GVPL Dost (${if (aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) AiProviderEngine.getShortModelLabel(aiProviderSettings.nvidia) else resolvedCreds.model})",
+                                            text = "GVPL Dost (${if (aiProviderSettings.isOpenAiCompatActive()) AiProviderEngine.getShortModelLabel(aiProviderSettings.activeCompatConfig()) else resolvedCreds.model})",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = ForestGreen
                                         )
-                                        if (aiProviderSettings.nvidia.showThinkingProcess && !activeReasoning.isNullOrBlank()) {
+                                        if (aiProviderSettings.activeCompatConfig().showThinkingProcess && !activeReasoning.isNullOrBlank()) {
                                             CollapsibleThinkingBlock(
                                                 reasoning = activeReasoning,
                                                 isStreaming = true,
@@ -1125,7 +1130,7 @@ fun AiAssistantDialog(
                                             )
                                         }
                                         if (!activeStream.isNullOrEmpty()) {
-                                            Text(activeStream, style = MaterialTheme.typography.bodySmall, color = DeepCharcoalInk)
+                                            MarkdownChatText(text = activeStream)
                                         }
                                     }
                                 }
@@ -1170,7 +1175,7 @@ fun AiAssistantDialog(
                             unfocusedBorderColor = StructuralBorder
                         )
                     )
-                    if (isGenerating && aiProviderSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) {
+                    if (isGenerating && aiProviderSettings.isOpenAiCompatActive()) {
                         Button(
                             onClick = { viewModel.stopActiveAiGeneration() },
                             modifier = Modifier

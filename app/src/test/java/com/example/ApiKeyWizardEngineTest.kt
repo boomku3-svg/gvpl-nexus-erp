@@ -47,6 +47,14 @@ class ApiKeyWizardEngineTest {
         assertEquals(WizardProviderId.NVIDIA_NEMOTRON, n.provider)
         assertTrue(n.isComplete)
 
+        val orKey = ApiKeyWizardEngine.detectApiKeyProvider("sk-or-v1-1234567890abcdef9876")
+        assertEquals(WizardProviderId.OPENROUTER, orKey.provider)
+        assertTrue(orKey.isComplete)
+
+        val shortOr = ApiKeyWizardEngine.detectApiKeyProvider("sk-or-short")
+        assertEquals(WizardProviderId.OPENROUTER, shortOr.provider)
+        assertFalse(shortOr.isComplete)
+
         val shortG = ApiKeyWizardEngine.detectApiKeyProvider("AIzaShort")
         assertEquals(WizardProviderId.GEMINI, shortG.provider)
         assertFalse(shortG.isComplete)
@@ -63,6 +71,7 @@ class ApiKeyWizardEngineTest {
     @Test
     fun maskWizardApiKey_formatsCleanPreview() {
         assertEquals("nvapi-W6W7••••LMcr", ApiKeyWizardEngine.maskWizardApiKey("nvapi-W6W7abcdef1234567890LMcr"))
+        assertEquals("sk-or-v1-••••9876", ApiKeyWizardEngine.maskWizardApiKey("sk-or-v1-1234567890abcdef9876"))
         assertEquals("AIzaSy••••2345", ApiKeyWizardEngine.maskWizardApiKey("AIzaSyABCDEF123456789012345"))
         assertEquals("Not set", ApiKeyWizardEngine.maskWizardApiKey(""))
         assertEquals("••••", ApiKeyWizardEngine.maskWizardApiKey("short"))

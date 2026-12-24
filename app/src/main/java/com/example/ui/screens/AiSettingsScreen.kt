@@ -261,6 +261,9 @@ fun AiSettingsScreen(
             },
             onApplyNvidiaWizard = { key, modelId ->
                 viewModel.applyWizardNvidiaKey(key, modelId, currentAccountEmail)
+            },
+            onApplyOpenRouterWizard = { key, modelId ->
+                viewModel.applyWizardOpenRouterKey(key, modelId, currentAccountEmail)
             }
         )
 

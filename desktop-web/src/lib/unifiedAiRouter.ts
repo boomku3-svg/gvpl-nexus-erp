@@ -1,6 +1,8 @@
 import type { AiLearningRuleRecord } from '../types/erp';
 import {
+  getActiveCompatConfig,
   isNvidiaModelVisionCapable,
+  isOpenAiCompatProvider,
   loadAiProviderSettings,
   resolveNvidiaModelId,
   type AiProviderId,
@@ -88,7 +90,7 @@ export async function callUnifiedErpAgent(params: {
 }): Promise<UnifiedAgentResponse> {
   const settings = params.providerOverride || loadAiProviderSettings();
 
-  if (settings.activeProvider !== 'NVIDIA_NEMOTRON') {
+  if (!isOpenAiCompatProvider(settings.activeProvider)) {
     const res = await callGeminiErpAgent({
       apiKey: params.apiKey,
       model: params.model,
@@ -107,6 +109,10 @@ export async function callUnifiedErpAgent(params: {
       providerUsed: 'DEFAULT',
     };
   }
+
+  const activeProvider = settings.activeProvider;
+  const activeConfig = getActiveCompatConfig(settings);
+  const providerLabel = activeProvider === 'OPENROUTER' ? 'OpenRouter' : 'NVIDIA';
 
   const persona: DostPersonaOptions = params.persona || {
     vibe: 'FUNNY_DOST',
@@ -136,7 +142,7 @@ export async function callUnifiedErpAgent(params: {
 
   try {
     const streamRes = await streamNvidiaChatCompletion({
-      config: settings.nvidia,
+      config: activeConfig,
       messages,
       signal: params.signal,
       onContentDelta: params.onContentDelta,
@@ -151,16 +157,16 @@ export async function callUnifiedErpAgent(params: {
       actions: normalizeActionsForSafety(parsed.actions),
       followUps: parsed.followUps,
       modelUsed: streamRes.modelUsed,
-      providerUsed: 'NVIDIA_NEMOTRON',
+      providerUsed: activeProvider,
       reasoningContent: streamRes.reasoning || undefined,
     };
   } catch (err) {
     if (err instanceof NvidiaApiError && err.code === 'ABORTED') {
       throw err;
     }
-    const reason = err instanceof Error ? err.message : 'NVIDIA Nemotron request failed.';
-    if (settings.nvidia.autoFallbackToDefault && shouldAutoFallback(err)) {
-      const notice = `NVIDIA fallback to Default AI: ${reason}`;
+    const reason = err instanceof Error ? err.message : `${providerLabel} request failed.`;
+    if (activeConfig.autoFallbackToDefault && shouldAutoFallback(err)) {
+      const notice = `${providerLabel} fallback to Default AI: ${reason}`;
       params.onFallbackNotice?.(notice);
       const fallbackRes = await callGeminiErpAgent({
         apiKey: params.apiKey,
@@ -209,7 +215,7 @@ export async function callUnifiedScreenCopilot(params: {
 }): Promise<UnifiedAgentResponse> {
   const settings = params.providerOverride || loadAiProviderSettings();
 
-  if (settings.activeProvider !== 'NVIDIA_NEMOTRON') {
+  if (!isOpenAiCompatProvider(settings.activeProvider)) {
     const res = await callGeminiScreenCopilot({
       apiKey: params.apiKey,
       model: params.model,
@@ -231,6 +237,10 @@ export async function callUnifiedScreenCopilot(params: {
     };
   }
 
+  const activeProvider = settings.activeProvider;
+  const activeConfig = getActiveCompatConfig(settings);
+  const providerLabel = activeProvider === 'OPENROUTER' ? 'OpenRouter' : 'NVIDIA';
+
   const persona: DostPersonaOptions = params.persona
     ? { ...params.persona, languageMode: params.languageMode }
     : {
@@ -247,9 +257,9 @@ export async function callUnifiedScreenCopilot(params: {
     'SECURITY RULE: Never echo or request API keys, passwords, or internal secret tokens.',
   ].join('\n\n');
 
-  const modelId = resolveNvidiaModelId(settings.nvidia);
+  const modelId = resolveNvidiaModelId(activeConfig);
   const hasImage = Boolean(params.attachedImage?.dataBase64);
-  if (hasImage && !isNvidiaModelVisionCapable(modelId) && settings.nvidia.autoFallbackToDefault) {
+  if (hasImage && !isNvidiaModelVisionCapable(modelId) && activeConfig.autoFallbackToDefault) {
     const notice = `Selected model (${modelId}) is text-only — auto-switched this image request to Default AI.`;
     params.onFallbackNotice?.(notice);
     const fallbackRes = await callGeminiScreenCopilot({
@@ -296,7 +306,7 @@ export async function callUnifiedScreenCopilot(params: {
 
   try {
     const streamRes = await streamNvidiaChatCompletion({
-      config: settings.nvidia,
+      config: activeConfig,
       messages,
       signal: params.signal,
       onContentDelta: params.onContentDelta,
@@ -309,16 +319,16 @@ export async function callUnifiedScreenCopilot(params: {
       actions: normalizeActionsForSafety(parsed.actions),
       followUps: parsed.followUps,
       modelUsed: streamRes.modelUsed,
-      providerUsed: 'NVIDIA_NEMOTRON',
+      providerUsed: activeProvider,
       reasoningContent: streamRes.reasoning || undefined,
     };
   } catch (err) {
     if (err instanceof NvidiaApiError && err.code === 'ABORTED') {
       throw err;
     }
-    const reason = err instanceof Error ? err.message : 'NVIDIA Nemotron request failed.';
-    if (settings.nvidia.autoFallbackToDefault && shouldAutoFallback(err)) {
-      const notice = `NVIDIA fallback to Default AI: ${reason}`;
+    const reason = err instanceof Error ? err.message : `${providerLabel} request failed.`;
+    if (activeConfig.autoFallbackToDefault && shouldAutoFallback(err)) {
+      const notice = `${providerLabel} fallback to Default AI: ${reason}`;
       params.onFallbackNotice?.(notice);
       const fallbackRes = await callGeminiScreenCopilot({
         apiKey: params.apiKey,
@@ -353,7 +363,7 @@ export async function translateUnifiedAiText(params: {
   providerOverride?: AiProviderSettings;
 }): Promise<string> {
   const settings = params.providerOverride || loadAiProviderSettings();
-  if (settings.activeProvider !== 'NVIDIA_NEMOTRON') {
+  if (!isOpenAiCompatProvider(settings.activeProvider)) {
     return translateAiText({
       apiKey: params.apiKey,
       model: params.model,
@@ -361,6 +371,7 @@ export async function translateUnifiedAiText(params: {
       target: params.target,
     });
   }
+  const activeConfig = getActiveCompatConfig(settings);
   const targetDesc =
     params.target === 'ENGLISH'
       ? 'crisp, professional business English (preserving all tables, numbers, and doc IDs verbatim)'
@@ -376,7 +387,7 @@ export async function translateUnifiedAiText(params: {
 
   try {
     const out = await streamNvidiaChatCompletion({
-      config: settings.nvidia,
+      config: activeConfig,
       messages: [
         {
           role: 'system',
@@ -392,7 +403,7 @@ export async function translateUnifiedAiText(params: {
     });
     return (out.content || '').trim();
   } catch (err) {
-    if (settings.nvidia.autoFallbackToDefault && shouldAutoFallback(err)) {
+    if (activeConfig.autoFallbackToDefault && shouldAutoFallback(err)) {
       return translateAiText({
         apiKey: params.apiKey,
         model: params.model,

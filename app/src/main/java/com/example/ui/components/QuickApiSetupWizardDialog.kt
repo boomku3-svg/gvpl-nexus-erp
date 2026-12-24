@@ -66,6 +66,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.example.data.AiProviderEngine
 import com.example.data.ApiKeyWizardEngine
 import com.example.data.NvidiaProviderConfig
 import com.example.data.WizardKeyAnalysisResult
@@ -117,9 +118,12 @@ private fun copyTextToClipboard(context: Context, label: String, text: String) {
 fun QuickApiSetupWizardDialog(
     userEmail: String,
     nvidiaBaseConfig: NvidiaProviderConfig,
+    openRouterBaseConfig: NvidiaProviderConfig = AiProviderEngine.defaultOpenRouterConfig(),
+    initialProvider: WizardProviderId? = null,
     onDismiss: () -> Unit,
     onApplyGemini: (apiKey: String, model: String) -> Unit,
-    onApplyNvidia: (apiKey: String, modelId: String) -> Unit
+    onApplyNvidia: (apiKey: String, modelId: String) -> Unit,
+    onApplyOpenRouter: ((apiKey: String, modelId: String) -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
     val context = LocalContext.current
@@ -127,8 +131,8 @@ fun QuickApiSetupWizardDialog(
     val windowInfo = LocalWindowInfo.current
     val scope = rememberCoroutineScope()
 
-    var step by remember { mutableIntStateOf(0) } // 0=Pick, 1=Portal/Paste, 2=Probing, 3=Summary
-    var provider by remember { mutableStateOf<WizardProviderId?>(null) }
+    var step by remember(initialProvider) { mutableIntStateOf(if (initialProvider != null) 1 else 0) } // 0=Pick, 1=Portal/Paste, 2=Probing, 3=Summary
+    var provider by remember(initialProvider) { mutableStateOf(initialProvider) }
     var manualKey by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
     var inputHint by remember { mutableStateOf<String?>(null) }
@@ -177,19 +181,21 @@ fun QuickApiSetupWizardDialog(
         step = 2
         isProbing = true
         analysisResult = null
-        progressText = if (targetProvider == WizardProviderId.GEMINI) {
-            "Checking Google AI Studio key & available Gemini models..."
-        } else {
-            "Probing NVIDIA Nemotron 3 Ultra 550B..."
+        progressText = when (targetProvider) {
+            WizardProviderId.GEMINI -> "Checking Google AI Studio key & available Gemini models..."
+            WizardProviderId.OPENROUTER -> "Probing OpenRouter Free (Nemotron 3 Ultra 550B)..."
+            WizardProviderId.NVIDIA_NEMOTRON -> "Probing NVIDIA Nemotron 3 Ultra 550B..."
         }
 
         scope.launch {
-            val res = if (targetProvider == WizardProviderId.GEMINI) {
-                ApiKeyWizardEngine.analyzeGeminiKey(detected.sanitized) { status ->
+            val res = when (targetProvider) {
+                WizardProviderId.GEMINI -> ApiKeyWizardEngine.analyzeGeminiKey(detected.sanitized) { status ->
                     progressText = status
                 }
-            } else {
-                ApiKeyWizardEngine.analyzeNvidiaKey(detected.sanitized, nvidiaBaseConfig) { status ->
+                WizardProviderId.OPENROUTER -> ApiKeyWizardEngine.analyzeOpenRouterKey(detected.sanitized, openRouterBaseConfig) { status ->
+                    progressText = status
+                }
+                WizardProviderId.NVIDIA_NEMOTRON -> ApiKeyWizardEngine.analyzeNvidiaKey(detected.sanitized, nvidiaBaseConfig) { status ->
                     progressText = status
                 }
             }
@@ -460,6 +466,26 @@ fun QuickApiSetupWizardDialog(
                                         step = 1
                                     }
                                 )
+
+                                WizardProviderCard(
+                                    title = "OpenRouter Free (Ultra 550B)",
+                                    subtitle = "openrouter.ai/keys",
+                                    description = "Free Nemotron 3 Ultra 550B access with an isolated key slot that preserves NVIDIA & Gemini keys.",
+                                    badge = "FREE ULTRA",
+                                    accentColor = t.infoInk,
+                                    bgColor = t.infoBg,
+                                    icon = GvplIcons.GlobeWorld,
+                                    testTag = "wizard_select_openrouter",
+                                    onClick = {
+                                        provider = WizardProviderId.OPENROUTER
+                                        manualKey = ""
+                                        inputHint = null
+                                        mismatchTarget = null
+                                        portalLaunched = false
+                                        lastAutoProbedKey = ""
+                                        step = 1
+                                    }
+                                )
                             }
 
                             1 -> {
@@ -477,8 +503,12 @@ fun QuickApiSetupWizardDialog(
                                             Text("Change Provider")
                                         }
                                         StatusBadge(
-                                            label = if (p == WizardProviderId.GEMINI) "GEMINI" else "NVIDIA",
-                                            tone = if (p == WizardProviderId.GEMINI) BadgeTone.INFO else BadgeTone.SUCCESS
+                                            label = when (p) {
+                                                WizardProviderId.GEMINI -> "GEMINI"
+                                                WizardProviderId.OPENROUTER -> "OPENROUTER"
+                                                WizardProviderId.NVIDIA_NEMOTRON -> "NVIDIA"
+                                            },
+                                            tone = if (p == WizardProviderId.NVIDIA_NEMOTRON) BadgeTone.SUCCESS else BadgeTone.INFO
                                         )
                                     }
 
@@ -499,15 +529,21 @@ fun QuickApiSetupWizardDialog(
                                                 color = t.textPrimary
                                             )
                                             Text(
-                                                text = "1. Open ${if (p == WizardProviderId.GEMINI) "Google AI Studio" else "NVIDIA Build"} in Chrome Custom Tabs and sign in with $displayEmail.",
+                                                text = "1. Open ${
+                                                    when (p) {
+                                                        WizardProviderId.GEMINI -> "Google AI Studio"
+                                                        WizardProviderId.OPENROUTER -> "OpenRouter Keys"
+                                                        WizardProviderId.NVIDIA_NEMOTRON -> "NVIDIA Build"
+                                                    }
+                                                } in Chrome Custom Tabs and sign in with $displayEmail.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = t.textSecondary
                                             )
                                             Text(
-                                                text = if (p == WizardProviderId.GEMINI) {
-                                                    "2. Tap Create API Key and copy the key starting with AIza."
-                                                } else {
-                                                    "2. Generate a key from API Keys and copy the key starting with nvapi-."
+                                                text = when (p) {
+                                                    WizardProviderId.GEMINI -> "2. Tap Create API Key and copy the key starting with AIza."
+                                                    WizardProviderId.OPENROUTER -> "2. Tap Create Key and copy the key starting with sk-or-."
+                                                    WizardProviderId.NVIDIA_NEMOTRON -> "2. Generate a key from API Keys and copy the key starting with nvapi-."
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = t.textSecondary
@@ -531,7 +567,11 @@ fun QuickApiSetupWizardDialog(
                                             .testTag("wizard_launch_portal_btn"),
                                         shape = RoundedCornerShape(10.dp),
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (p == WizardProviderId.NVIDIA_NEMOTRON) t.successInk else t.accentPrimary
+                                            containerColor = when (p) {
+                                                WizardProviderId.NVIDIA_NEMOTRON -> t.successInk
+                                                WizardProviderId.OPENROUTER -> t.infoInk
+                                                WizardProviderId.GEMINI -> t.accentPrimary
+                                            }
                                         )
                                     ) {
                                         Icon(
@@ -541,7 +581,13 @@ fun QuickApiSetupWizardDialog(
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = "Open ${if (p == WizardProviderId.GEMINI) "Google AI Studio" else "NVIDIA Build"} Portal"
+                                            text = "Open ${
+                                                when (p) {
+                                                    WizardProviderId.GEMINI -> "Google AI Studio"
+                                                    WizardProviderId.OPENROUTER -> "OpenRouter"
+                                                    WizardProviderId.NVIDIA_NEMOTRON -> "NVIDIA Build"
+                                                }
+                                            } Portal"
                                         )
                                     }
 
@@ -580,7 +626,13 @@ fun QuickApiSetupWizardDialog(
                                         },
                                         label = { Text("Or Paste API Key Manually") },
                                         placeholder = {
-                                            Text(if (p == WizardProviderId.GEMINI) "AIzaSy..." else "nvapi-...")
+                                            Text(
+                                                when (p) {
+                                                    WizardProviderId.GEMINI -> "AIzaSy..."
+                                                    WizardProviderId.OPENROUTER -> "sk-or-v1-..."
+                                                    WizardProviderId.NVIDIA_NEMOTRON -> "nvapi-..."
+                                                }
+                                            )
                                         },
                                         singleLine = true,
                                         visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -832,10 +884,10 @@ fun QuickApiSetupWizardDialog(
                                                         modifier = Modifier.testTag("wizard_model_dropdown")
                                                     )
                                                     Text(
-                                                        text = if (res.provider == WizardProviderId.GEMINI) {
-                                                            "Applying saves this key to your account slot, switches Key Preference to Personal Key, and activates Default AI."
-                                                        } else {
-                                                            "Applying saves this key to your account slot, activates NVIDIA Nemotron, and keeps Auto-Fallback to Default AI enabled."
+                                                        text = when (res.provider) {
+                                                            WizardProviderId.GEMINI -> "Applying saves this key to your account slot, switches Key Preference to Personal Key, and activates Default AI."
+                                                            WizardProviderId.OPENROUTER -> "Applying saves this key to its separate OpenRouter account slot (leaving NVIDIA & Gemini untouched), activates OpenRouter Free, and keeps Auto-Fallback enabled."
+                                                            WizardProviderId.NVIDIA_NEMOTRON -> "Applying saves this key to your account slot, activates NVIDIA Nemotron, and keeps Auto-Fallback to Default AI enabled."
                                                         },
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = t.textSecondary
@@ -863,10 +915,10 @@ fun QuickApiSetupWizardDialog(
                                             Button(
                                                 onClick = {
                                                     val chosenModel = selectedModel.ifBlank { res.recommendedModel }
-                                                    if (res.provider == WizardProviderId.GEMINI) {
-                                                        onApplyGemini(res.sanitizedKey, chosenModel)
-                                                    } else {
-                                                        onApplyNvidia(res.sanitizedKey, chosenModel)
+                                                    when (res.provider) {
+                                                        WizardProviderId.GEMINI -> onApplyGemini(res.sanitizedKey, chosenModel)
+                                                        WizardProviderId.OPENROUTER -> onApplyOpenRouter?.invoke(res.sanitizedKey, chosenModel)
+                                                        WizardProviderId.NVIDIA_NEMOTRON -> onApplyNvidia(res.sanitizedKey, chosenModel)
                                                     }
                                                     onDismiss()
                                                 },
@@ -954,7 +1006,7 @@ private fun WizardProviderCard(
                     )
                     StatusBadge(
                         label = badge,
-                        tone = if (badge == "GEMINI") BadgeTone.INFO else BadgeTone.SUCCESS
+                        tone = if (badge == "NVIDIA NIM") BadgeTone.SUCCESS else BadgeTone.INFO
                     )
                 }
                 Text(

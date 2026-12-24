@@ -7346,10 +7346,12 @@ class ErpViewModel(
     fun switchAiProvider(provider: AiProviderId) {
         viewModelScope.launch {
             aiProviderRepository.saveActiveProvider(provider)
-            val label = if (provider == AiProviderId.NVIDIA_NEMOTRON) {
-                "NVIDIA Nemotron (${AiProviderEngine.getShortModelLabel(aiProviderSettings.value.nvidia)})"
-            } else {
-                "Existing Default AI"
+            val label = when (provider) {
+                AiProviderId.NVIDIA_NEMOTRON ->
+                    "NVIDIA Nemotron (${AiProviderEngine.getShortModelLabel(aiProviderSettings.value.nvidia)})"
+                AiProviderId.OPENROUTER ->
+                    "OpenRouter (${AiProviderEngine.getShortModelLabel(aiProviderSettings.value.openRouter)})"
+                AiProviderId.DEFAULT -> "Existing Default AI"
             }
             showMessage("Active AI switched to $label")
         }
@@ -7401,10 +7403,11 @@ class ErpViewModel(
         userEmail: String
     ) {
         viewModelScope.launch {
-            val cleanModel = modelId.trim().ifBlank { AiProviderEngine.MODEL_PRESETS.first().id }
+            val cleanModel = modelId.trim().ifBlank { AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID }
             val isPreset = AiProviderEngine.MODEL_PRESETS.any { it.id == cleanModel }
-            val currentNvidia = aiProviderSettings.value.nvidia
-            val next = AiProviderSettings(
+            val current = aiProviderSettings.value
+            val currentNvidia = current.nvidia
+            val next = current.copy(
                 activeProvider = AiProviderId.NVIDIA_NEMOTRON,
                 nvidia = currentNvidia.copy(
                     baseUrl = currentNvidia.baseUrl.ifBlank { AiProviderEngine.DEFAULT_BASE_URL },
@@ -7417,6 +7420,32 @@ class ErpViewModel(
             aiProviderRepository.saveSettings(next)
             val acct = userEmail.trim().ifBlank { "current user" }
             showMessage("NVIDIA Nemotron activated for $acct")
+        }
+    }
+
+    fun applyWizardOpenRouterKey(
+        apiKey: String,
+        modelId: String,
+        userEmail: String
+    ) {
+        viewModelScope.launch {
+            val cleanModel = modelId.trim().ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_MODEL }
+            val isPreset = AiProviderEngine.OPENROUTER_MODEL_PRESETS.any { it.id == cleanModel }
+            val current = aiProviderSettings.value
+            val currentOr = current.openRouter
+            val next = current.copy(
+                activeProvider = AiProviderId.OPENROUTER,
+                openRouter = currentOr.copy(
+                    baseUrl = currentOr.baseUrl.ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL },
+                    apiKey = apiKey.trim(),
+                    modelSelection = if (isPreset) cleanModel else AiProviderEngine.CUSTOM_MODEL_KEY,
+                    customModelId = if (isPreset) currentOr.customModelId else cleanModel,
+                    autoFallbackToDefault = true
+                )
+            )
+            aiProviderRepository.saveSettings(next)
+            val acct = userEmail.trim().ifBlank { "current user" }
+            showMessage("OpenRouter Free Ultra activated for $acct")
         }
     }
 
@@ -7528,7 +7557,10 @@ class ErpViewModel(
                 destination = _activeDestination.value
             )
 
-            val result: Result<AgentResponse> = if (providerSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) {
+            val result: Result<AgentResponse> = if (providerSettings.isOpenAiCompatActive()) {
+                val activeProvider = providerSettings.activeProvider
+                val activeConfig = providerSettings.activeCompatConfig()
+                val providerLabel = if (activeProvider == AiProviderId.OPENROUTER) "OpenRouter" else "NVIDIA"
                 val systemPrompt = buildString {
                     append(
                         aiRepository.buildSystemInstruction(
@@ -7558,7 +7590,7 @@ class ErpViewModel(
                         text = "$overrideHdr\n\nLIVE ERP SNAPSHOT:\n$erpSnapshotText\n\nOPERATIONAL REQUEST:\n$clean"
                     )
                 val nvRes = aiProviderRepository.streamChatCompletion(
-                    config = providerSettings.nvidia,
+                    config = activeConfig,
                     messages = msgs,
                     onContentDelta = { _, fullContent ->
                         _aiStreamingText.value = aiRepository.stripStructuredTagsForStreaming(fullContent)
@@ -7581,7 +7613,7 @@ class ErpViewModel(
                             modelUsed = nvOk.modelUsed,
                             followUps = followUps,
                             reasoningContent = nvOk.reasoning,
-                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                            providerUsed = activeProvider.name
                         )
                     )
                 } else {
@@ -7589,8 +7621,8 @@ class ErpViewModel(
                     val isAborted = nvErr is NvidiaApiException && nvErr.code == NvidiaErrorCode.ABORTED
                     if (isAborted) {
                         Result.failure(nvErr!!)
-                    } else if (providerSettings.nvidia.autoFallbackToDefault) {
-                        val notice = "NVIDIA fallback to Default AI: ${nvErr?.message ?: "Request failed"}"
+                    } else if (activeConfig.autoFallbackToDefault) {
+                        val notice = "$providerLabel fallback to Default AI: ${nvErr?.message ?: "Request failed"}"
                         _aiStreamingReasoning.value = null
                         _aiStreamingText.value = null
                         aiRepository.streamAgentResponse(
@@ -7613,7 +7645,7 @@ class ErpViewModel(
                             )
                         }
                     } else {
-                        Result.failure(nvErr ?: IllegalStateException("NVIDIA Nemotron request failed."))
+                        Result.failure(nvErr ?: IllegalStateException("$providerLabel request failed."))
                     }
                 }
             } else {
@@ -7655,24 +7687,27 @@ class ErpViewModel(
                     )
                 },
                 onFailure = { err ->
+                    val compatCfg = providerSettings.activeCompatConfig()
+                    val compatProv = providerSettings.activeProvider
+                    val compatLabel = if (compatProv == AiProviderId.OPENROUTER) "OpenRouter" else "NVIDIA Nemotron"
                     if (err is NvidiaApiException && err.code == NvidiaErrorCode.ABORTED) {
                         AiChatMessage(
                             id = "a_asst_${System.currentTimeMillis()}",
                             isUser = false,
                             content = "Generation stopped by user.",
                             timestamp = replyTime,
-                            modelUsed = AiProviderEngine.resolveModelId(providerSettings.nvidia),
-                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                            modelUsed = AiProviderEngine.resolveModelId(compatCfg),
+                            providerUsed = compatProv.name
                         )
-                    } else if (providerSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON && !providerSettings.nvidia.autoFallbackToDefault) {
+                    } else if (providerSettings.isOpenAiCompatActive() && !compatCfg.autoFallbackToDefault) {
                         AiChatMessage(
                             id = "a_asst_${System.currentTimeMillis()}",
                             isUser = false,
-                            content = err.message ?: "NVIDIA Nemotron request failed.",
+                            content = err.message ?: "$compatLabel request failed.",
                             timestamp = replyTime,
-                            modelUsed = AiProviderEngine.resolveModelId(providerSettings.nvidia),
+                            modelUsed = AiProviderEngine.resolveModelId(compatCfg),
                             fallbackReason = "Auto-Fallback disabled in AI Provider Settings.",
-                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                            providerUsed = compatProv.name
                         )
                     } else {
                         val offline = OfflineErpBrain.generateOfflineBrainReply(offlineInput)
@@ -7857,11 +7892,14 @@ class ErpViewModel(
                 destination = _activeDestination.value
             )
 
-            val result: Result<AgentResponse> = if (providerSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON) {
-                val modelId = AiProviderEngine.resolveModelId(providerSettings.nvidia)
+            val result: Result<AgentResponse> = if (providerSettings.isOpenAiCompatActive()) {
+                val activeProvider = providerSettings.activeProvider
+                val activeConfig = providerSettings.activeCompatConfig()
+                val providerLabel = if (activeProvider == AiProviderId.OPENROUTER) "OpenRouter" else "NVIDIA"
+                val modelId = AiProviderEngine.resolveModelId(activeConfig)
                 val wantsVisionFallback = attachedBitmap != null &&
                     !AiProviderEngine.isModelVisionCapable(modelId) &&
-                    providerSettings.nvidia.autoFallbackToDefault
+                    activeConfig.autoFallbackToDefault
                 if (wantsVisionFallback) {
                     val notice = "Selected model ($modelId) is text-only — auto-switched this image request to Default AI."
                     aiRepository.streamScreenCopilotResponse(
@@ -7913,7 +7951,7 @@ class ErpViewModel(
                         histMsgs +
                         NvidiaChatMessage(role = "user", text = userText, imageDataUrl = imgUrl)
                     val nvRes = aiProviderRepository.streamChatCompletion(
-                        config = providerSettings.nvidia,
+                        config = activeConfig,
                         messages = msgs,
                         onContentDelta = { _, fullContent ->
                             _screenCopilotStreamingText.value = aiRepository.stripStructuredTagsForStreaming(fullContent)
@@ -7936,7 +7974,7 @@ class ErpViewModel(
                                 modelUsed = nvOk.modelUsed,
                                 followUps = followUps,
                                 reasoningContent = nvOk.reasoning,
-                                providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                                providerUsed = activeProvider.name
                             )
                         )
                     } else {
@@ -7944,8 +7982,8 @@ class ErpViewModel(
                         val isAborted = nvErr is NvidiaApiException && nvErr.code == NvidiaErrorCode.ABORTED
                         if (isAborted) {
                             Result.failure(nvErr!!)
-                        } else if (providerSettings.nvidia.autoFallbackToDefault) {
-                            val notice = "NVIDIA fallback to Default AI: ${nvErr?.message ?: "Request failed"}"
+                        } else if (activeConfig.autoFallbackToDefault) {
+                            val notice = "$providerLabel fallback to Default AI: ${nvErr?.message ?: "Request failed"}"
                             _screenCopilotStreamingReasoning.value = null
                             _screenCopilotStreamingText.value = null
                             aiRepository.streamScreenCopilotResponse(
@@ -7970,7 +8008,7 @@ class ErpViewModel(
                                 )
                             }
                         } else {
-                            Result.failure(nvErr ?: IllegalStateException("NVIDIA Nemotron request failed."))
+                            Result.failure(nvErr ?: IllegalStateException("$providerLabel request failed."))
                         }
                     }
                 }
@@ -8018,6 +8056,9 @@ class ErpViewModel(
                     )
                 },
                 onFailure = { err ->
+                    val compatCfg = providerSettings.activeCompatConfig()
+                    val compatProv = providerSettings.activeProvider
+                    val compatLabel = if (compatProv == AiProviderId.OPENROUTER) "OpenRouter" else "NVIDIA Nemotron"
                     if (err is NvidiaApiException && err.code == NvidiaErrorCode.ABORTED) {
                         ScreenCopilotMessage(
                             id = "a_${System.currentTimeMillis()}",
@@ -8026,20 +8067,20 @@ class ErpViewModel(
                             timestamp = replyTime,
                             screenTitle = snapshot.screenTitle,
                             questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
-                            modelUsed = AiProviderEngine.resolveModelId(providerSettings.nvidia),
-                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                            modelUsed = AiProviderEngine.resolveModelId(compatCfg),
+                            providerUsed = compatProv.name
                         )
-                    } else if (providerSettings.activeProvider == AiProviderId.NVIDIA_NEMOTRON && !providerSettings.nvidia.autoFallbackToDefault) {
+                    } else if (providerSettings.isOpenAiCompatActive() && !compatCfg.autoFallbackToDefault) {
                         ScreenCopilotMessage(
                             id = "a_${System.currentTimeMillis()}",
                             isUser = false,
-                            content = "NVIDIA Nemotron error: ${err.message ?: "Request failed."}\n\nAuto-Fallback to Default AI is turned off in Settings.",
+                            content = "$compatLabel error: ${err.message ?: "Request failed."}\n\nAuto-Fallback to Default AI is turned off in Settings.",
                             timestamp = replyTime,
                             screenTitle = snapshot.screenTitle,
                             questionAsked = if (isAutoAnalysis) "Auto Screen Analysis" else clean,
-                            modelUsed = AiProviderEngine.resolveModelId(providerSettings.nvidia),
+                            modelUsed = AiProviderEngine.resolveModelId(compatCfg),
                             isError = true,
-                            providerUsed = AiProviderId.NVIDIA_NEMOTRON.name
+                            providerUsed = compatProv.name
                         )
                     } else {
                         val offline = OfflineErpBrain.generateOfflineBrainReply(offlineInput)
