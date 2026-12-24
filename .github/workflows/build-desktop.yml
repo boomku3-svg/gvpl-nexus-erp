@@ -321,7 +321,7 @@ jobs:
           [ -n "$LIN_APP" ] && cp "$LIN_APP" "GVPL-Nexus-ERP-linux-x64.AppImage"
           [ -n "$LIN_DEB" ] && cp "$LIN_DEB" "GVPL-Nexus-ERP-linux-x64.deb"
 
-          COMMIT_MSG=$(git log -1 --pretty=%s | sed 's/"/\\"/g')
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '\n\r' ' ' | sed 's/\\/\\\\/g; s/"/\\"/g')
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
           cat > desktop-update-manifest.json <<EOF
@@ -341,6 +341,7 @@ jobs:
             "androidApkUrl": "${ANDROID_BASE}/GVPL-Nexus-ERP.apk"
           }
           EOF
+          node -e 'JSON.parse(require("fs").readFileSync("desktop-update-manifest.json", "utf8"))'
 
       - name: Upload Desktop & Web files to GitHub Release (desktop-latest)
         env:

@@ -37,7 +37,7 @@ class UpdateCheckJobService : JobService() {
                 )
                 result.onSuccess { release ->
                     settingsRepo.update { it.copy(lastCheckedTimestamp = GitHubUpdater.nowTimestamp()) }
-                    if (release.versionCode > BuildConfig.VERSION_CODE &&
+                    if (GitHubUpdater.isReleaseNewerThanInstalled(release) &&
                         release.versionCode > settings.lastNotifiedVersionCode
                     ) {
                         val notified = GitHubUpdater.showUpdateAvailableNotification(appContext, release)

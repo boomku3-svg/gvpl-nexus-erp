@@ -37,6 +37,57 @@ class AppSettingsEngineTest {
     }
 
     @Test
+    fun verifyBestChecksum_prefersSha256AndSupportsSha1Fallback() {
+        val sha1 = "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"
+        val sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
+        val bothMatch = AppSettingsEngine.verifyBestChecksum(
+            expectedSha256 = " $sha256 \n".uppercase(),
+            actualSha256 = sha256,
+            expectedSha1 = sha1,
+            actualSha1 = sha1
+        )
+        assertEquals(ChecksumVerifyResult.MATCH, bothMatch.status)
+        assertEquals(com.example.data.ChecksumAlgorithm.SHA256, bothMatch.algorithm)
+
+        val sha256Mismatch = AppSettingsEngine.verifyBestChecksum(
+            expectedSha256 = sha256,
+            actualSha256 = "0".repeat(64),
+            expectedSha1 = sha1,
+            actualSha1 = sha1
+        )
+        assertEquals(ChecksumVerifyResult.MISMATCH, sha256Mismatch.status)
+        assertEquals(com.example.data.ChecksumAlgorithm.SHA256, sha256Mismatch.algorithm)
+
+        val sha1Fallback = AppSettingsEngine.verifyBestChecksum(
+            expectedSha256 = "",
+            actualSha256 = "",
+            expectedSha1 = " $sha1 ".uppercase(),
+            actualSha1 = sha1
+        )
+        assertEquals(ChecksumVerifyResult.MATCH, sha1Fallback.status)
+        assertEquals(com.example.data.ChecksumAlgorithm.SHA1, sha1Fallback.algorithm)
+
+        val skipped = AppSettingsEngine.verifyBestChecksum("", "", "", "")
+        assertEquals(ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH, skipped.status)
+        assertEquals(com.example.data.ChecksumAlgorithm.NONE, skipped.algorithm)
+    }
+
+    @Test
+    fun hasZipMagicHeader_andReleaseVersionComparison() {
+        assertTrue(AppSettingsEngine.hasZipMagicHeader(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14)))
+        assertFalse(AppSettingsEngine.hasZipMagicHeader("<!DOCTYPE html>".toByteArray()))
+        assertFalse(AppSettingsEngine.hasZipMagicHeader(byteArrayOf(0x50, 0x4B)))
+
+        assertTrue(AppSettingsEngine.isReleaseNewer(3070, "3.0.70", 3068, "3.0.68"))
+        assertFalse(AppSettingsEngine.isReleaseNewer(3070, "3.0.70", 3070, "3.0.70"))
+        assertFalse(AppSettingsEngine.isReleaseNewer(3068, "3.0.68", 3070, "3.0.70"))
+        // API fallback without Build NNN uses semantic version comparison
+        assertTrue(AppSettingsEngine.isReleaseNewer(0, "3.0.70", 3068, "3.0.68"))
+        assertFalse(AppSettingsEngine.isReleaseNewer(0, "3.0.68", 3068, "3.0.68"))
+    }
+
+    @Test
     fun shouldShowUpdate_respectsSkipOnlyForBackgroundChecks() {
         assertFalse(AppSettingsEngine.shouldShowUpdate(remoteVersionCode = 10, currentVersionCode = 10, skippedVersionCode = 0, manualOrNotification = true))
         assertFalse(AppSettingsEngine.shouldShowUpdate(remoteVersionCode = 11, currentVersionCode = 10, skippedVersionCode = 11, manualOrNotification = false))

@@ -234,8 +234,10 @@ fun InAppUpdateModalDialog(
                             ) {
                                 StatusBadge(label = "DOWNLOAD COMPLETE", tone = BadgeTone.SUCCESS)
                                 when (state.checksumStatus) {
-                                    ChecksumVerifyResult.MATCH ->
-                                        StatusBadge(label = "CHECKSUM OK", tone = BadgeTone.SUCCESS)
+                                    ChecksumVerifyResult.MATCH -> {
+                                        val algo = state.checksumAlgorithm.label.takeIf { it != "NONE" } ?: "CHECKSUM"
+                                        StatusBadge(label = "$algo OK", tone = BadgeTone.SUCCESS)
+                                    }
                                     ChecksumVerifyResult.MISMATCH ->
                                         StatusBadge(label = "CHECKSUM MISMATCH", tone = BadgeTone.DANGER)
                                     ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH ->
@@ -280,12 +282,19 @@ fun InAppUpdateModalDialog(
                             if (state.release != null) {
                                 OutlinedButton(
                                     onClick = {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(state.release.releasePageUrl))
-                                        context.startActivity(intent)
+                                        runCatching {
+                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(state.release.releasePageUrl)).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            if (intent.resolveActivity(context.packageManager) != null) {
+                                                context.startActivity(intent)
+                                            }
+                                        }
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 48.dp),
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_open_browser_btn"),
                                     shape = RoundedCornerShape(6.dp),
                                     border = BorderStroke(1.dp, t.accentPrimary)
                                 ) {

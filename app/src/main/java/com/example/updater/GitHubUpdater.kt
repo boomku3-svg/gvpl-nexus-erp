@@ -19,22 +19,28 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
+import com.example.data.ApkChecksumVerification
 import com.example.data.AppSettingsEngine
+import com.example.data.ChecksumAlgorithm
 import com.example.data.ChecksumVerifyResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import java.io.FileInputStream
-import java.security.MessageDigest
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,6 +52,7 @@ const val EXTRA_UPDATE_VERSION_CODE = "gvpl_update_version_code"
 private const val UPDATE_CHANNEL_ID = "gvpl_app_updates"
 private const val UPDATE_NOTIFICATION_ID = 9021
 private const val UPDATE_JOB_ID = 9022
+private const val TAG = "Updater"
 
 data class ReleaseUpdateInfo(
     val versionCode: Int,
@@ -55,7 +62,9 @@ data class ReleaseUpdateInfo(
     val sizeBytes: Long = 0L,
     val releaseNotes: String = "",
     val publishedAt: String = "",
-    val sha1: String = ""
+    val sha1: String = "",
+    val sha256: String = "",
+    val signingCertSha1: String = ""
 )
 
 sealed interface UpdateUiState {
@@ -77,7 +86,8 @@ sealed interface UpdateUiState {
         val release: ReleaseUpdateInfo,
         val apkFile: File,
         val needsPermissionPrompt: Boolean = false,
-        val checksumStatus: ChecksumVerifyResult = ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH
+        val checksumStatus: ChecksumVerifyResult = ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH,
+        val checksumAlgorithm: ChecksumAlgorithm = ChecksumAlgorithm.NONE
     ) : UpdateUiState
     data class Error(
         val message: String,
@@ -92,14 +102,22 @@ enum class ApkInstallResult {
     FAILED
 }
 
+data class ApkDownloadFailure(
+    val userMessage: String,
+    val httpCode: Int = 0
+)
+
 object GitHubUpdater {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.MINUTES)
             .followRedirects(true)
             .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -113,55 +131,112 @@ object GitHubUpdater {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
+    fun canInstallUnknownApps(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+    }
+
+    private suspend fun executeWithRetry(
+        request: Request,
+        maxAttempts: Int = 3
+    ): Response {
+        var lastError: IOException? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                val resp = client.newCall(request).execute()
+                if (resp.code in setOf(429, 500, 502, 503, 504) && attempt < maxAttempts) {
+                    val code = resp.code
+                    resp.close()
+                    Log.w(TAG, "Transient HTTP $code on ${request.url.encodedPath} (attempt $attempt/$maxAttempts)")
+                    delay(700L * attempt)
+                    continue
+                }
+                return resp
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < maxAttempts) {
+                    Log.w(TAG, "Network error on attempt $attempt/$maxAttempts: ${e.message}")
+                    delay(700L * attempt)
+                }
+            }
+        }
+        throw lastError ?: IOException("Network request failed after $maxAttempts attempts")
+    }
+
+    private fun parseManifestJson(
+        body: String,
+        owner: String,
+        repo: String,
+        releasePageUrl: String
+    ): ReleaseUpdateInfo? {
+        if (!body.trimStart().startsWith("{")) return null
+        val json = JSONObject(body)
+        val verCode = json.optInt("versionCode", 0)
+        val verName = json.optString("versionName", "3.0.0").trim()
+        val rawApkUrl = json.optString(
+            "apkUrl",
+            "https://github.com/$owner/$repo/releases/download/latest/GVPL-Nexus-ERP.apk"
+        ).trim()
+        val apkUrl = if (rawApkUrl.startsWith("https://", ignoreCase = true)) {
+            rawApkUrl
+        } else {
+            "https://github.com/$owner/$repo/releases/download/latest/GVPL-Nexus-ERP.apk"
+        }
+        if (verCode <= 0 && verName.isBlank()) return null
+        return ReleaseUpdateInfo(
+            versionCode = verCode,
+            versionName = verName.ifBlank { "3.0.0" },
+            apkUrl = apkUrl,
+            releasePageUrl = releasePageUrl,
+            sizeBytes = json.optLong("sizeBytes", 0L).coerceAtLeast(0L),
+            releaseNotes = json.optString("releaseNotes", "Latest GVPL Nexus ERP release."),
+            publishedAt = json.optString("publishedAt", ""),
+            sha1 = AppSettingsEngine.normalizeHexHash(json.optString("sha1", "")),
+            sha256 = AppSettingsEngine.normalizeHexHash(json.optString("sha256", "")),
+            signingCertSha1 = json.optString("signingCertSha1", "").trim()
+        )
+    }
+
     suspend fun fetchLatestRelease(
         repoOwner: String,
         repoName: String
     ): Result<ReleaseUpdateInfo> = withContext(Dispatchers.IO) {
-        val owner = repoOwner.trim().ifBlank { "boomku3-svg" }
-        val repo = repoName.trim().ifBlank { "gvpl-nexus-erp" }
+        val owner = repoOwner.trim().ifBlank { AppSettingsEngine.DEFAULT_GITHUB_OWNER }
+        val repo = repoName.trim().ifBlank { AppSettingsEngine.DEFAULT_GITHUB_REPO }
         val releasePageUrl = "https://github.com/$owner/$repo/releases/tag/latest"
+        val cacheBuster = System.currentTimeMillis()
 
-        // 1. Try fast static update-manifest.json directly from GitHub Releases (no API rate limit)
+        // 1. Try static update-manifest.json with cache-busting query & no-cache headers
         try {
-            val manifestUrl = "https://github.com/$owner/$repo/releases/download/latest/update-manifest.json"
+            val manifestUrl = "https://github.com/$owner/$repo/releases/download/latest/update-manifest.json?t=$cacheBuster"
             val req = Request.Builder()
                 .url(manifestUrl)
                 .header("Accept", "application/json")
-                .header("Cache-Control", "no-cache")
+                .header("Cache-Control", "no-cache, no-store, max-age=0")
+                .header("Pragma", "no-cache")
                 .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
                 .build()
-            client.newCall(req).execute().use { resp ->
+            executeWithRetry(req, maxAttempts = 2).use { resp ->
                 if (resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty()
-                    if (body.trimStart().startsWith("{")) {
-                        val json = JSONObject(body)
-                        val verCode = json.optInt("versionCode", 0)
-                        val verName = json.optString("versionName", "3.0.0")
-                        val apkUrl = json.optString(
-                            "apkUrl",
-                            "https://github.com/$owner/$repo/releases/download/latest/GVPL-Nexus-ERP.apk"
-                        )
-                        if (verCode > 0 && apkUrl.isNotBlank()) {
-                            return@withContext Result.success(
-                                ReleaseUpdateInfo(
-                                    versionCode = verCode,
-                                    versionName = verName,
-                                    apkUrl = apkUrl,
-                                    releasePageUrl = releasePageUrl,
-                                    sizeBytes = json.optLong("sizeBytes", 0L),
-                                    releaseNotes = json.optString("releaseNotes", "Latest GVPL Nexus ERP release."),
-                                    publishedAt = json.optString("publishedAt", ""),
-                                    sha1 = json.optString("sha1", "")
-                                )
-                            )
-                        }
+                    val parsed = parseManifestJson(body, owner, repo, releasePageUrl)
+                    if (parsed != null) {
+                        return@withContext Result.success(parsed)
                     }
+                    Log.w(TAG, "Manifest JSON invalid or incomplete (HTTP ${resp.code})")
+                } else {
+                    Log.w(TAG, "Manifest direct fetch returned HTTP ${resp.code}")
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("Updater", "Manifest direct fetch fallback to GitHub API: ${e.message}")
+            Log.w(TAG, "Manifest direct fetch fallback to GitHub API: ${e.message}")
         }
 
         // 2. Fallback to GitHub public Releases API (pinned to Android 'latest' tag)
@@ -170,9 +245,10 @@ object GitHubUpdater {
             val req = Request.Builder()
                 .url(apiUrl)
                 .header("Accept", "application/vnd.github+json")
+                .header("Cache-Control", "no-cache")
                 .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
                 .build()
-            client.newCall(req).execute().use { resp ->
+            executeWithRetry(req, maxAttempts = 2).use { resp ->
                 if (!resp.isSuccessful) {
                     val hint = if (resp.code == 404) {
                         "No public GitHub release found for $owner/$repo. Ensure the repository is public and GitHub Actions published a release."
@@ -190,34 +266,65 @@ object GitHubUpdater {
 
                 var apkUrl = "https://github.com/$owner/$repo/releases/download/latest/GVPL-Nexus-ERP.apk"
                 var apkSize = 0L
+                var apiSha256 = ""
+                var manifestAssetUrl = ""
+
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val asset = assets.getJSONObject(i)
                         val name = asset.optString("name")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = asset.optString("browser_download_url", apkUrl)
-                            apkSize = asset.optLong("size", 0L)
-                            break
+                        val dlUrl = asset.optString("browser_download_url", "")
+                        if (name.equals("update-manifest.json", ignoreCase = true) && dlUrl.isNotBlank()) {
+                            manifestAssetUrl = dlUrl
+                        } else if (name.equals("GVPL-Nexus-ERP.apk", ignoreCase = true) ||
+                            (name.endsWith(".apk", ignoreCase = true) && apkSize == 0L)
+                        ) {
+                            if (dlUrl.isNotBlank()) apkUrl = dlUrl
+                            apkSize = asset.optLong("size", 0L).coerceAtLeast(0L)
+                            val rawDigest = asset.optString("digest", "")
+                            if (rawDigest.startsWith("sha256:", ignoreCase = true)) {
+                                apiSha256 = AppSettingsEngine.normalizeHexHash(rawDigest.removePrefix("sha256:"))
+                            }
                         }
                     }
                 }
 
-                // Parse Build NNN from notes if present
+                // If API listed update-manifest.json URL explicitly, attempt fetching it cleanly
+                if (manifestAssetUrl.isNotBlank()) {
+                    runCatching {
+                        val mReq = Request.Builder()
+                            .url("$manifestAssetUrl?t=$cacheBuster")
+                            .header("Accept", "application/json")
+                            .header("Cache-Control", "no-cache, no-store")
+                            .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
+                            .build()
+                        executeWithRetry(mReq, maxAttempts = 2).use { mResp ->
+                            if (mResp.isSuccessful) {
+                                parseManifestJson(mResp.body?.string().orEmpty(), owner, repo, htmlUrl)
+                            } else null
+                        }
+                    }.getOrNull()?.let { manifestFromApi ->
+                        return@withContext Result.success(manifestFromApi)
+                    }
+                }
+
+                // Parse Build NNN and vX.Y.Z safely — NEVER fake VERSION_CODE + 1
                 val buildMatch = Regex("Build\\s+(\\d+)", RegexOption.IGNORE_CASE).find(notes)
                 val verMatch = Regex("v?(\\d+\\.\\d+\\.\\d+)").find(title)
-                val parsedCode = buildMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?: (BuildConfig.VERSION_CODE + 1)
-                val parsedName = verMatch?.groupValues?.getOrNull(1) ?: title.removePrefix("GVPL Nexus ERP ").trim()
+                val parsedCode = buildMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                val parsedName = verMatch?.groupValues?.getOrNull(1)
+                    ?: title.removePrefix("GVPL Nexus ERP ").trim().ifBlank { BuildConfig.VERSION_NAME }
 
                 return@withContext Result.success(
                     ReleaseUpdateInfo(
                         versionCode = parsedCode,
-                        versionName = parsedName.ifBlank { "Latest" },
+                        versionName = parsedName,
                         apkUrl = apkUrl,
                         releasePageUrl = htmlUrl,
                         sizeBytes = apkSize,
                         releaseNotes = notes,
-                        publishedAt = publishedAt
+                        publishedAt = publishedAt,
+                        sha256 = apiSha256
                     )
                 )
             }
@@ -226,6 +333,15 @@ object GitHubUpdater {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    fun isReleaseNewerThanInstalled(release: ReleaseUpdateInfo): Boolean {
+        return AppSettingsEngine.isReleaseNewer(
+            remoteVersionCode = release.versionCode,
+            remoteVersionName = release.versionName,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            currentVersionName = BuildConfig.VERSION_NAME
+        )
     }
 
     suspend fun downloadApk(
@@ -233,74 +349,171 @@ object GitHubUpdater {
         release: ReleaseUpdateInfo,
         onProgress: (progressPct: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        try {
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            // Remove older cached APKs to keep storage clean
-            updatesDir.listFiles()?.forEach { old ->
-                if (old.name.endsWith(".apk")) old.delete()
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        // Clean all old cached APKs and stale .tmp files before starting
+        updatesDir.listFiles()?.forEach { old ->
+            if (old.isFile && (old.name.endsWith(".apk", true) || old.name.endsWith(".tmp", true))) {
+                old.delete()
             }
-            val targetFile = File(updatesDir, "GVPL-Nexus-ERP-v${release.versionCode}.apk")
-            val tempFile = File(updatesDir, "GVPL-Nexus-ERP-downloading.tmp")
-            if (tempFile.exists()) tempFile.delete()
+        }
+        val targetFile = File(updatesDir, "GVPL-Nexus-ERP-v${release.versionCode.coerceAtLeast(1)}.apk")
+        val tempFile = File(updatesDir, "GVPL-Nexus-ERP-downloading-${System.currentTimeMillis()}.tmp")
+        var httpStatus = 0
+        var downloadedBytes = 0L
 
+        try {
             val request = Request.Builder()
                 .url(release.apkUrl)
+                .header("Accept", "application/octet-stream, application/vnd.android.package-archive")
+                .header("Cache-Control", "no-cache")
                 .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            executeWithRetry(request, maxAttempts = 2).use { response ->
+                httpStatus = response.code
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(
-                        IllegalStateException("APK download failed (HTTP ${response.code}).")
+                        IllegalStateException("APK download failed (HTTP $httpStatus from GitHub Releases).")
+                    )
+                }
+                val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.US)
+                if (contentType.contains("text/html") ||
+                    contentType.contains("application/json") ||
+                    contentType.contains("text/plain")
+                ) {
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            "Download blocked or redirected to '$contentType' (HTTP $httpStatus) instead of an APK binary. Check Wi-Fi captive portal or GitHub access."
+                        )
                     )
                 }
                 val body = response.body ?: return@withContext Result.failure(
-                    IllegalStateException("Empty APK response from GitHub.")
+                    IllegalStateException("Empty APK response from GitHub (HTTP $httpStatus).")
                 )
-                val totalBytes = body.contentLength().takeIf { it > 0 } ?: release.sizeBytes
-                var downloaded = 0L
+                val headerLength = body.contentLength()
+                val totalBytes = headerLength.takeIf { it > 0L } ?: release.sizeBytes
                 var lastPct = -1
+                var checkedMagic = false
 
                 body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
                         val buffer = ByteArray(16 * 1024)
+                        val magicBuf = ByteArray(4)
+                        var magicCount = 0
                         while (true) {
                             if (!isActive) throw CancellationException("Download cancelled")
                             val read = input.read(buffer)
                             if (read == -1) break
+                            if (!checkedMagic) {
+                                val needed = (4 - magicCount).coerceAtMost(read)
+                                System.arraycopy(buffer, 0, magicBuf, magicCount, needed)
+                                magicCount += needed
+                                if (magicCount == 4) {
+                                    checkedMagic = true
+                                    if (!AppSettingsEngine.hasZipMagicHeader(magicBuf)) {
+                                        return@withContext Result.failure(
+                                            IllegalStateException(
+                                                "Downloaded stream is not a valid APK/ZIP archive (HTTP $httpStatus, Content-Type: ${contentType.ifBlank { "unknown" }})."
+                                            )
+                                        )
+                                    }
+                                }
+                            }
                             output.write(buffer, 0, read)
-                            downloaded += read
-                            val pct = if (totalBytes > 0) {
-                                ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                            downloadedBytes += read
+                            val pct = if (totalBytes > 0L) {
+                                ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
                             } else {
                                 0
                             }
-                            if (pct != lastPct || downloaded == totalBytes) {
+                            if (pct != lastPct || downloadedBytes == totalBytes) {
                                 lastPct = pct
-                                onProgress(pct, downloaded, totalBytes)
+                                onProgress(pct, downloadedBytes, totalBytes)
                             }
                         }
+                        output.fd.sync()
                         output.flush()
                     }
                 }
+
+                if (downloadedBytes <= 0L) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Downloaded APK was empty (0 bytes, HTTP $httpStatus).")
+                    )
+                }
+                if (headerLength > 0L && downloadedBytes != headerLength) {
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            "Incomplete download: received $downloadedBytes of $headerLength bytes (HTTP $httpStatus)."
+                        )
+                    )
+                }
+                if (release.sizeBytes > 0L && downloadedBytes != release.sizeBytes) {
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            "Package size mismatch: downloaded $downloadedBytes bytes, manifest expected ${release.sizeBytes} bytes (HTTP $httpStatus)."
+                        )
+                    )
+                }
+            }
+
+            // Validate archive integrity & checksum BEFORE committing .tmp -> .apk
+            val check = verifyDownloadedApkChecksumDetailed(tempFile, release.sha256, release.sha1)
+            if (check.status == ChecksumVerifyResult.MISMATCH) {
+                val diag = buildChecksumMismatchMessage(check, downloadedBytes, release.sizeBytes, httpStatus)
+                Log.e(TAG, diag)
+                return@withContext Result.failure(IllegalStateException(diag))
+            }
+
+            val pkgCheckError = validateApkArchiveError(context, tempFile, release.versionCode)
+            if (pkgCheckError != null) {
+                Log.e(TAG, pkgCheckError)
+                return@withContext Result.failure(IllegalStateException(pkgCheckError))
             }
 
             if (targetFile.exists()) targetFile.delete()
-            tempFile.renameTo(targetFile)
+            val promoted = tempFile.renameTo(targetFile) || run {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+                targetFile.exists()
+            }
+            if (!promoted || !targetFile.exists() || targetFile.length() <= 0L) {
+                return@withContext Result.failure(
+                    IllegalStateException("Could not save verified APK into app cache storage.")
+                )
+            }
             onProgress(100, targetFile.length(), targetFile.length())
             Result.success(targetFile)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("Updater", "APK download failed", e)
+            Log.e(TAG, "APK download failed (HTTP $httpStatus, bytes=$downloadedBytes)", e)
             Result.failure(e)
+        } finally {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
         }
     }
 
-    fun computeFileSha1(file: File): String {
+    private fun buildChecksumMismatchMessage(
+        check: ApkChecksumVerification,
+        actualBytes: Long,
+        expectedBytes: Long,
+        httpStatus: Int
+    ): String {
+        val expShort = check.expectedHash.take(12).ifBlank { "missing" }
+        val actShort = check.actualHash.take(12).ifBlank { "none" }
+        val sizePart = if (expectedBytes > 0L) "$actualBytes/$expectedBytes bytes" else "$actualBytes bytes"
+        val httpPart = if (httpStatus > 0) ", HTTP $httpStatus" else ""
+        return "Security check failed: downloaded APK ${check.algorithm.label} checksum did not match the release manifest " +
+            "(expected ${expShort}..., got ${actShort}..., $sizePart$httpPart). The cached file was removed."
+    }
+
+    fun computeFileDigest(file: File, algorithm: String): String {
         if (!file.exists() || !file.isFile) return ""
         return try {
-            val md = MessageDigest.getInstance("SHA-1")
+            val md = MessageDigest.getInstance(algorithm)
             FileInputStream(file).use { input ->
                 val buf = ByteArray(16 * 1024)
                 while (true) {
@@ -311,17 +524,40 @@ object GitHubUpdater {
             }
             md.digest().joinToString("") { "%02x".format(it) }
         } catch (e: Exception) {
-            Log.e("Updater", "Failed to compute APK SHA-1", e)
+            Log.e(TAG, "Failed to compute APK $algorithm", e)
             ""
         }
     }
 
-    fun verifyDownloadedApkChecksum(apkFile: File, expectedSha1: String): ChecksumVerifyResult {
-        if (AppSettingsEngine.normalizeSha1(expectedSha1).isEmpty()) {
-            return ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH
+    fun computeFileSha1(file: File): String = computeFileDigest(file, "SHA-1")
+
+    fun computeFileSha256(file: File): String = computeFileDigest(file, "SHA-256")
+
+    fun verifyDownloadedApkChecksumDetailed(
+        apkFile: File,
+        expectedSha256: String,
+        expectedSha1: String
+    ): ApkChecksumVerification {
+        val hasSha256 = AppSettingsEngine.normalizeHexHash(expectedSha256).isNotBlank()
+        val hasSha1 = AppSettingsEngine.normalizeHexHash(expectedSha1).isNotBlank()
+        if (!hasSha256 && !hasSha1) {
+            return ApkChecksumVerification(
+                status = ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH,
+                algorithm = ChecksumAlgorithm.NONE
+            )
         }
-        val actual = computeFileSha1(apkFile)
-        return AppSettingsEngine.verifyChecksum(expectedSha1, actual)
+        val actualSha256 = if (hasSha256) computeFileSha256(apkFile) else ""
+        val actualSha1 = if (!hasSha256 && hasSha1) computeFileSha1(apkFile) else ""
+        return AppSettingsEngine.verifyBestChecksum(
+            expectedSha256 = expectedSha256,
+            actualSha256 = actualSha256,
+            expectedSha1 = expectedSha1,
+            actualSha1 = actualSha1
+        )
+    }
+
+    fun verifyDownloadedApkChecksum(apkFile: File, expectedSha1: String): ChecksumVerifyResult {
+        return verifyDownloadedApkChecksumDetailed(apkFile, expectedSha256 = "", expectedSha1 = expectedSha1).status
     }
 
     fun getUpdateCacheStats(context: Context): Pair<Int, Long> {
@@ -365,8 +601,21 @@ object GitHubUpdater {
         }
     }
 
-    fun verifyApkSignatureMatchesInstalled(context: Context, apkFile: File): Boolean {
+    fun validateApkArchiveError(
+        context: Context,
+        apkFile: File,
+        expectedVersionCode: Int = 0
+    ): String? {
         return try {
+            if (!apkFile.exists() || apkFile.length() < 1024L) {
+                return "Downloaded APK file is missing or corrupted (${apkFile.length()} bytes)."
+            }
+            val magic = ByteArray(4)
+            FileInputStream(apkFile).use { input ->
+                if (input.read(magic) < 4 || !AppSettingsEngine.hasZipMagicHeader(magic)) {
+                    return "Downloaded file failed ZIP/APK header check."
+                }
+            }
             val pm = context.packageManager
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 PackageManager.GET_SIGNING_CERTIFICATES
@@ -386,40 +635,54 @@ object GitHubUpdater {
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
             }
-            if (archivePkg == null || archivePkg.packageName != context.packageName) {
-                Log.e("Updater", "APK package mismatch: ${archivePkg?.packageName} != ${context.packageName}")
-                return false
+            if (archivePkg == null) {
+                return "Android PackageManager could not parse the downloaded APK archive."
+            }
+            if (archivePkg.packageName != context.packageName) {
+                return "APK package ID mismatch (${archivePkg.packageName} != ${context.packageName})."
+            }
+            val archiveVersionCode = PackageInfoCompat.getLongVersionCode(archivePkg)
+            if (archiveVersionCode < BuildConfig.VERSION_CODE.toLong()) {
+                return "Downloaded APK build ($archiveVersionCode) is older than installed build (${BuildConfig.VERSION_CODE}); refusing downgrade."
+            }
+            if (expectedVersionCode > 0 && archiveVersionCode != expectedVersionCode.toLong()) {
+                Log.w(TAG, "Manifest versionCode ($expectedVersionCode) differs from archive versionCode ($archiveVersionCode)")
             }
             val installedDigests = extractPackageCertDigests(installedPkg)
             val archiveDigests = extractPackageCertDigests(archivePkg)
             if (installedDigests.isEmpty() || archiveDigests.isEmpty()) {
-                Log.e("Updater", "Missing signing certificates during APK verification")
-                return false
+                return "Missing signing certificates on APK package."
             }
-            val matched = installedDigests.intersect(archiveDigests).isNotEmpty()
-            if (!matched) {
-                Log.e("Updater", "APK signing certificate mismatch — refusing install")
+            if (installedDigests.intersect(archiveDigests).isEmpty()) {
+                return "APK signing key does not match installed app (release vs debug keystore mismatch). Install via GitHub Releases browser download or match keystore."
             }
-            matched
+            null
         } catch (e: Exception) {
-            Log.e("Updater", "APK signature verification failed", e)
-            false
+            Log.e(TAG, "APK validation exception", e)
+            "APK package verification error: ${e.localizedMessage ?: "Unknown error"}"
         }
     }
+
+    fun verifyApkSignatureMatchesInstalled(context: Context, apkFile: File): Boolean =
+        validateApkArchiveError(context, apkFile) == null
 
     fun installDownloadedApk(
         context: Context,
         apkFile: File,
-        expectedSha1: String = ""
+        expectedSha1: String = "",
+        expectedSha256: String = ""
     ): ApkInstallResult {
         return try {
             if (!apkFile.exists() || apkFile.length() <= 0L) return ApkInstallResult.FAILED
-            if (verifyDownloadedApkChecksum(apkFile, expectedSha1) == ChecksumVerifyResult.MISMATCH) {
-                Log.e("Updater", "APK SHA-1 checksum mismatch against manifest — refusing install")
+            val check = verifyDownloadedApkChecksumDetailed(apkFile, expectedSha256, expectedSha1)
+            if (check.status == ChecksumVerifyResult.MISMATCH) {
+                Log.e(TAG, "Install aborted: ${check.algorithm.label} mismatch (expected=${check.expectedHash}, actual=${check.actualHash})")
                 apkFile.delete()
                 return ApkInstallResult.CHECKSUM_MISMATCH
             }
-            if (!verifyApkSignatureMatchesInstalled(context, apkFile)) {
+            val archiveErr = validateApkArchiveError(context, apkFile)
+            if (archiveErr != null) {
+                Log.e(TAG, "Install aborted: $archiveErr")
                 return ApkInstallResult.FAILED
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
@@ -429,7 +692,9 @@ object GitHubUpdater {
                 ).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(permIntent)
+                if (permIntent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(permIntent)
+                }
                 return ApkInstallResult.NEEDS_UNKNOWN_SOURCES_PERMISSION
             }
 
@@ -443,10 +708,14 @@ object GitHubUpdater {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            if (installIntent.resolveActivity(context.packageManager) == null) {
+                Log.e(TAG, "No system package installer available to handle APK URI")
+                return ApkInstallResult.FAILED
+            }
             context.startActivity(installIntent)
             ApkInstallResult.LAUNCHED
         } catch (e: Exception) {
-            Log.e("Updater", "Failed to launch APK installer", e)
+            Log.e(TAG, "Failed to launch APK installer", e)
             ApkInstallResult.FAILED
         }
     }
@@ -525,7 +794,7 @@ object GitHubUpdater {
         try {
             scheduler.schedule(builder.build())
         } catch (e: Exception) {
-            Log.w("Updater", "Retrying JobScheduler without persisted flag: ${e.message}")
+            Log.w(TAG, "Retrying JobScheduler without persisted flag: ${e.message}")
             try {
                 val fallback = JobInfo.Builder(UPDATE_JOB_ID, component)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
@@ -533,7 +802,7 @@ object GitHubUpdater {
                     .build()
                 scheduler.schedule(fallback)
             } catch (err: Exception) {
-                Log.e("Updater", "JobScheduler failed: ${err.message}")
+                Log.e(TAG, "JobScheduler failed: ${err.message}")
             }
         }
     }

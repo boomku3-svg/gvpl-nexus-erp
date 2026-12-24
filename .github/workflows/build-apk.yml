@@ -117,7 +117,9 @@ jobs:
             cp app/build/outputs/apk/debug/app-debug.apk GVPL-Nexus-ERP.apk
           fi
           APK_SIZE=$(stat -c%s GVPL-Nexus-ERP.apk 2>/dev/null || wc -c < GVPL-Nexus-ERP.apk)
-          COMMIT_MSG=$(git log -1 --pretty=%s | sed 's/"/\\"/g')
+          APK_SHA1=$(sha1sum GVPL-Nexus-ERP.apk | awk '{print $1}' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+          APK_SHA256=$(sha256sum GVPL-Nexus-ERP.apk | awk '{print $1}' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '\n\r' ' ' | sed 's/\\/\\\\/g; s/"/\\"/g')
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/GVPL-Nexus-ERP.apk"
           cat > update-manifest.json <<EOF
@@ -126,11 +128,32 @@ jobs:
             "versionName": "${{ steps.build_apk.outputs.version_name }}",
             "apkUrl": "${APK_URL}",
             "sizeBytes": ${APK_SIZE},
-            "sha1": "${{ steps.build_apk.outputs.active_sha1 }}",
+            "sha256": "${APK_SHA256}",
+            "sha1": "${APK_SHA1}",
+            "signingCertSha1": "${{ steps.build_apk.outputs.active_sha1 }}",
             "publishedAt": "${PUBLISHED_AT}",
             "releaseNotes": "${COMMIT_MSG}"
           }
           EOF
+          python3 - <<'PY'
+          import hashlib, json, os, zipfile
+
+          apk_path = "GVPL-Nexus-ERP.apk"
+          manifest_path = "update-manifest.json"
+          with open(apk_path, "rb") as f:
+              data = f.read()
+          actual_size = len(data)
+          assert actual_size > 1024 * 100, f"APK unexpectedly small: {actual_size} bytes"
+          assert zipfile.is_zipfile(apk_path), "GVPL-Nexus-ERP.apk is not a valid ZIP/APK archive"
+          actual_sha1 = hashlib.sha1(data).hexdigest().lower()
+          actual_sha256 = hashlib.sha256(data).hexdigest().lower()
+          with open(manifest_path, "r", encoding="utf-8") as mf:
+              manifest = json.load(mf)
+          assert manifest["sizeBytes"] == actual_size, f"sizeBytes mismatch: {manifest['sizeBytes']} != {actual_size}"
+          assert manifest["sha1"] == actual_sha1, f"sha1 mismatch: {manifest['sha1']} != {actual_sha1}"
+          assert manifest["sha256"] == actual_sha256, f"sha256 mismatch: {manifest['sha256']} != {actual_sha256}"
+          print(f"Verified APK manifest: size={actual_size}, sha1={actual_sha1}, sha256={actual_sha256}")
+          PY
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -146,12 +169,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           COMMIT_MSG=$(git log -1 --pretty=%s)
-          NOTES="GVPL Nexus ERP Android APK v${{ steps.build_apk.outputs.version_name }} (Build ${{ steps.build_apk.outputs.version_code }}, ${{ steps.build_apk.outputs.build_mode }}) — ${COMMIT_MSG}. Signing SHA-1: ${{ steps.build_apk.outputs.active_sha1 }}. Desktop/Web builds are on tag 'desktop-latest'."
+          APK_SHA256=$(sha256sum GVPL-Nexus-ERP.apk | awk '{print $1}')
+          NOTES="GVPL Nexus ERP Android APK v${{ steps.build_apk.outputs.version_name }} (Build ${{ steps.build_apk.outputs.version_code }}, ${{ steps.build_apk.outputs.build_mode }}) — ${COMMIT_MSG}. Signing SHA-1: ${{ steps.build_apk.outputs.active_sha1 }}. APK SHA-256: ${APK_SHA256}. Desktop/Web builds are on tag 'desktop-latest'."
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest GVPL-Nexus-ERP.apk update-manifest.json --clobber
+            # Upload APK binary before update-manifest.json so manifest never references an un-uploaded binary
+            gh release upload latest GVPL-Nexus-ERP.apk --clobber
+            gh release upload latest update-manifest.json --clobber
             gh release edit latest --title "GVPL Nexus ERP v${{ steps.build_apk.outputs.version_name }}" --notes "$NOTES"
           else
             gh release create latest GVPL-Nexus-ERP.apk update-manifest.json \
               --title "GVPL Nexus ERP v${{ steps.build_apk.outputs.version_name }}" \
               --notes "$NOTES"
           fi
+          gh release view latest --json assets --jq '.assets[] | "\(.name): \(.size) bytes"'

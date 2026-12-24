@@ -15,6 +15,19 @@ enum class ChecksumVerifyResult {
     MISMATCH
 }
 
+enum class ChecksumAlgorithm(val label: String) {
+    NONE("NONE"),
+    SHA1("SHA-1"),
+    SHA256("SHA-256")
+}
+
+data class ApkChecksumVerification(
+    val status: ChecksumVerifyResult,
+    val algorithm: ChecksumAlgorithm,
+    val expectedHash: String = "",
+    val actualHash: String = ""
+)
+
 data class BackupCollectionCount(
     val name: String,
     val count: Int,
@@ -112,26 +125,116 @@ object AppSettingsEngine {
         return GithubRepoValidation(ok = true, owner = owner, repo = repo)
     }
 
-    fun normalizeSha1(raw: String): String =
+    fun normalizeHexHash(raw: String): String =
         raw.trim().replace(HEX_CLEAN_REGEX, "").lowercase()
+
+    fun normalizeSha1(raw: String): String = normalizeHexHash(raw)
 
     fun verifyChecksum(expectedSha1: String, actualSha1: String): ChecksumVerifyResult {
         if (expectedSha1.isBlank()) return ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH
-        val exp = normalizeSha1(expectedSha1)
-        val act = normalizeSha1(actualSha1)
+        val exp = normalizeHexHash(expectedSha1)
+        val act = normalizeHexHash(actualSha1)
         if (exp.length != 40 || act.length != 40) return ChecksumVerifyResult.MISMATCH
         return if (exp == act) ChecksumVerifyResult.MATCH else ChecksumVerifyResult.MISMATCH
+    }
+
+    fun verifySha256(expectedSha256: String, actualSha256: String): ChecksumVerifyResult {
+        if (expectedSha256.isBlank()) return ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH
+        val exp = normalizeHexHash(expectedSha256)
+        val act = normalizeHexHash(actualSha256)
+        if (exp.length != 64 || act.length != 64) return ChecksumVerifyResult.MISMATCH
+        return if (exp == act) ChecksumVerifyResult.MATCH else ChecksumVerifyResult.MISMATCH
+    }
+
+    fun verifyBestChecksum(
+        expectedSha256: String,
+        actualSha256: String,
+        expectedSha1: String,
+        actualSha1: String
+    ): ApkChecksumVerification {
+        val normExp256 = normalizeHexHash(expectedSha256)
+        val normAct256 = normalizeHexHash(actualSha256)
+        if (expectedSha256.isNotBlank()) {
+            return ApkChecksumVerification(
+                status = verifySha256(expectedSha256, actualSha256),
+                algorithm = ChecksumAlgorithm.SHA256,
+                expectedHash = normExp256,
+                actualHash = normAct256
+            )
+        }
+        val normExp1 = normalizeHexHash(expectedSha1)
+        val normAct1 = normalizeHexHash(actualSha1)
+        if (expectedSha1.isNotBlank()) {
+            return ApkChecksumVerification(
+                status = verifyChecksum(expectedSha1, actualSha1),
+                algorithm = ChecksumAlgorithm.SHA1,
+                expectedHash = normExp1,
+                actualHash = normAct1
+            )
+        }
+        return ApkChecksumVerification(
+            status = ChecksumVerifyResult.SKIPPED_NO_MANIFEST_HASH,
+            algorithm = ChecksumAlgorithm.NONE
+        )
+    }
+
+    fun hasZipMagicHeader(firstFourBytes: ByteArray): Boolean {
+        if (firstFourBytes.size < 4) return false
+        return firstFourBytes[0] == 0x50.toByte() &&
+            firstFourBytes[1] == 0x4B.toByte() &&
+            firstFourBytes[2] == 0x03.toByte() &&
+            firstFourBytes[3] == 0x04.toByte()
+    }
+
+    fun compareSemanticVersions(remoteVersion: String, currentVersion: String): Int {
+        fun parts(raw: String): List<Int> =
+            raw.trim()
+                .removePrefix("v")
+                .removePrefix("V")
+                .substringBefore('-')
+                .substringBefore('+')
+                .split('.')
+                .map { it.toIntOrNull() ?: 0 }
+
+        val a = parts(remoteVersion)
+        val b = parts(currentVersion)
+        val maxLen = maxOf(a.size, b.size)
+        for (i in 0 until maxLen) {
+            val diff = (a.getOrElse(i) { 0 }) - (b.getOrElse(i) { 0 })
+            if (diff != 0) return diff
+        }
+        return 0
+    }
+
+    fun isReleaseNewer(
+        remoteVersionCode: Int,
+        remoteVersionName: String,
+        currentVersionCode: Int,
+        currentVersionName: String
+    ): Boolean {
+        if (remoteVersionCode > 0 && currentVersionCode > 0) {
+            if (remoteVersionCode > currentVersionCode) return true
+            if (remoteVersionCode < currentVersionCode) return false
+        }
+        return compareSemanticVersions(remoteVersionName, currentVersionName) > 0
     }
 
     fun shouldShowUpdate(
         remoteVersionCode: Int,
         currentVersionCode: Int,
         skippedVersionCode: Int,
-        manualOrNotification: Boolean
+        manualOrNotification: Boolean,
+        remoteVersionName: String = "",
+        currentVersionName: String = ""
     ): Boolean {
-        if (remoteVersionCode <= currentVersionCode) return false
+        val newer = if (remoteVersionName.isNotBlank() && currentVersionName.isNotBlank()) {
+            isReleaseNewer(remoteVersionCode, remoteVersionName, currentVersionCode, currentVersionName)
+        } else {
+            remoteVersionCode > currentVersionCode
+        }
+        if (!newer) return false
         if (manualOrNotification) return true
-        return remoteVersionCode != skippedVersionCode
+        return remoteVersionCode <= 0 || remoteVersionCode != skippedVersionCode
     }
 
     fun isValidTimeHHmm(raw: String): Boolean = TIME_HHMM_REGEX.matches(raw.trim())

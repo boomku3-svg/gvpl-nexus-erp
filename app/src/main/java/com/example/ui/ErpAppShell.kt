@@ -210,13 +210,15 @@ fun ErpRootApp(
 
             result.fold(
                 onSuccess = { release ->
-                    val isNewer = release.versionCode > BuildConfig.VERSION_CODE
+                    val isNewer = GitHubUpdater.isReleaseNewerThanInstalled(release)
                     if (isNewer) {
                         if (AppSettingsEngine.shouldShowUpdate(
                                 remoteVersionCode = release.versionCode,
                                 currentVersionCode = BuildConfig.VERSION_CODE,
                                 skippedVersionCode = appSettings.skippedVersionCode,
-                                manualOrNotification = manualOrNotification
+                                manualOrNotification = manualOrNotification,
+                                remoteVersionName = release.versionName,
+                                currentVersionName = BuildConfig.VERSION_NAME
                             )
                         ) {
                             updateState = UpdateUiState.UpdateAvailable(release)
@@ -259,11 +261,16 @@ fun ErpRootApp(
             }
             res.fold(
                 onSuccess = { file ->
-                    val checksumStatus = GitHubUpdater.verifyDownloadedApkChecksum(file, release.sha1)
-                    if (checksumStatus == ChecksumVerifyResult.MISMATCH) {
+                    val check = GitHubUpdater.verifyDownloadedApkChecksumDetailed(
+                        apkFile = file,
+                        expectedSha256 = release.sha256,
+                        expectedSha1 = release.sha1
+                    )
+                    if (check.status == ChecksumVerifyResult.MISMATCH) {
                         file.delete()
                         updateState = UpdateUiState.Error(
-                            message = "Security check failed: downloaded APK SHA-1 checksum did not match the release manifest. The cached file was removed.",
+                            message = "Security check failed: downloaded APK ${check.algorithm.label} checksum did not match the release manifest " +
+                                "(expected ${check.expectedHash.take(12)}..., got ${check.actualHash.take(12)}...). The cached file was removed.",
                             release = release
                         )
                     } else {
@@ -271,7 +278,8 @@ fun ErpRootApp(
                             release = release,
                             apkFile = file,
                             needsPermissionPrompt = false,
-                            checksumStatus = checksumStatus
+                            checksumStatus = check.status,
+                            checksumAlgorithm = check.algorithm
                         )
                     }
                 },
@@ -285,6 +293,21 @@ fun ErpRootApp(
                 }
             )
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, updateState) {
+        val current = updateState
+        if (current !is UpdateUiState.ReadyToInstall || !current.needsPermissionPrompt) {
+            return@DisposableEffect onDispose {}
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && GitHubUpdater.canInstallUnknownApps(context)) {
+                updateState = current.copy(needsPermissionPrompt = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Respond when user taps a background update notification
@@ -450,7 +473,14 @@ fun ErpRootApp(
             },
             onInstallNow = {
                 val ready = updateState as? UpdateUiState.ReadyToInstall ?: return@InAppUpdateModalDialog
-                when (GitHubUpdater.installDownloadedApk(context, ready.apkFile, ready.release.sha1)) {
+                when (
+                    GitHubUpdater.installDownloadedApk(
+                        context = context,
+                        apkFile = ready.apkFile,
+                        expectedSha1 = ready.release.sha1,
+                        expectedSha256 = ready.release.sha256
+                    )
+                ) {
                     ApkInstallResult.LAUNCHED -> {
                         // System package installer launched cleanly over current app
                     }
@@ -459,13 +489,14 @@ fun ErpRootApp(
                     }
                     ApkInstallResult.CHECKSUM_MISMATCH -> {
                         updateState = UpdateUiState.Error(
-                            message = "APK SHA-1 checksum mismatch detected. The downloaded file was deleted for safety.",
+                            message = "APK checksum mismatch detected during pre-install check. The cached file was removed for safety.",
                             release = ready.release
                         )
                     }
                     ApkInstallResult.FAILED -> {
+                        val certErr = GitHubUpdater.validateApkArchiveError(context, ready.apkFile, ready.release.versionCode)
                         updateState = UpdateUiState.Error(
-                            message = "Unable to launch Android installer. You can open the GitHub Release in your browser instead.",
+                            message = certErr ?: "Unable to launch Android installer. You can open the GitHub Release in your browser instead.",
                             release = ready.release
                         )
                     }

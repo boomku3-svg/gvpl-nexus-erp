@@ -145,7 +145,7 @@ export async function checkDesktopUpdate(
   error?: string;
 }> {
   const releasePageUrl = `https://github.com/${owner}/${repo}/releases/tag/${DESKTOP_RELEASE_TAG}`;
-  const manifestUrl = `https://github.com/${owner}/${repo}/releases/download/${DESKTOP_RELEASE_TAG}/desktop-update-manifest.json`;
+  const manifestUrl = `https://github.com/${owner}/${repo}/releases/download/${DESKTOP_RELEASE_TAG}/desktop-update-manifest.json?t=${Date.now()}`;
   const apiTagUrl = `https://api.github.com/repos/${owner}/${repo}/releases/tags/${DESKTOP_RELEASE_TAG}`;
 
   // 1. In Electron (CORS-free via main-process IPC), try static desktop-update-manifest.json first
