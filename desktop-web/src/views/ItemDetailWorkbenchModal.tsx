@@ -46,6 +46,7 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
   const [drawingNo, setDrawingNo] = useState('');
   const [drawingRev, setDrawingRev] = useState('Rev 00');
   const [data, setData] = useState<ItemWorkbenchData>(() => parseItemWorkbench('', null, null, [], []));
+  const [draftNums, setDraftNums] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
 
   // Add Process quick input
@@ -81,6 +82,7 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
     if (!open || !item) return;
     const wb = parseItemWorkbench(resolvedBom?.workbenchJson, item, resolvedBom, items, processStages);
     setData(wb);
+    setDraftNums({});
     setDrawingNo(resolvedBom?.drawingNo || (item.itemCode ? `DRG-${item.itemCode}` : `DRG-${item.itemName.slice(0, 10).toUpperCase()}`));
     setDrawingRev(resolvedBom?.drawingRev || 'Rev 00');
     setTab('PROCESS');
@@ -155,7 +157,27 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
         'Item Master (Workbench)',
         `${item.itemName} Workbench`
       );
-      notify(`Saved 6-tab Item Workbench for ${item.itemName}.`, 'success');
+      const primaryPack = data.packingStandards[0];
+      if (item.id && primaryPack) {
+        const itemPatch: Record<string, unknown> = {};
+        const nextPackType = primaryPack.packingType.trim();
+        if (nextPackType && nextPackType !== (item.packingType || '')) {
+          itemPatch.packingType = nextPackType;
+        }
+        const nextWt = Number(primaryPack.netWeightKg || 0);
+        if (nextWt > 0 && Math.abs(nextWt - Number(item.weightKg || 0)) > 0.0001) {
+          itemPatch.weightKg = nextWt;
+        }
+        if (Object.keys(itemPatch).length > 0) {
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.ITEMS,
+            item.id,
+            itemPatch,
+            'Item Master',
+            item.itemName
+          );
+        }
+      }
       onClose();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to save Item Workbench.', 'error');
@@ -344,14 +366,19 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
                   <div>
                     <label className="text-[10px] font-semibold">Cycle Time (Sec)</label>
                     <input
-                      type="number"
-                      value={pd.cycleTimeSec}
+                      type="text"
+                      inputMode="decimal"
+                      value={draftNums[`pd_${idx}_cycle`] ?? String(pd.cycleTimeSec ?? '')}
                       onChange={(e) => {
-                        const v = Number(e.target.value) || 0;
-                        setData((prev) => ({
-                          ...prev,
-                          processDetails: prev.processDetails.map((row, r) => (r === idx ? { ...row, cycleTimeSec: v } : row)),
-                        }));
+                        const raw = e.target.value;
+                        setDraftNums((p) => ({ ...p, [`pd_${idx}_cycle`]: raw }));
+                        const v = Number(raw);
+                        if (raw.trim() !== '' && Number.isFinite(v)) {
+                          setData((prev) => ({
+                            ...prev,
+                            processDetails: prev.processDetails.map((row, r) => (r === idx ? { ...row, cycleTimeSec: v } : row)),
+                          }));
+                        }
                       }}
                       className="w-full mt-0.5 px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
                     />
@@ -359,15 +386,19 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
                   <div>
                     <label className="text-[10px] font-semibold">Finish Wt (Kg)</label>
                     <input
-                      type="number"
-                      step="0.001"
-                      value={pd.finishWeightKg}
+                      type="text"
+                      inputMode="decimal"
+                      value={draftNums[`pd_${idx}_wt`] ?? String(pd.finishWeightKg ?? '')}
                       onChange={(e) => {
-                        const v = Number(e.target.value) || 0;
-                        setData((prev) => ({
-                          ...prev,
-                          processDetails: prev.processDetails.map((row, r) => (r === idx ? { ...row, finishWeightKg: v } : row)),
-                        }));
+                        const raw = e.target.value;
+                        setDraftNums((p) => ({ ...p, [`pd_${idx}_wt`]: raw }));
+                        const v = Number(raw);
+                        if (raw.trim() !== '' && Number.isFinite(v)) {
+                          setData((prev) => ({
+                            ...prev,
+                            processDetails: prev.processDetails.map((row, r) => (r === idx ? { ...row, finishWeightKg: v } : row)),
+                          }));
+                        }
                       }}
                       className="w-full mt-0.5 px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
                     />
@@ -375,19 +406,23 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
                   <div>
                     <label className="text-[10px] font-semibold">Process Cost</label>
                     <input
-                      type="number"
-                      step="0.01"
-                      value={pd.processCost}
+                      type="text"
+                      inputMode="decimal"
+                      value={draftNums[`pd_${idx}_cost`] ?? String(pd.processCost ?? '')}
                       onChange={(e) => {
-                        const v = Number(e.target.value) || 0;
-                        setData((prev) => ({
-                          ...prev,
-                          processDetails: prev.processDetails.map((row, r) =>
-                            r === idx
-                              ? { ...row, processCost: v, costPerUnit: row.outputQty > 0 ? Number((v / row.outputQty).toFixed(2)) : v }
-                              : row
-                          ),
-                        }));
+                        const raw = e.target.value;
+                        setDraftNums((p) => ({ ...p, [`pd_${idx}_cost`]: raw }));
+                        const v = Number(raw);
+                        if (raw.trim() !== '' && Number.isFinite(v)) {
+                          setData((prev) => ({
+                            ...prev,
+                            processDetails: prev.processDetails.map((row, r) =>
+                              r === idx
+                                ? { ...row, processCost: v, costPerUnit: row.outputQty > 0 ? Number((v / row.outputQty).toFixed(2)) : v }
+                                : row
+                            ),
+                          }));
+                        }
                       }}
                       className="w-full mt-0.5 px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
                     />
@@ -395,18 +430,24 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
                   <div>
                     <label className="text-[10px] font-semibold">Output Qty</label>
                     <input
-                      type="number"
-                      value={pd.outputQty}
+                      type="text"
+                      inputMode="decimal"
+                      value={draftNums[`pd_${idx}_out`] ?? String(pd.outputQty ?? '')}
                       onChange={(e) => {
-                        const v = Math.max(1, Number(e.target.value) || 1);
-                        setData((prev) => ({
-                          ...prev,
-                          processDetails: prev.processDetails.map((row, r) =>
-                            r === idx
-                              ? { ...row, outputQty: v, costPerUnit: Number((row.processCost / v).toFixed(2)) }
-                              : row
-                          ),
-                        }));
+                        const raw = e.target.value;
+                        setDraftNums((p) => ({ ...p, [`pd_${idx}_out`]: raw }));
+                        const parsed = Number(raw);
+                        if (raw.trim() !== '' && Number.isFinite(parsed) && parsed > 0) {
+                          const v = Math.max(1, parsed);
+                          setData((prev) => ({
+                            ...prev,
+                            processDetails: prev.processDetails.map((row, r) =>
+                              r === idx
+                                ? { ...row, outputQty: v, costPerUnit: Number((row.processCost / v).toFixed(2)) }
+                                : row
+                            ),
+                          }));
+                        }
                       }}
                       className="w-full mt-0.5 px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
                     />
@@ -414,15 +455,19 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
                   <div>
                     <label className="text-[10px] font-semibold">Cost / Unit</label>
                     <input
-                      type="number"
-                      step="0.01"
-                      value={pd.costPerUnit}
+                      type="text"
+                      inputMode="decimal"
+                      value={draftNums[`pd_${idx}_cpu`] ?? String(pd.costPerUnit ?? '')}
                       onChange={(e) => {
-                        const v = Number(e.target.value) || 0;
-                        setData((prev) => ({
-                          ...prev,
-                          processDetails: prev.processDetails.map((row, r) => (r === idx ? { ...row, costPerUnit: v } : row)),
-                        }));
+                        const raw = e.target.value;
+                        setDraftNums((p) => ({ ...p, [`pd_${idx}_cpu`]: raw }));
+                        const v = Number(raw);
+                        if (raw.trim() !== '' && Number.isFinite(v)) {
+                          setData((prev) => ({
+                            ...prev,
+                            processDetails: prev.processDetails.map((row, r) => (r === idx ? { ...row, costPerUnit: v } : row)),
+                          }));
+                        }
                       }}
                       className="w-full mt-0.5 px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
                     />
@@ -630,14 +675,19 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
                   <div>
                     <label className="text-[10px] font-semibold">Qty / Box</label>
                     <input
-                      type="number"
-                      value={pk.qtyPerBox}
+                      type="text"
+                      inputMode="decimal"
+                      value={draftNums[`pk_${idx}_qpb`] ?? String(pk.qtyPerBox ?? '')}
                       onChange={(e) => {
-                        const v = Number(e.target.value) || 0;
-                        setData((prev) => ({
-                          ...prev,
-                          packingStandards: prev.packingStandards.map((row, r) => (r === idx ? { ...row, qtyPerBox: v } : row)),
-                        }));
+                        const raw = e.target.value;
+                        setDraftNums((p) => ({ ...p, [`pk_${idx}_qpb`]: raw }));
+                        const v = Number(raw);
+                        if (raw.trim() !== '' && Number.isFinite(v)) {
+                          setData((prev) => ({
+                            ...prev,
+                            packingStandards: prev.packingStandards.map((row, r) => (r === idx ? { ...row, qtyPerBox: v } : row)),
+                          }));
+                        }
                       }}
                       className="w-full mt-0.5 px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
                     />
@@ -659,15 +709,19 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
                   <div>
                     <label className="text-[10px] font-semibold">Net Wt (Kg)</label>
                     <input
-                      type="number"
-                      step="0.01"
-                      value={pk.netWeightKg}
+                      type="text"
+                      inputMode="decimal"
+                      value={draftNums[`pk_${idx}_net`] ?? String(pk.netWeightKg ?? '')}
                       onChange={(e) => {
-                        const v = Number(e.target.value) || 0;
-                        setData((prev) => ({
-                          ...prev,
-                          packingStandards: prev.packingStandards.map((row, r) => (r === idx ? { ...row, netWeightKg: v } : row)),
-                        }));
+                        const raw = e.target.value;
+                        setDraftNums((p) => ({ ...p, [`pk_${idx}_net`]: raw }));
+                        const v = Number(raw);
+                        if (raw.trim() !== '' && Number.isFinite(v)) {
+                          setData((prev) => ({
+                            ...prev,
+                            packingStandards: prev.packingStandards.map((row, r) => (r === idx ? { ...row, netWeightKg: v } : row)),
+                          }));
+                        }
                       }}
                       className="w-full mt-0.5 px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
                     />
@@ -675,15 +729,19 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
                   <div>
                     <label className="text-[10px] font-semibold">Gross Wt (Kg)</label>
                     <input
-                      type="number"
-                      step="0.01"
-                      value={pk.grossWeightKg}
+                      type="text"
+                      inputMode="decimal"
+                      value={draftNums[`pk_${idx}_gross`] ?? String(pk.grossWeightKg ?? '')}
                       onChange={(e) => {
-                        const v = Number(e.target.value) || 0;
-                        setData((prev) => ({
-                          ...prev,
-                          packingStandards: prev.packingStandards.map((row, r) => (r === idx ? { ...row, grossWeightKg: v } : row)),
-                        }));
+                        const raw = e.target.value;
+                        setDraftNums((p) => ({ ...p, [`pk_${idx}_gross`]: raw }));
+                        const v = Number(raw);
+                        if (raw.trim() !== '' && Number.isFinite(v)) {
+                          setData((prev) => ({
+                            ...prev,
+                            packingStandards: prev.packingStandards.map((row, r) => (r === idx ? { ...row, grossWeightKg: v } : row)),
+                          }));
+                        }
                       }}
                       className="w-full mt-0.5 px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
                     />
@@ -922,14 +980,90 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
                 </thead>
                 <tbody className="divide-y divide-[var(--gvpl-border)]">
                   {data.inspectionParams.map((p, idx) => (
-                    <tr key={`${p.paramName}-${idx}`}>
-                      <td className="p-2 font-semibold">{p.paramName}</td>
-                      <td className="p-2 font-mono">{p.specification}</td>
-                      <td className="p-2 font-mono">{p.tolerance || '-'}</td>
-                      <td className="p-2">{p.checkMethod}</td>
-                      <td className="p-2">{p.sampleFreq}</td>
-                      <td className="p-2">{p.stageName}</td>
-                      <td className="p-2 text-right">
+                    <tr key={idx}>
+                      <td className="p-1.5">
+                        <input
+                          value={p.paramName}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setData((prev) => ({
+                              ...prev,
+                              inspectionParams: prev.inspectionParams.map((row, r) => (r === idx ? { ...row, paramName: v } : row)),
+                            }));
+                          }}
+                          className="w-full px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] font-semibold"
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <input
+                          value={p.specification}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setData((prev) => ({
+                              ...prev,
+                              inspectionParams: prev.inspectionParams.map((row, r) => (r === idx ? { ...row, specification: v } : row)),
+                            }));
+                          }}
+                          className="w-full px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] font-mono"
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <input
+                          value={p.tolerance}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setData((prev) => ({
+                              ...prev,
+                              inspectionParams: prev.inspectionParams.map((row, r) => (r === idx ? { ...row, tolerance: v } : row)),
+                            }));
+                          }}
+                          className="w-full px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] font-mono"
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <input
+                          value={p.checkMethod}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setData((prev) => ({
+                              ...prev,
+                              inspectionParams: prev.inspectionParams.map((row, r) => (r === idx ? { ...row, checkMethod: v } : row)),
+                            }));
+                          }}
+                          className="w-full px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <input
+                          value={p.sampleFreq}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setData((prev) => ({
+                              ...prev,
+                              inspectionParams: prev.inspectionParams.map((row, r) => (r === idx ? { ...row, sampleFreq: v } : row)),
+                            }));
+                          }}
+                          className="w-full px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                        />
+                      </td>
+                      <td className="p-1.5">
+                        <select
+                          value={p.stageName}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setData((prev) => ({
+                              ...prev,
+                              inspectionParams: prev.inspectionParams.map((row, r) => (r === idx ? { ...row, stageName: v } : row)),
+                            }));
+                          }}
+                          className="w-full px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+                        >
+                          {Array.from(new Set([...(data.processes.length ? data.processes.map((pr) => pr.processName) : processStages), p.stageName].filter(Boolean))).map((s) => (
+                            <option key={s} value={s}>{s}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="p-1.5 text-right">
                         <button
                           type="button"
                           onClick={() =>

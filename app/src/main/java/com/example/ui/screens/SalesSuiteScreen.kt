@@ -103,10 +103,11 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
     val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val dispatches by viewModel.dispatches.collectAsStateWithLifecycle()
+    val allDispatches by viewModel.allDispatches.collectAsStateWithLifecycle()
     var thermalLabels by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
     val allItems by viewModel.items.collectAsStateWithLifecycle()
     val allParties by viewModel.parties.collectAsStateWithLifecycle()
-    val allPrcs by viewModel.prcs.collectAsStateWithLifecycle()
+    val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val allPurchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
     val allQcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
     val downtimeRecords by viewModel.machineDowntime.collectAsStateWithLifecycle()
@@ -139,8 +140,9 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val packingList = remember(dispatches) { dispatches.filter { GvplSalesCatalog.effectiveDispatchType(it) == "PACKING" } }
     val challanList = remember(dispatches) { dispatches.filter { GvplSalesCatalog.effectiveDispatchType(it) == "DELIVERY_CHALLAN" } }
 
-    val monitorLines = remember(orders, allItems, allPrcs, dispatches) {
-        GvplSalesCatalog.buildOrderMonitorLines(orders, allItems, allPrcs, dispatches)
+    val monitorLines = remember(orders, allItems, allPrcs, allDispatches, dispatches) {
+        val dispPool = allDispatches.ifEmpty { dispatches }
+        GvplSalesCatalog.buildOrderMonitorLines(orders, allItems, allPrcs, dispPool)
     }
 
     var activeTab by remember { mutableStateOf(SalesSuiteTab.ENQUIRY) }
@@ -766,8 +768,9 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                         item { EmptyStateCard("No Packing Lists in $packingSubTab", "Tap + Add Packing to pack finished valve stock into boxes.") }
                     } else {
                         itemsIndexed(filtered, key = { idx, it -> "pk_${idx}_${it.id.ifBlank { it.dispatchNo }}" }) { _, pk ->
-                            val cons = remember(pk, dispatches) {
-                                PackingDispatchEngine.computePackingSlipConsumption(pk, dispatches)
+                            val dispPool = allDispatches.ifEmpty { dispatches }
+                            val cons = remember(pk, dispPool) {
+                                PackingDispatchEngine.computePackingSlipConsumption(pk, dispPool)
                             }
                             val matchedCust = customers.firstOrNull { it.companyName.equals(pk.customerName, true) }
                             val pkClosed = SalesValidation.isClosedDispatchStatus("PACKING", pk.status)
@@ -804,7 +807,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                 onClick = {
                                                     val res = PackingDispatchEngine.buildChallanPrefillFromPacking(
                                                         packing = pk,
-                                                        allDispatches = dispatches,
+                                                        allDispatches = dispPool,
                                                         allSalesDocs = allSalesDocs,
                                                         items = allItems,
                                                         prcs = allPrcs
@@ -816,7 +819,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                     }
                                                     val custMatch = customers.firstOrNull { it.companyName.equals(cleanCust, true) }
                                                     editingChallan = res.prefill.copy(
-                                                        dispatchNo = GvplSalesCatalog.nextDispatchDocNo("DC", fyShort, dispatches),
+                                                        dispatchNo = GvplSalesCatalog.nextDispatchDocNo("DC", fyShort, dispPool),
                                                         customerName = if (cleanCust == "FG Store Stock" || cleanCust == "SELF STOCK") "" else cleanCust,
                                                         customerGstin = custMatch?.gstin ?: res.prefill.customerGstin,
                                                         shipTo = custMatch?.let { c ->
@@ -1210,11 +1213,12 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     }
 
     editingDocType?.let { type ->
+        val dispPool = allDispatches.ifEmpty { dispatches }
         SalesDocumentFormDialog(
             docType = type,
             initial = editingSalesDoc,
             prefillSource = prefillSourceDoc,
-            allSalesDocs = salesDocs,
+            allSalesDocs = allSalesDocs,
             customers = customers,
             items = allItems,
             allConfigs = allConfigs,
@@ -1222,7 +1226,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             allPurchaseDocs = allPurchaseDocs,
             downtimeRecords = downtimeRecords,
             allFinanceVouchers = allFinanceVouchers,
-            allDispatches = dispatches,
+            allDispatches = dispPool,
             isAdmin = isAdmin,
             fyShort = fyShort,
             onSaveConfig = viewModel::saveConfigMaster,
@@ -1232,7 +1236,20 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                 val banner = SalesFeasibilityEngine.buildSpecialRequirementsBanner(meta, custName, soNo)
                 val today = GvplSalesCatalog.todayIso()
                 val existingList = allPurchaseDocs.toMutableList()
+                var createdCount = 0
+                var skippedCount = 0
                 shortages.forEachIndexed { idx, row ->
+                    val alreadyPending = existingList.any { doc ->
+                        doc.docType == "INDENT" &&
+                            doc.status.equals("PENDING", true) &&
+                            doc.refNo.equals(soNo, true) &&
+                            (doc.itemName.equals(row.itemName, true) ||
+                                GvplPurchaseCatalog.parsePurchaseLineItems(doc).any { it.itemName.equals(row.itemName, true) })
+                    }
+                    if (alreadyPending) {
+                        skippedCount += 1
+                        return@forEachIndexed
+                    }
                     val nextNo = GvplPurchaseCatalog.nextPurchaseDocNo(existingList, "INDENT", selectedFy)
                     val rate = row.item?.price ?: 0.0
                     val gst = row.item?.gstPercent ?: 18.0
@@ -1277,6 +1294,10 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                     )
                     existingList.add(indent)
                     viewModel.savePurchaseDoc(indent)
+                    createdCount += 1
+                }
+                if (skippedCount > 0 && createdCount == 0) {
+                    viewModel.showMessage("Pending shortage indent(s) already exist for $soNo.")
                 }
             },
             onCreatePrcsFromOrder = { soNo, custName, orderLines, meta, targetDate ->
@@ -1284,9 +1305,15 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                 val today = GvplSalesCatalog.todayIso()
                 val existingPrcs = allPrcs.toMutableList()
                 orderLines.forEach { ln ->
+                    val alreadyOpen = existingPrcs.any { p ->
+                        p.soNo.equals(soNo, true) &&
+                            p.productName.equals(ln.itemName, true) &&
+                            p.status in listOf("PLANNING", "IN_PROGRESS", "ON_HOLD")
+                    }
+                    if (alreadyOpen) return@forEach
                     val prcNo = ProductionCatalog.nextPrcNumber(existingPrcs, selectedFy)
                     val matched = allItems.firstOrNull { it.itemName.equals(ln.itemName, true) }
-                    val prc = PrcRecord(
+                    val basePrc = PrcRecord(
                         prcNo = prcNo,
                         prcDate = today,
                         targetDate = targetDate.ifBlank { today },
@@ -1305,6 +1332,13 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                         status = "PLANNING",
                         instruction = banner.take(390),
                         remark = if (meta.orderMode == "CUSTOMER_RESERVED") "CUSTOMER-RESERVED MATERIAL" else ""
+                    )
+                    val reqMats = ProductionCatalog.buildDefaultPrcMaterials(basePrc, allItems, allBoms)
+                    val routeSteps = ProductionCatalog.buildDefaultPrcRoute(basePrc, allItems, allBoms, allConfigs)
+                    val prc = basePrc.copy(
+                        requiredMaterialsJson = ProductionCatalog.serializePrcRequiredMaterials(reqMats).take(24000),
+                        processRouteJson = ProductionCatalog.serializePrcProcessRoute(routeSteps).take(12000),
+                        issuedQty = 0.0
                     )
                     existingPrcs.add(prc)
                     viewModel.savePrc(prc)
@@ -1325,12 +1359,13 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     }
 
     if (showPackingDialog) {
+        val dispPool = allDispatches.ifEmpty { dispatches }
         SalesPackingFormDialog(
             initial = editingPacking,
-            allDispatches = dispatches,
+            allDispatches = dispPool,
             items = allItems,
             prcs = allPrcs,
-            salesOrders = orders,
+            salesOrders = allSalesDocs.filter { it.docType == "SALES_ORDER" && it.status != "SHORT_CLOSED" && it.status != "CANCELLED" },
             bomDefinitions = allBoms,
             allConfigs = allConfigs,
             qcRecords = allQcRecords,
@@ -1346,14 +1381,16 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     }
 
     if (showChallanDialog) {
+        val dispPool = allDispatches.ifEmpty { dispatches }
         DeliveryChallanFormDialog(
             viewModel = viewModel,
             initial = editingChallan,
-            allDispatches = dispatches,
-            salesOrders = orders,
+            allDispatches = dispPool,
+            salesOrders = allSalesDocs.filter { it.docType == "SALES_ORDER" && it.status != "COMPLETED" && it.status != "SHORT_CLOSED" && it.status != "CANCELLED" },
             customers = customers,
             items = allItems,
             allPrcs = allPrcs,
+            bomDefinitions = allBoms,
             allConfigs = allConfigs,
             allParties = allParties,
             qcRecords = allQcRecords,

@@ -104,6 +104,16 @@ service cloud.firestore {
         : (hasAny ? p.matches('.*' + actionChar + '.*') : (actionChar != 'D'));
     }
 
+    function permStrHas(p, isGranular, chars) {
+      return isGranular
+        ? p.matches('.*[' + chars + '].*')
+        : (p.matches('.*[RWMDA].*') ? p.matches('.*[' + chars + '].*') : true);
+    }
+
+    function permMatchesAny(perms, isGranular, moduleKey, chars) {
+      return permStrHas(modulePermStr(perms, moduleKey, 'W'), isGranular, chars);
+    }
+
     function memberPermAllows(perms, moduleKey, actionChar) {
       let isGranular = perms is map && perms.get('_granular', '') == '1';
       return (!isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE'])) &&
@@ -300,9 +310,10 @@ service cloud.firestore {
       return m.active == true && (
         r == 'admin' || (
           r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
-            permFlagMatches(perms, isGranular, 'Store', 'W') ||
+            permMatchesAny(perms, isGranular, 'Store', 'W') ||
+            (txnType == 'RM_ISSUE' && permMatchesAny(perms, isGranular, 'Production', 'WM')) ||
             (txnType in ['INSPECTION', 'MANUAL_REJECTION', 'OUT_CHALLAN'] &&
-              (permFlagMatches(perms, isGranular, 'Quality & NDT', 'W') || permFlagMatches(perms, isGranular, 'Quality & NDT', 'M')))
+              permMatchesAny(perms, isGranular, 'Quality & NDT', 'WM'))
           )
         )
       );
@@ -325,11 +336,12 @@ service cloud.firestore {
       return m.active == true && (
         r == 'admin' || (
           r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
-            permFlagMatches(perms, isGranular, 'Store', 'M') ||
-            permFlagMatches(perms, isGranular, 'Store', 'W') ||
+            permMatchesAny(perms, isGranular, 'Store', 'WM') ||
+            (exTxnType == 'RM_ISSUE' && inTxnType == 'RM_ISSUE' &&
+              permMatchesAny(perms, isGranular, 'Production', 'WM')) ||
             (exTxnType in ['GRN', 'INSPECTION', 'MANUAL_REJECTION', 'OUT_CHALLAN'] &&
               inTxnType in ['GRN', 'INSPECTION', 'MANUAL_REJECTION', 'OUT_CHALLAN'] &&
-              (permFlagMatches(perms, isGranular, 'Quality & NDT', 'M') || permFlagMatches(perms, isGranular, 'Quality & NDT', 'W')))
+              permMatchesAny(perms, isGranular, 'Quality & NDT', 'WM'))
           )
         )
       );
@@ -369,6 +381,30 @@ service cloud.firestore {
       );
     }
 
+    function memberDocAllowsQcUpdate(m, testCategory, existingQcModule) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permMatchesAny(perms, isGranular, 'Quality & NDT', 'M') ||
+            (testCategory == 'INWARD_QC' && permMatchesAny(perms, isGranular, 'Store', 'WM')) ||
+            (existingQcModule == 'GAUGE_STOCK' && permMatchesAny(perms, isGranular, 'Maintenance', 'WM'))
+          )
+        )
+      );
+    }
+
+    function canQcRecordUpdate(workspaceId, testCategory, existingQcModule) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() && exists(path) &&
+        memberDocAllowsQcUpdate(get(path).data, testCategory, existingQcModule)
+      );
+    }
+
     function memberDocAllowsPrcUpdate(m, diffKeys) {
       let perms = m.get('permissions', {});
       let isGranular = perms is map && perms.get('_granular', '') == '1';
@@ -377,12 +413,11 @@ service cloud.firestore {
       return m.active == true && (
         r == 'admin' || (
           r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
-            permFlagMatches(perms, isGranular, 'Production', 'M') ||
-            permFlagMatches(perms, isGranular, 'Production', 'W') ||
-            (diffKeys.hasOnly(['completedQty', 'rejectedQty', 'pendingQcQty', 'stageStockQty', 'status', 'currentStage', 'processRouteJson', 'updatedAt']) &&
-              (permFlagMatches(perms, isGranular, 'Quality & NDT', 'M') || permFlagMatches(perms, isGranular, 'Quality & NDT', 'W'))) ||
             (diffKeys.hasOnly(['issuedQty', 'requiredMaterialsJson', 'updatedAt']) &&
-              (permFlagMatches(perms, isGranular, 'Store', 'W') || permFlagMatches(perms, isGranular, 'Store', 'M')))
+              permMatchesAny(perms, isGranular, 'Store', 'WMD')) ||
+            (diffKeys.hasOnly(['completedQty', 'rejectedQty', 'pendingQcQty', 'stageStockQty', 'status', 'currentStage', 'processRouteJson', 'updatedAt']) &&
+              permMatchesAny(perms, isGranular, 'Quality & NDT', 'WM')) ||
+            permMatchesAny(perms, isGranular, 'Production', 'WM')
           )
         )
       );
@@ -394,6 +429,91 @@ service cloud.firestore {
         isSignedIn() &&
         exists(path) &&
         memberDocAllowsPrcUpdate(get(path).data, diffKeys)
+      );
+    }
+
+    function memberDocAllowsMachineDowntimeWrite(m, data, actionChar) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permStrHas(perms.get('Maintenance', ''), isGranular, actionChar) ||
+            permStrHas(perms.get('Production', '') + ',' + perms.get('gen:production:prc', '') + ',' + perms.get('gen:production:outsource', ''), isGranular, actionChar) ||
+            (data.get('recordType', '') == 'PM_PLAN' &&
+              data.get('linkedGaugeCode', '') is string &&
+              data.get('linkedGaugeCode', '').size() > 0 &&
+              permStrHas(
+                perms.get('Quality & NDT', '') + ',' +
+                perms.get('gen:quality:inward_qc', '') + ',' +
+                perms.get('gen:quality:final_inspection', '') + ',' +
+                perms.get('gen:quality:hydro_ndt', '') + ',' +
+                perms.get('gen:quality:vendor_inspection', '') + ',' +
+                perms.get('gen:quality:line_inspection', '') + ',' +
+                perms.get('quality', ''),
+                isGranular,
+                'WM'
+              ))
+          )
+        )
+      );
+    }
+
+    function canMachineDowntimeWrite(workspaceId, data, actionChar) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() && exists(path) &&
+        memberDocAllowsMachineDowntimeWrite(get(path).data, data, actionChar)
+      );
+    }
+
+    function memberDocAllowsGateAuditWrite(m, recordType, actionChar) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permStrHas(
+              perms.get('Store', '') + ',' +
+              perms.get('gen:store:grn', '') + ',' +
+              perms.get('gen:store:inspection', '') + ',' +
+              perms.get('gen:store:rm_issue', '') + ',' +
+              perms.get('gen:store:stock_register', '') + ',' +
+              perms.get('gen:store:tool_issue', '') + ',' +
+              perms.get('store', ''),
+              isGranular,
+              actionChar
+            ) ||
+            permStrHas(perms.get('Packing & Dispatch', '') + ',' + perms.get('gen:sales:sales_order', '') + ',' + perms.get('gen:sales:delivery_challan', ''), isGranular, actionChar) ||
+            permStrHas(perms.get('Purchase', '') + ',' + perms.get('gen:purchase:po', '') + ',' + perms.get('gen:purchase:indent', ''), isGranular, actionChar) ||
+            (recordType == 'SCRAP_REGISTER' && (
+              permStrHas(perms.get('Production', '') + ',' + perms.get('gen:production:prc', '') + ',' + perms.get('gen:production:outsource', ''), isGranular, actionChar) ||
+              permStrHas(
+                perms.get('Quality & NDT', '') + ',' +
+                perms.get('gen:quality:inward_qc', '') + ',' +
+                perms.get('gen:quality:final_inspection', '') + ',' +
+                perms.get('gen:quality:hydro_ndt', '') + ',' +
+                perms.get('gen:quality:vendor_inspection', '') + ',' +
+                perms.get('gen:quality:line_inspection', '') + ',' +
+                perms.get('quality', ''),
+                isGranular,
+                'WM'
+              )
+            ))
+          )
+        )
+      );
+    }
+
+    function canGateAuditWrite(workspaceId, recordType, actionChar) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() && exists(path) &&
+        memberDocAllowsGateAuditWrite(get(path).data, recordType, actionChar)
       );
     }
 
@@ -1159,8 +1279,8 @@ service cloud.firestore {
       return data.assetType in ['FOUNDRY_PATTERN', 'FORGING_DIE', 'FIXTURE_MOULD', 'TOOL_CONSUMPTION'] &&
         reqString(data, 'assetCode', 1, 60) &&
         reqString(data, 'assetName', 1, 180) &&
-        optInt(data, 'currentShots') &&
-        optInt(data, 'maxLifeShots') &&
+        optNumber(data, 'currentShots') &&
+        optNumber(data, 'maxLifeShots') &&
         optNumber(data, 'qty') &&
         optString(data, 'status', 32) &&
         optString(data, 'remark', 500) &&
@@ -1293,7 +1413,7 @@ service cloud.firestore {
         reqString(data, 'actorEmail', 3, 180) &&
         optString(data, 'actorName', 120) &&
         reqString(data, 'module', 1, 80) &&
-        data.action in ['CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'SCHEDULE', 'TRANSFER', 'RESTORE', 'EXPORT', 'SETTINGS', 'CLEAR', 'ADMIN_FORCE_DELETE', 'ADMIN_OVERRIDE'] &&
+        data.action in ['CREATE', 'UPDATE', 'DELETE', 'APPROVE', 'REJECT', 'CANCEL', 'REOPEN', 'SETTLE', 'PROMOTE_ITEM', 'SPARE_ISSUE', 'SCHEDULE', 'TRANSFER', 'RESTORE', 'EXPORT', 'SETTINGS', 'CLEAR', 'ADMIN_FORCE_DELETE', 'ADMIN_OVERRIDE'] &&
         optString(data, 'docRef', 120) &&
         reqString(data, 'summary', 1, 500) &&
         isValidMemberUids(data.memberUids) &&
@@ -1635,12 +1755,12 @@ service cloud.firestore {
           isValidPrc(incoming()) &&
           canModuleAction(workspaceId, 'Production', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
-          isValidPrc(incoming()) &&
-          canPrcUpdate(workspaceId, incoming().diff(existing()).affectedKeys()) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          (isWorkspaceAdmin(workspaceId) || existing().status != 'SHORT_CLOSED') &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'requiredMaterialsJson', 'processRouteJson', 'issuedQty', 'memberUids', 'updatedAt']);
+          (existing().status != 'SHORT_CLOSED' || isWorkspaceAdmin(workspaceId)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'requiredMaterialsJson', 'processRouteJson', 'issuedQty', 'memberUids', 'updatedAt']) &&
+          isValidPrc(incoming()) &&
+          canPrcUpdate(workspaceId, incoming().diff(existing()).affectedKeys());
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Production', 'D');
       }
 
@@ -1694,7 +1814,7 @@ service cloud.firestore {
           canQcRecordWrite(workspaceId, incoming().testCategory, 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidQcRecord(incoming()) &&
-          canQcRecordWrite(workspaceId, incoming().testCategory, 'M') &&
+          canQcRecordUpdate(workspaceId, incoming().testCategory, existing().get('qcModule', '')) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied', 'memberUids', 'updatedAt']);
@@ -1771,10 +1891,10 @@ service cloud.firestore {
           incoming().keys().hasAll(['logNo', 'logDate', 'machineName', 'category', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark', 'linkedGaugeCode', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidMachineDowntime(incoming()) &&
-          (canModuleAction(workspaceId, 'Maintenance', 'W') || canModuleAction(workspaceId, 'Production', 'W'));
+          canMachineDowntimeWrite(workspaceId, incoming(), 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidMachineDowntime(incoming()) &&
-          (canModuleAction(workspaceId, 'Maintenance', 'M') || canModuleAction(workspaceId, 'Production', 'M')) &&
+          canMachineDowntimeWrite(workspaceId, incoming(), 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['logNo', 'logDate', 'machineName', 'department', 'category', 'startTime', 'endTime', 'downtimeMinutes', 'reportedBy', 'rootCause', 'actionTaken', 'status', 'recordType', 'prcNo', 'idleReason', 'activityName', 'frequency', 'lastMaintenanceDate', 'dueDate', 'scheduleDate', 'workflowStage', 'assignedTo', 'vendorName', 'sparesJson', 'spareCostTotal', 'remark', 'linkedGaugeCode', 'memberUids', 'updatedAt']);
@@ -2076,10 +2196,10 @@ service cloud.firestore {
           incoming().keys().hasOnly(['recordType', 'docNo', 'entryDate', 'entryTime', 'partyName', 'vehicleNo', 'driverName', 'driverPhone', 'lrNo', 'refDocNo', 'itemName', 'alloyGrade', 'qty', 'uom', 'grossWeightKg', 'tareWeightKg', 'netWeightKg', 'ratePerUnit', 'totalValue', 'expectedReturnDate', 'actualReturnDate', 'systemQty', 'physicalQty', 'varianceQty', 'approvalStatus', 'approvedBy', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidGateAuditRecord(incoming()) &&
           (incoming().recordType != 'STOCK_AUDIT' || incoming().get('approvalStatus', 'PENDING') == 'PENDING' || isWorkspaceAdmin(workspaceId)) &&
-          canAnyModuleAction3(workspaceId, 'Store', 'Packing & Dispatch', 'Purchase', 'W');
+          canGateAuditWrite(workspaceId, incoming().recordType, 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidGateAuditRecord(incoming()) &&
-          canAnyModuleAction3(workspaceId, 'Store', 'Packing & Dispatch', 'Purchase', 'M') &&
+          canGateAuditWrite(workspaceId, incoming().recordType, 'M') &&
           (incoming().recordType != 'STOCK_AUDIT' || incoming().get('approvalStatus', 'PENDING') == existing().get('approvalStatus', 'PENDING') || isWorkspaceAdmin(workspaceId)) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&

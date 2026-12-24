@@ -347,10 +347,14 @@ object ProductionValidation {
         } else {
             min(openAfter, max(0.0, roundQty(prc.pendingQcQty)))
         }
-        val nextStageStock = if (actionType == "ACCEPT" || isMovement) {
-            min(openAfter, max(0.0, roundQty(acceptedQty)))
-        } else {
-            openAfter
+        val stageChanged = isMovement && norm(effectiveNext) != norm(prc.currentStage)
+        val nextStageStock = when {
+            stageChanged -> min(openAfter, max(0.0, roundQty(acceptedQty)))
+            actionType == "ACCEPT" || isMovement -> min(
+                openAfter,
+                roundQty(max(0.0, prc.stageStockQty) + max(0.0, acceptedQty))
+            )
+            else -> min(openAfter, max(0.0, roundQty(prc.stageStockQty)))
         }
         return PrcCountersUpdate(
             currentStage = effectiveNext,

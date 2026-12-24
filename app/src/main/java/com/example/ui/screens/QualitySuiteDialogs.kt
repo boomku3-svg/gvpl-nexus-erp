@@ -368,15 +368,15 @@ fun RejectionReviewDialog(
         employees.map { SearchableOption(it.name, it.name, "${it.empCode} • ${it.department}") }
     }
 
-    val isLockedConsequence = existingQc?.consequenceApplied == true
+    val isLockedConsequence = existingQc != null
     ErpFormDialog(
-        title = if (isOverrideEdit) "Admin Override Review — ${existingQc.reportNo}" else "Rejection Review ($sourceType)",
-        confirmLabel = if (isOverrideEdit) "Override Review" else "Save Decision",
+        title = if (isOverrideEdit) "Reviewed Rejection — ${existingQc.reportNo}" else "Rejection Review ($sourceType)",
+        confirmLabel = if (isOverrideEdit) "Locked" else "Save Decision",
         onDismiss = onDismiss,
-        confirmEnabled = !isLockedConsequence && (!isOverrideEdit || isAdmin),
+        confirmEnabled = !isLockedConsequence,
         onConfirm = {
             if (isLockedConsequence) {
-                errorText = "Consequences already applied for ${existingQc.reportNo}. Record is read-only."
+                errorText = "Reviewed rejections are locked against editing or reopening. Use Retry Action only if downstream consequences are pending."
                 return@ErpFormDialog
             }
             val qty = reviewedQtyText.toDoubleOrNull() ?: 0.0
@@ -388,7 +388,7 @@ fun RejectionReviewDialog(
                 productName = productName,
                 decision = decision,
                 reviewQty = qty,
-                maxAvailableQty = if (isOverrideEdit) 0.0 else maxAvailableQty,
+                maxAvailableQty = maxAvailableQty,
                 existingReviews = existingReviews,
                 editingId = existingQc?.id.orEmpty()
             )
@@ -405,13 +405,12 @@ fun RejectionReviewDialog(
             )
             val built = QcRecord(
                 id = existingQc?.id.orEmpty(),
-                reportNo = existingQc?.reportNo?.ifBlank { nextReportNo } ?: nextReportNo,
-                inspectionDate = existingQc?.inspectionDate?.ifBlank { today } ?: today,
-                prcNo = existingQc?.prcNo?.ifBlank { if (sourceType == "MANUFACTURING") refNo.trim() else "" }
-                    ?: if (sourceType == "MANUFACTURING") refNo.trim() else "",
+                reportNo = reportNoToUse,
+                inspectionDate = reviewDateToUse,
+                prcNo = if (sourceType == "MANUFACTURING") refNo.trim() else "",
                 productName = productName.trim(),
                 testCategory = "REJECTION_REVIEW",
-                testMethod = existingQc?.testMethod?.ifBlank { sourceType } ?: sourceType,
+                testMethod = sourceType,
                 inspectedQty = qty,
                 acceptedQty = if (isPass) qty else 0.0,
                 rejectedQty = if (isPass) 0.0 else qty,
@@ -419,26 +418,22 @@ fun RejectionReviewDialog(
                 result = if (isPass) "PASS" else "FAIL",
                 remarks = note.trim(),
                 qcModule = "REJECTION_REVIEW",
-                subStatus = existingQc?.subStatus?.ifBlank { "REVIEWED" } ?: "REVIEWED",
+                subStatus = "REVIEWED",
                 refDocNo = refNo.trim().ifBlank { nextReportNo },
-                partyName = existingQc?.partyName?.ifBlank { partyNameInitial.trim() } ?: partyNameInitial.trim(),
+                partyName = partyNameInitial.trim(),
                 processName = processName.trim(),
                 machineName = machineName.trim(),
                 operatorName = operatorName.trim(),
                 decision = decision,
                 detailsJson = GvplQualityCatalog.serializeDetails(det),
-                consequenceApplied = isLockedConsequence
+                consequenceApplied = false
             )
-            if (isOverrideEdit) {
-                pendingOverrideRecord = built
-            } else {
-                onSave(built, false)
-            }
+            onSave(built, false)
         }
     ) {
         QualityDialogErrorBanner(errorText)
         if (isLockedConsequence) {
-            StatusBadge("Consequences Locked (Read-Only)", BadgeTone.NEUTRAL)
+            StatusBadge("Rejection Review Locked (Read-Only)", BadgeTone.NEUTRAL)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(refNo, { refNo = it }, if (sourceType == "GRN") "GRN No." else "PRC / Ref No.", modifier = Modifier.weight(1f))
@@ -456,28 +451,6 @@ fun RejectionReviewDialog(
         }
         ErpTextField(processName, { processName = it }, "Process / Stage")
         ErpTextField(note, { note = it }, "Review Note", singleLine = false, minLines = 2)
-    }
-    pendingOverrideRecord?.let { rec ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { pendingOverrideRecord = null },
-            title = { Text("Confirm Admin Review Override?") },
-            text = { Text("Update completed Rejection Review ${rec.reportNo} metadata without duplicating downstream scrap/rework/return documents? Logged as ADMIN_OVERRIDE.") },
-            confirmButton = {
-                androidx.compose.material3.Button(
-                    onClick = {
-                        pendingOverrideRecord = null
-                        onSave(rec, true)
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Confirm Override") }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(
-                    onClick = { pendingOverrideRecord = null },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) { Text("Cancel") }
-            }
-        )
     }
 }
 

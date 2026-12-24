@@ -28,6 +28,7 @@ import {
 } from '../lib/erpValidation';
 import {
   findDuplicateStoreDocNo,
+  getPendingStoreReturnQty,
   isPoEligibleForGrn,
   parseStrictStoreDateMillis,
   validateStoreGrnInput,
@@ -722,11 +723,35 @@ export const StoreIssueFormModal: React.FC<{
   const baselineRef = useRef<string | null>(null);
   const issueSessionKey = `store_issue:${mode}:${forPrc?.id || 'new'}`;
 
+  const allocateFifoForItem = useCallback(
+    (targetItem: string, neededQty: number): Record<string, string> => {
+      const target = Math.max(0, Number(neededQty) || 0);
+      if (!targetItem.trim() || target <= 0) return {};
+      const itemBatches = computeBatchStockForItem(targetItem, allStoreTxns, items);
+      const nextMap: Record<string, string> = {};
+      let rem = target;
+      for (const b of itemBatches) {
+        if (rem <= 0.0001) break;
+        const avail = Math.max(0, Number(b.stockQty) || 0);
+        if (avail <= 0.0001) continue;
+        const take = Math.min(avail, rem);
+        nextMap[b.key] = String(Number(take.toFixed(3)));
+        rem = Number((rem - take).toFixed(3));
+      }
+      return nextMap;
+    },
+    [allStoreTxns, items]
+  );
+
   const buildCleanIssueValues = useCallback(() => {
     const initialMats =
       forPrc && mode === 'RM_ISSUE' ? buildDefaultPrcMaterials(forPrc, items, bomDefinitions) : [];
     const firstPending =
       initialMats.find((m) => m.requiredQty - m.issuedQty > 0.001) || initialMats[0] || null;
+    const initQtyNum = firstPending
+      ? Math.max(1, Number((firstPending.requiredQty - firstPending.issuedQty).toFixed(3)))
+      : 0;
+    const initBatchMap = firstPending ? allocateFifoForItem(firstPending.itemName, initQtyNum) : {};
     return {
       docNo: nextStoreDocNo(allStoreTxns, mode, financialYear),
       txnDate: todayIsoDate(),
@@ -735,11 +760,11 @@ export const StoreIssueFormModal: React.FC<{
       issuedTo: '',
       returnable: mode === 'TOOL_ISSUE',
       remark: forPrc ? `Issued for ${forPrc.prcNo}` : '',
-      batchQtyMap: {} as Record<string, string>,
+      batchQtyMap: initBatchMap,
       manualBatch: '',
-      manualQty: firstPending ? String(Math.max(1, Number((firstPending.requiredQty - firstPending.issuedQty).toFixed(3)))) : '',
+      manualQty: initQtyNum > 0 ? String(initQtyNum) : '',
     };
-  }, [allStoreTxns, mode, financialYear, forPrc, items, bomDefinitions]);
+  }, [allStoreTxns, mode, financialYear, forPrc, items, bomDefinitions, allocateFifoForItem]);
 
   const applyIssueValues = useCallback((v: ReturnType<typeof buildCleanIssueValues>) => {
     setDocNo(v.docNo);
@@ -931,12 +956,33 @@ export const StoreIssueFormModal: React.FC<{
         return;
       }
       if (mq > 0) {
-        entries.push({
-          location: 'Main Store',
-          rack: 'RM A-1',
-          heatBatchNo: manualBatch.trim() || 'GENERAL',
-          qty: mq,
-        });
+        if (batches.length > 0) {
+          let rem = mq;
+          for (const b of batches) {
+            if (rem <= 0.0001) break;
+            const avail = Math.max(0, Number(b.stockQty) || 0);
+            if (avail <= 0.0001) continue;
+            const take = Math.min(avail, rem);
+            entries.push({ location: b.location, rack: b.rack, heatBatchNo: b.heatBatchNo, qty: Number(take.toFixed(3)) });
+            rem = Number((rem - take).toFixed(3));
+          }
+          if (rem > 0.001) {
+            const firstB = batches[0];
+            entries.push({
+              location: firstB.location || 'Main Store',
+              rack: firstB.rack || 'RM A-1',
+              heatBatchNo: manualBatch.trim() || firstB.heatBatchNo || 'GENERAL',
+              qty: rem,
+            });
+          }
+        } else {
+          entries.push({
+            location: 'Main Store',
+            rack: 'RM A-1',
+            heatBatchNo: manualBatch.trim() || 'GENERAL',
+            qty: mq,
+          });
+        }
       }
     }
     const stockErr = validateStoreStockIssue({
@@ -1166,8 +1212,10 @@ export const StoreIssueFormModal: React.FC<{
                 const mats = buildDefaultPrcMaterials(rec, items, bomDefinitions);
                 const firstPend = mats.find((m) => m.requiredQty - m.issuedQty > 0.001) || mats[0];
                 if (firstPend) {
+                  const targetQ = Math.max(1, Number((firstPend.requiredQty - firstPend.issuedQty).toFixed(3)));
                   setItemName(firstPend.itemName);
-                  setManualQty(String(Math.max(1, Number((firstPend.requiredQty - firstPend.issuedQty).toFixed(3)))));
+                  setManualQty(String(targetQ));
+                  setBatchQtyMap(allocateFifoForItem(firstPend.itemName, targetQ));
                 }
                 if (!remark.trim()) setRemark(`Issued for ${rec.prcNo}`);
               }
@@ -1228,8 +1276,10 @@ export const StoreIssueFormModal: React.FC<{
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const targetQ = pend > 0 ? pend : ln.requiredQty;
                                   setItemName(ln.itemName);
-                                  setManualQty(String(pend > 0 ? pend : ln.requiredQty));
+                                  setManualQty(String(targetQ));
+                                  setBatchQtyMap(allocateFifoForItem(ln.itemName, targetQ));
                                 }}
                                 className="px-2 py-0.5 rounded bg-[var(--gvpl-accent)] text-white text-[10px] font-semibold"
                               >
@@ -1390,14 +1440,28 @@ export const StoreReturnModal: React.FC<{
   target: StoreTxnRecord | null;
   onClose: () => void;
 }> = ({ target, onClose }) => {
-  const { allStoreTxns, saveRecord, syncItemOperationalCounters, notify } = useErp();
+  const {
+    allStoreTxns,
+    items,
+    gateAndAuditRecords,
+    financialYear,
+    saveRecord,
+    logAdminAudit,
+    syncItemOperationalCounters,
+    notify,
+  } = useErp();
   const [returnNow, setReturnNow] = useState('');
+  const [missedNow, setMissedNow] = useState('0');
+  const [brokenNow, setBrokenNow] = useState('0');
+  const [scrapNow, setScrapNow] = useState('0');
   const [returnedDate, setReturnedDate] = useState(todayIsoDate());
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const pendingQty = target ? Math.max(0, Number(((target.qty || 0) - (target.returnQty || 0)).toFixed(3))) : 0;
+  const isTool = target?.txnType === 'TOOL_ISSUE';
+  const pendingQty = target ? getPendingStoreReturnQty(target) : 0;
+  const prevClosed = target ? Number(Math.max(0, (target.qty || 0) - pendingQty).toFixed(3)) : 0;
   const initSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -1408,6 +1472,9 @@ export const StoreReturnModal: React.FC<{
     if (initSessionRef.current === target.id) return;
     initSessionRef.current = target.id;
     setReturnNow(String(pendingQty));
+    setMissedNow('0');
+    setBrokenNow('0');
+    setScrapNow('0');
     setReturnedDate(todayIsoDate());
     setRemark(target.remark || '');
     setError(null);
@@ -1417,13 +1484,19 @@ export const StoreReturnModal: React.FC<{
 
   const handleReturn = async () => {
     if (saving) return;
-    const q = Number(returnNow);
+    const q = Number(returnNow || 0);
+    const mq = isTool ? Number(missedNow || 0) : 0;
+    const bq = isTool ? Number(brokenNow || 0) : 0;
+    const sq = isTool ? Number(scrapNow || 0) : 0;
     const retErr = validateStoreReturnInput({
       returnedQty: q,
-      previouslyReturned: Number(target.returnQty || 0),
+      previouslyReturned: prevClosed,
       originalQty: Number(target.qty || 0),
       txnDate: target.txnDate || '',
       returnedDate: returnedDate || '',
+      missedQty: mq,
+      brokenQty: bq,
+      scrapQty: sq,
     });
     if (retErr) {
       setError(retErr);
@@ -1432,22 +1505,93 @@ export const StoreReturnModal: React.FC<{
     setSaving(true);
     setError(null);
     try {
-      const nextReturn = Number(((target.returnQty || 0) + q).toFixed(3));
-      const fullyReturned = nextReturn >= (target.qty || 0) - 0.001;
+      const cleanReuse = roundQty(Math.max(0, q));
+      const cleanMissed = roundQty(Math.max(0, mq));
+      const cleanBroken = roundQty(Math.max(0, bq));
+      const cleanScrap = roundQty(Math.max(0, sq));
+      const nextReturn = roundQty((target.returnQty || 0) + cleanReuse);
+      const nextMissed = roundQty((target.missedQty || 0) + cleanMissed);
+      const nextBroken = roundQty((target.rejectedQty || 0) + cleanBroken);
+      const nextScrap = roundQty((target.scrapQty || 0) + cleanScrap);
+      const nextTotalClosed = roundQty(nextReturn + nextMissed + nextBroken + nextScrap);
+      const fullyReturned = nextTotalClosed >= (target.qty || 0) - 0.001;
+      const cleanRetDate = formatDateDmy(returnedDate || todayIsoDate());
+      const scrapTotalNow = roundQty(cleanBroken + cleanScrap);
+      const splitSuffix =
+        isTool && (cleanMissed > 0 || scrapTotalNow > 0)
+          ? ` [Reuse: ${cleanReuse}, Miss: ${cleanMissed}, Broken: ${cleanBroken}, Scrap: ${cleanScrap}]`
+          : '';
       const updatedTxn: StoreTxnRecord = {
         ...target,
         returnQty: nextReturn,
-        returnedDate: formatDateDmy(returnedDate || todayIsoDate()),
+        missedQty: nextMissed,
+        rejectedQty: nextBroken,
+        scrapQty: nextScrap,
+        returnedDate: cleanRetDate,
         status: fullyReturned ? 'COMPLETED' : 'PENDING_RETURN',
-        remark: remark.trim(),
+        remark: `${remark.trim()}${splitSuffix}`.trim().slice(0, 480),
       };
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         target.id,
         updatedTxn as unknown as Record<string, unknown>,
-        target.txnType === 'OUT_CHALLAN' ? 'Out Challan Return' : 'Store Return',
+        target.txnType === 'OUT_CHALLAN' ? 'Out Challan Return' : isTool ? 'Tool 4-Way Return' : 'Store Return',
         target.docNo
       );
+      if (isTool && scrapTotalNow > 0) {
+        const scrapDocNo = nextFyScopedDocNo(
+          'SCR',
+          financialYear,
+          gateAndAuditRecords.filter((g) => g.recordType === 'SCRAP_REGISTER').map((g) => g.docNo),
+          3
+        );
+        const matchedItem = items.find((i) => i.itemName.trim().toLowerCase() === target.itemName.trim().toLowerCase());
+        const wtKg = roundQty(scrapTotalNow * (matchedItem?.weightKg || 0));
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
+          null,
+          {
+            recordType: 'SCRAP_REGISTER',
+            docNo: scrapDocNo,
+            entryDate: cleanRetDate,
+            partyName: target.issuedTo || 'Tool Room',
+            vehicleNo: '',
+            driverName: '',
+            driverPhone: '',
+            refDocNo: target.docNo,
+            itemName: target.itemName,
+            alloyGrade: matchedItem?.materialGrade || '',
+            qty: scrapTotalNow,
+            uom: target.uom || 'NOS',
+            grossWeightKg: wtKg,
+            tareWeightKg: 0,
+            netWeightKg: wtKg,
+            ratePerUnit: 0,
+            totalValue: 0,
+            expectedReturnDate: '',
+            actualReturnDate: '',
+            systemQty: 0,
+            physicalQty: 0,
+            varianceQty: 0,
+            approvalStatus: 'NA',
+            approvedBy: '',
+            status: 'OPEN',
+            remark: `Tool Return (${target.docNo}): Broken ${cleanBroken}, Scrap ${cleanScrap}${
+              cleanMissed > 0 ? `, Missed ${cleanMissed}` : ''
+            }${remark.trim() ? ` — ${remark.trim()}` : ''}`.slice(0, 580),
+          },
+          'Scrap Register',
+          scrapDocNo
+        );
+      }
+      if (isTool && cleanMissed > 0) {
+        await logAdminAudit(
+          'Store',
+          'UPDATE',
+          target.docNo,
+          `Tool Return ${target.docNo} (${target.itemName}): Missed/Lost=${cleanMissed} ${target.uom}, Reuse=${cleanReuse}, Broken=${cleanBroken}, Scrap=${cleanScrap}`
+        );
+      }
       const nextStoreTxns = allStoreTxns.map((t) => (t.id === target.id ? updatedTxn : t));
       const affectedItems = Array.from(
         new Set(
@@ -1460,7 +1604,12 @@ export const StoreReturnModal: React.FC<{
         storeTxns: nextStoreTxns,
         reconcileStockItemNames: affectedItems,
       });
-      notify(`Returned ${q} of ${target.itemName} to store stock.`, 'success');
+      notify(
+        isTool
+          ? `Tool Return saved: Reuse ${cleanReuse} (Stock), Missed ${cleanMissed}, Broken ${cleanBroken}, Scrap ${cleanScrap}.`
+          : `Returned ${cleanReuse} of ${target.itemName} to store stock.`,
+        'success'
+      );
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Return failed.');
@@ -1473,27 +1622,47 @@ export const StoreReturnModal: React.FC<{
     <Modal
       open={Boolean(target)}
       onClose={() => !saving && onClose()}
-      title={target.txnType === 'OUT_CHALLAN' ? `Out Challan Return — ${target.docNo}` : `Return Material — ${target.docNo}`}
-      subtitle={`${target.itemName} • Issued: ${target.qty} • Pending Return: ${pendingQty}`}
-      maxWidthClass="max-w-md"
+      title={
+        target.txnType === 'OUT_CHALLAN'
+          ? `Out Challan Return — ${target.docNo}`
+          : isTool
+          ? `Tool Store Inspection & Return — ${target.docNo}`
+          : `Return Material — ${target.docNo}`
+      }
+      subtitle={`${target.itemName} • Issued: ${target.qty} • Pending: ${pendingQty} ${target.uom}`}
+      maxWidthClass="max-w-lg"
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
             Cancel
           </button>
-          <SaveActionButton saving={saving} label="Record Return" onClick={handleReturn} />
+          <SaveActionButton saving={saving} label={isTool ? 'Record 4-Way Split' : 'Record Return'} onClick={handleReturn} />
         </>
       }
     >
       <InlineFormError message={error} />
       <div className="flex items-center gap-2 text-xs p-2.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300">
         <RotateCcw className="w-4 h-4 shrink-0" />
-        Returning material automatically restores Item Master &amp; batch stock.
+        {isTool
+          ? 'Only Reuse qty restores Store Stock. Broken + Scrap auto-post to Scrap Register; Missed logs on Audit Trail.'
+          : 'Returning material automatically restores Item Master & batch stock.'}
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label={`Return Qty (Max ${pendingQty}) *`} value={returnNow} onChange={setReturnNow} type="number" />
-        <Field label="Return Date *" value={returnedDate} onChange={setReturnedDate} type="date" />
-      </div>
+      {isTool ? (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label={`For Reuse (Restores Stock) *`} value={returnNow} onChange={setReturnNow} type="number" />
+            <Field label="Missed / Lost (Audit)" value={missedNow} onChange={setMissedNow} type="number" />
+            <Field label="Broken (Scrap Reg)" value={brokenNow} onChange={setBrokenNow} type="number" />
+            <Field label="Scrap (Scrap Reg)" value={scrapNow} onChange={setScrapNow} type="number" />
+          </div>
+          <Field label="Return / Inspection Date *" value={returnedDate} onChange={setReturnedDate} type="date" />
+        </>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label={`Return Qty (Max ${pendingQty}) *`} value={returnNow} onChange={setReturnNow} type="number" />
+          <Field label="Return Date *" value={returnedDate} onChange={setReturnedDate} type="date" />
+        </div>
+      )}
       <TextAreaField label="Return Remark" value={remark} onChange={setRemark} rows={2} />
     </Modal>
   );

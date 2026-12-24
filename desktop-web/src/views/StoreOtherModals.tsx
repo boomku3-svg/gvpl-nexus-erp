@@ -1011,8 +1011,13 @@ export const ManualRejectionModal: React.FC<{ open: boolean; onClose: () => void
 };
 
 // ---------------- 6. OPENING STOCK MODAL ----------------
-export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+export const OpeningStockModal: React.FC<{
+  open: boolean;
+  editing?: StoreTxnRecord | null;
+  onClose: () => void;
+}> = ({ open, editing = null, onClose }) => {
   const { allStoreTxns, items, financialYear, isAdmin, saveRecord, syncItemOperationalCounters, navigateToMasterCreator, notify } = useErp();
+  const [docNo, setDocNo] = useState('');
   const [itemName, setItemName] = useState('');
   const [txnDate, setTxnDate] = useState(todayIsoDate());
   const [rack, setRack] = useState('RM A-1');
@@ -1036,36 +1041,50 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
   }, [allStoreTxns]);
 
   const initSessionRef = useRef<string | null>(null);
+  const sessionKey = `open:${editing?.id || 'new'}`;
 
   useEffect(() => {
     if (!open) {
       initSessionRef.current = null;
       return;
     }
-    if (initSessionRef.current === 'open') return;
-    initSessionRef.current = 'open';
-    setItemName('');
-    setTxnDate(todayIsoDate());
-    setRack('RM A-1');
-    setLocation('Raw Material Area');
-    setBatchNo('');
-    setQty('0');
-    setPrice('0');
+    if (initSessionRef.current === sessionKey) return;
+    initSessionRef.current = sessionKey;
+    if (editing) {
+      setDocNo(editing.docNo || '');
+      setItemName(editing.itemName || '');
+      setTxnDate(toIsoInputDate(editing.txnDate || '') || todayIsoDate());
+      setRack(editing.rack || 'RM A-1');
+      setLocation(editing.location || 'Raw Material Area');
+      setBatchNo(editing.heatBatchNo || '');
+      setQty(String(editing.qty ?? 0));
+      setPrice(String(editing.price ?? 0));
+    } else {
+      setDocNo('');
+      setItemName('');
+      setTxnDate(todayIsoDate());
+      setRack('RM A-1');
+      setLocation('Raw Material Area');
+      setBatchNo('');
+      setQty('0');
+      setPrice('0');
+    }
     setError(null);
-  }, [open]);
+  }, [open, editing, sessionKey]);
 
   const handleSave = async () => {
     if (saving) return;
-    const docNo = nextStoreDocNo(allStoreTxns, 'OPENING_STOCK', financialYear);
+    const effectiveDocNo = (editing ? docNo.trim() || editing.docNo : nextStoreDocNo(allStoreTxns, 'OPENING_STOCK', financialYear)).trim();
     const q = Number(qty);
     const unitPrice = Number(price || 0);
     const openErr = validateOpeningStockInput({
-      docNo,
+      docNo: effectiveDocNo,
       txnDate: txnDate || '',
       itemName: itemName.trim(),
       qty: q,
       price: unitPrice,
       existingTxns: allStoreTxns,
+      excludeId: editing?.id || '',
       isAdmin,
     });
     if (openErr) {
@@ -1078,7 +1097,7 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
       const match = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
       const payload = {
         txnType: 'OPENING_STOCK' as const,
-        docNo,
+        docNo: effectiveDocNo,
         txnDate: formatDateDmy(txnDate || todayIsoDate()),
         grnType: '',
         partyName: '',
@@ -1091,38 +1110,49 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
         uom: match?.uom || 'NOS',
         location,
         rack: rack.trim(),
-        heatBatchNo: batchNo.trim() || `OP-${docNo}`,
+        heatBatchNo: batchNo.trim() || `OP-${effectiveDocNo}`,
         qty: roundStoreQty(q),
         returnQty: 0,
         acceptedQty: roundStoreQty(q),
         rejectedQty: 0,
-        stockBefore: match?.stockQty || 0,
+        stockBefore: editing ? editing.stockBefore || 0 : match?.stockQty || 0,
         price: unitPrice > 0 ? unitPrice : match?.price || 0,
         returnable: false,
         finalStore: false,
         issuedTo: '',
         lineItemsText: '',
         status: 'COMPLETED',
-        remark: 'Opening Stock Entry',
+        remark: editing?.remark || 'Opening Stock Entry',
       };
       const savedId = await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
-        null,
+        editing?.id || null,
         payload,
         'Opening Stock',
-        docNo
+        effectiveDocNo
       );
-      const createdTxn: StoreTxnRecord = {
-        id: savedId || `op_${Date.now()}`,
-        memberUids: [],
-        createdBy: '',
+      const savedTxn: StoreTxnRecord = {
+        id: editing?.id || savedId || `op_${Date.now()}`,
+        memberUids: editing?.memberUids || [],
+        createdBy: editing?.createdBy || '',
         ...payload,
       };
+      const nextTxns = editing
+        ? allStoreTxns.map((t) => (t.id === editing.id ? savedTxn : t))
+        : [savedTxn, ...allStoreTxns];
+      const reconcileNames = Array.from(
+        new Set([itemName.trim(), editing?.itemName?.trim() || ''].filter(Boolean))
+      );
       await syncItemOperationalCounters({
-        storeTxns: [createdTxn, ...allStoreTxns],
-        reconcileStockItemNames: [itemName.trim()],
+        storeTxns: nextTxns,
+        reconcileStockItemNames: reconcileNames,
       });
-      notify(`Opening Stock ${docNo} added (+${q} ${payload.uom}).`, 'success');
+      notify(
+        editing
+          ? `Opening Stock ${effectiveDocNo} updated (${q} ${payload.uom}).`
+          : `Opening Stock ${effectiveDocNo} added (+${q} ${payload.uom}).`,
+        'success'
+      );
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save opening stock.');
@@ -1136,14 +1166,14 @@ export const OpeningStockModal: React.FC<{ open: boolean; onClose: () => void }>
       <Modal
       open={open}
       onClose={() => !saving && onClose()}
-      title="Add Opening Stock"
+      title={editing ? `Edit Opening Stock — ${editing.docNo}` : 'Add Opening Stock'}
       maxWidthClass="max-w-lg"
       footer={
         <>
           <button type="button" disabled={saving} onClick={onClose} className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]">
             Close
           </button>
-          <SaveActionButton saving={saving} label="Save Opening Stock" onClick={handleSave} />
+          <SaveActionButton saving={saving} label={editing ? 'Update Opening Stock' : 'Save Opening Stock'} onClick={handleSave} />
         </>
       }
     >

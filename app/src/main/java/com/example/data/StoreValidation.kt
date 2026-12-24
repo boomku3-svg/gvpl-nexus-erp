@@ -454,22 +454,38 @@ object StoreValidation {
         return null
     }
 
+    fun pendingReturnQty(txn: StoreTxnRecord): Double {
+        val closed = txn.returnQty + txn.missedQty + txn.rejectedQty + txn.scrapQty
+        return roundQty(max(0.0, txn.qty - closed))
+    }
+
     fun validateStoreReturnInput(
         returnedQty: Double,
         previouslyReturned: Double,
         originalQty: Double,
         txnDate: String,
-        returnedDate: String
+        returnedDate: String,
+        missedQty: Double = 0.0,
+        brokenQty: Double = 0.0,
+        scrapQty: Double = 0.0
     ): String? {
-        if (!returnedQty.isFinite() || returnedQty <= 0.0) {
-            return "Return Qty must be greater than 0."
+        if (!returnedQty.isFinite() || returnedQty < 0.0 ||
+            !missedQty.isFinite() || missedQty < 0.0 ||
+            !brokenQty.isFinite() || brokenQty < 0.0 ||
+            !scrapQty.isFinite() || scrapQty < 0.0
+        ) {
+            return "Return, Missed, Broken, and Scrap quantities cannot be negative."
+        }
+        val totalNow = roundQty(returnedQty + missedQty + brokenQty + scrapQty)
+        if (totalNow <= 0.0) {
+            return "Enter at least one quantity greater than 0."
         }
         val maxAllowed = roundQty(max(0.0, originalQty - previouslyReturned))
         if (maxAllowed <= 0.0) {
             return "This issue has no pending returnable quantity left."
         }
-        if (returnedQty > maxAllowed + EPS) {
-            return "Return Qty (${roundQty(returnedQty)}) exceeds pending returnable balance ($maxAllowed)."
+        if (totalNow > maxAllowed + EPS) {
+            return "Total accounted qty ($totalNow) exceeds pending returnable balance ($maxAllowed)."
         }
         val retMs = parseStrictDateMillis(returnedDate) ?: return "Valid Return Date is required."
         val txnMs = parseStrictDateMillis(txnDate)

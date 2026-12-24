@@ -39,6 +39,7 @@ import {
 import {
   buildChallanPrefillFromPacking,
   buildChallanPrefillFromSoRemaining,
+  computeChallanBatchesForItem,
   computePackingSlipConsumption,
   EMPTY_LOGISTICS_META,
   parseLogisticsMeta,
@@ -80,12 +81,18 @@ import {
   stripSalesOrderMeta,
   type SalesOrderMode,
 } from '../lib/salesFeasibilityEngine';
-import { nextPrcNumber } from '../data/productionCatalog';
+import {
+  buildDefaultPrcMaterials,
+  buildDefaultPrcRoute,
+  nextPrcNumber,
+  serializePrcProcessRoute,
+  serializePrcRequiredMaterials,
+} from '../data/productionCatalog';
 import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseCatalog';
 import { resolveWorkbenchForProduct } from '../lib/itemWorkbench';
 import { evaluatePartyCreditStatus, fmtInr } from '../lib/phase4Engines';
 import { safeLower, safeStr } from '../lib/cloudSanitizer';
-import { FIRESTORE_COLLECTIONS, type DispatchRecord, type PurchaseDocRecord, type SalesDocRecord } from '../types/erp';
+import { FIRESTORE_COLLECTIONS, type DispatchRecord, type PrcRecord, type PurchaseDocRecord, type SalesDocRecord } from '../types/erp';
 
 type SalesDocMode = 'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER';
 type SalesDocPayload = Omit<SalesDocRecord, 'id' | 'memberUids' | 'createdBy' | 'createdAtMillis' | 'updatedAtMillis'>;
@@ -410,6 +417,8 @@ export const SalesDocumentModal: React.FC<{
   const {
     parties,
     items,
+    configMasters,
+    bomDefinitions,
     allSalesDocs,
     allDispatchRecords,
     allPurchaseDocs,
@@ -1383,7 +1392,7 @@ export const SalesDocumentModal: React.FC<{
                                 }
                                 const prcNo = nextPrcNumber(existingPrcs, financialYear);
                                 const matched = items.find((i) => i.itemName.toLowerCase() === ln.itemName.toLowerCase());
-                                const prcPayload = {
+                                const basePrc = {
                                   prcNo,
                                   prcDate: todayIsoDate(),
                                   targetDate: deliveryDate || feasibility.maxDeliveryDate || todayIsoDate(),
@@ -1408,6 +1417,14 @@ export const SalesDocumentModal: React.FC<{
                                   status: 'PLANNING' as const,
                                   instruction: banner.slice(0, 390),
                                   remark: orderMode === 'CUSTOMER_RESERVED' ? 'CUSTOMER-RESERVED MATERIAL' : '',
+                                };
+                                const reqMats = buildDefaultPrcMaterials(basePrc as PrcRecord, items, bomDefinitions);
+                                const routeSteps = buildDefaultPrcRoute(basePrc as PrcRecord, items, bomDefinitions, configMasters);
+                                const prcPayload = {
+                                  ...basePrc,
+                                  requiredMaterialsJson: serializePrcRequiredMaterials(reqMats).slice(0, 24000),
+                                  processRouteJson: serializePrcProcessRoute(routeSteps).slice(0, 12000),
+                                  issuedQty: 0,
                                 };
                                 existingPrcs.push({ id: `tmp_prc_${idx}`, memberUids: [], createdBy: '', ...prcPayload });
                                 await saveRecord(FIRESTORE_COLLECTIONS.PRCS, null, prcPayload, 'Auto-Create PRC from Sales Order', prcNo);
@@ -1902,7 +1919,7 @@ export const SalesPackingModal: React.FC<{
       targetDate: dispatchDate.trim() || todayIsoDate(),
       soNo: soNo.trim(),
       prcNo: batches[0]?.batchNo || '',
-      customerName: customerName.trim() || 'SELF STOCK',
+      customerName: customerName.trim() || 'FG Store Stock',
       invoiceNo: '',
       productName: productName.trim(),
       packingStandard: packingStandard.trim(),
@@ -2235,6 +2252,7 @@ export const DeliveryChallanModal: React.FC<{
     items,
     parties,
     configMasters,
+    bomDefinitions,
     qcRecords,
     financeVouchers,
     dispatchRecords,
@@ -2278,6 +2296,9 @@ export const DeliveryChallanModal: React.FC<{
   const [boxCount, setBoxCount] = useState('1');
   const [netWeightKg, setNetWeightKg] = useState('0');
   const [grossWeightKg, setGrossWeightKg] = useState('0');
+  const [packingStandard, setPackingStandard] = useState('');
+  const [packingMaterial, setPackingMaterial] = useState('');
+  const [qtyPerBox, setQtyPerBox] = useState(0);
   const [boxNotes, setBoxNotes] = useState('');
   const [photoProofDataUrl, setPhotoProofDataUrl] = useState('');
   const [status, setStatus] = useState<DispatchRecord['status']>('DISPATCHED');
@@ -2342,6 +2363,9 @@ export const DeliveryChallanModal: React.FC<{
         boxCount: String(initial.boxCount || 1),
         netWeightKg: String(initial.netWeightKg || 0),
         grossWeightKg: String(initial.grossWeightKg || 0),
+        packingStandard: initial.packingStandard || '',
+        packingMaterial: initial.packingMaterial || '',
+        qtyPerBox: Number(initial.qtyPerBox || 0),
         boxNotes: stripLogisticsMeta(initial.boxDetailsText),
         photoProofDataUrl: initial.photoProofDataUrl || '',
         status: (initial.status || 'DISPATCHED') as DispatchRecord['status'],
@@ -2372,6 +2396,9 @@ export const DeliveryChallanModal: React.FC<{
       boxCount: '1',
       netWeightKg: '0',
       grossWeightKg: '0',
+      packingStandard: '',
+      packingMaterial: '',
+      qtyPerBox: 0,
       boxNotes: '',
       photoProofDataUrl: '',
       status: 'DISPATCHED' as DispatchRecord['status'],
@@ -2403,6 +2430,9 @@ export const DeliveryChallanModal: React.FC<{
     setBoxCount(v.boxCount);
     setNetWeightKg(v.netWeightKg);
     setGrossWeightKg(v.grossWeightKg);
+    setPackingStandard(v.packingStandard);
+    setPackingMaterial(v.packingMaterial);
+    setQtyPerBox(v.qtyPerBox);
     setBoxNotes(v.boxNotes);
     setPhotoProofDataUrl(v.photoProofDataUrl);
     setStatus(v.status);
@@ -2550,6 +2580,7 @@ export const DeliveryChallanModal: React.FC<{
       items,
       prcs: allPrcOrders,
       excludeDispatchId: initial?.id || '',
+      bomDefinitions,
     });
     if (plan.lines.length === 0) {
       setError(`Sales Order ${so.docNo} has 0 remaining undispatched quantity.`);
@@ -2565,6 +2596,12 @@ export const DeliveryChallanModal: React.FC<{
     setPoDate(safeStr(so.refDate));
     const p = parties.find((x) => safeLower(x.companyName) === safeLower(so.customerName));
     if (p?.address) setShipTo(`${p.address}${p.city ? `, ${p.city}` : ''}`);
+    setBoxCount(String(plan.boxCount || 1));
+    setNetWeightKg(String(plan.netWeightKg || 0));
+    setGrossWeightKg(String(plan.grossWeightKg || 0));
+    if (plan.packingStandard) setPackingStandard(plan.packingStandard);
+    if (plan.packingMaterial) setPackingMaterial(plan.packingMaterial);
+    if (plan.qtyPerBox > 0) setQtyPerBox(plan.qtyPerBox);
     setLines(plan.lines);
     setBatches(plan.batches);
     setShowImportSo(false);
@@ -2600,11 +2637,74 @@ export const DeliveryChallanModal: React.FC<{
     setBoxCount(String(prefill.boxCount || 1));
     setNetWeightKg(String(prefill.netWeightKg || 0));
     setGrossWeightKg(String(prefill.grossWeightKg || 0));
+    if (prefill.packingStandard) setPackingStandard(prefill.packingStandard);
+    if (prefill.packingMaterial) setPackingMaterial(prefill.packingMaterial);
+    if (prefill.qtyPerBox) setQtyPerBox(Number(prefill.qtyPerBox));
     setBoxNotes(stripLogisticsMeta(prefill.boxDetailsText));
     setLines(parseSalesLines(prefill.itemsJson));
     setBatches(parseChallanBatches(prefill.batchDetailsJson));
     if (!remark.trim()) setRemark(`From Packing ${pk.dispatchNo}`);
     setShowImportPacking(false);
+  };
+
+  const recomputeChallanFromLines = (nextLines: SalesLineItem[]) => {
+    const dispAll = allDispatchRecords.length > 0 ? allDispatchRecords : dispatchRecords;
+    const usedKeys = new Set<string>();
+    const nextBatches: ChallanBatchRow[] = [];
+    let nextBoxes = 0;
+    let nextNet = 0;
+    let nextGross = 0;
+    let nextStd = packingStandard;
+    let nextMat = packingMaterial;
+    let nextQpb = qtyPerBox;
+
+    for (const ln of nextLines) {
+      const k = normSalesKey(ln.itemName);
+      const matchedItem = items.find((i) => normSalesKey(i.itemName) === k);
+      const wb = resolveWorkbenchForProduct(ln.itemName, items, bomDefinitions, configMasters);
+      const std = wb?.packingStandards?.[0];
+      const qpb = Number(std?.qtyPerBox || 0) > 0 ? Number(std!.qtyPerBox) : qtyPerBox > 0 ? qtyPerBox : 10;
+      const boxes = Math.max(1, Math.ceil(Math.max(0, Number(ln.qty) || 0) / Math.max(1, qpb)));
+      const unitWt =
+        std && Number(std.netWeightKg) > 0 && Number(std.qtyPerBox) > 0
+          ? Number(std.netWeightKg) / Number(std.qtyPerBox)
+          : Number(matchedItem?.weightKg || ln.fgWeightKg || 0);
+      const tare =
+        std && Number(std.grossWeightKg) > Number(std.netWeightKg) && Number(std.netWeightKg) > 0
+          ? Number(std.grossWeightKg) - Number(std.netWeightKg)
+          : 0.8;
+      const lineNet = roundQty((Number(ln.qty) || 0) * unitWt);
+      const lineGross = lineNet > 0 ? roundQty(lineNet + boxes * tare) : 0;
+      nextBoxes += boxes;
+      nextNet = roundQty(nextNet + lineNet);
+      nextGross = roundQty(nextGross + lineGross);
+      if (!nextStd && std?.packingType) nextStd = std.packingType;
+      if (!nextMat && std?.boxDimensions) nextMat = `${std.packingType || 'Box'} (${std.boxDimensions})`;
+      if (nextQpb <= 0 && std && Number(std.qtyPerBox) > 0) nextQpb = Number(std.qtyPerBox);
+
+      const itemBatches = computeChallanBatchesForItem({
+        itemName: ln.itemName,
+        targetQty: Number(ln.qty) || 0,
+        items,
+        prcs: allPrcOrders,
+        dispatches: dispAll,
+        excludeDispatchId: initial?.id || '',
+      });
+      for (const b of itemBatches) {
+        const bk = normSalesKey(b.batchNo);
+        if (usedKeys.has(bk)) continue;
+        usedKeys.add(bk);
+        nextBatches.push(b);
+      }
+    }
+
+    setBatches(nextBatches);
+    setBoxCount(String(Math.max(1, nextBoxes)));
+    setNetWeightKg(String(nextNet));
+    setGrossWeightKg(String(nextGross));
+    if (nextStd !== packingStandard) setPackingStandard(nextStd);
+    if (nextMat !== packingMaterial) setPackingMaterial(nextMat);
+    if (nextQpb !== qtyPerBox) setQtyPerBox(nextQpb);
   };
 
   const handleSubmit = async () => {
@@ -2666,7 +2766,9 @@ export const DeliveryChallanModal: React.FC<{
       shipTo: shipTo.trim(),
       invoiceNo: initial?.invoiceNo || '',
       productName: lines[0]?.itemName || '',
-      packingMaterial: initial?.packingMaterial || '',
+      packingStandard: packingStandard.trim(),
+      packingMaterial: packingMaterial.trim(),
+      qtyPerBox: Number(qtyPerBox) || 0,
       boxCount: Math.max(1, Math.round(Number(boxCount) || 1)),
       totalQty,
       netWeightKg: Number(netWeightKg) || 0,
@@ -3088,7 +3190,11 @@ export const DeliveryChallanModal: React.FC<{
                           </button>
                           <button
                             type="button"
-                            onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                            onClick={() => {
+                              const nextLines = lines.filter((_, i) => i !== idx);
+                              setLines(nextLines);
+                              recomputeChallanFromLines(nextLines);
+                            }}
                             className="p-1 text-rose-600"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -3161,9 +3267,12 @@ export const DeliveryChallanModal: React.FC<{
         initial={editingLineIdx !== null ? lines[editingLineIdx] || null : null}
         onClose={() => setDrawerOpen(false)}
         onSave={(savedLine) => {
-          setLines((prev) =>
-            editingLineIdx !== null ? prev.map((l, i) => (i === editingLineIdx ? savedLine : l)) : [...prev, savedLine]
-          );
+          const nextLines =
+            editingLineIdx !== null
+              ? lines.map((l, i) => (i === editingLineIdx ? savedLine : l))
+              : [...lines, savedLine];
+          setLines(nextLines);
+          recomputeChallanFromLines(nextLines);
           setDrawerOpen(false);
         }}
       />

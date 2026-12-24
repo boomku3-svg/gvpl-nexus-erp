@@ -17,6 +17,7 @@ import {
   Plus,
   Printer,
   QrCode,
+  ReceiptText,
   Search,
   ShoppingCart,
   Trash2,
@@ -28,7 +29,7 @@ import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import { DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
-import { openEmailShare, openWhatsAppShare } from '../lib/enterpriseEngines';
+import { addDaysDmy, openEmailShare, openWhatsAppShare } from '../lib/enterpriseEngines';
 import { matchDispatchIbrStatus, safeLower } from '../lib/cloudSanitizer';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import {
@@ -53,6 +54,10 @@ import {
   computePackingSlipConsumption,
   findLinkedInvoiceForChallan,
   parseLogisticsMeta,
+  serializeBoxDetailsWithLogistics,
+  stripLogisticsMeta,
+  validateDispatchLogisticsMeta,
+  type PodStatus,
 } from '../lib/packingDispatchEngine';
 import {
   evaluateSalesOrderLineIbr,
@@ -60,6 +65,13 @@ import {
   matchIbrForOrderLine,
   parseIbrOrderSpec,
 } from '../lib/ibrEngine';
+import { resolvePartyTaxDefaults } from '../lib/erpValidation';
+import {
+  buildInvoiceFromDispatchPlan,
+  computeVoucherTotals,
+  normalizeIsoDate,
+  round2,
+} from '../lib/accountsGstValidation';
 import { evaluateSalesOrderCompletionUpdates } from '../lib/itemCountersSync';
 import {
   buildSalesRbacCapabilities,
@@ -129,6 +141,7 @@ export const SalesSuiteView: React.FC = () => {
     configMasters,
     bomDefinitions,
     storeTxns,
+    allStoreTxns,
     prcOrders: prcs,
     allPrcOrders,
     allPurchaseDocs,
@@ -160,6 +173,7 @@ export const SalesSuiteView: React.FC = () => {
   const canModifyNpd = canModifyModule('NPD');
   const canWritePurchase = canWriteModule('Purchase');
   const canWriteProduction = canWriteModule('Production');
+  const canWriteAccounts = canWriteModule('Account Master');
   const salesRbac = useMemo(
     () =>
       buildSalesRbacCapabilities({
@@ -188,6 +202,11 @@ export const SalesSuiteView: React.FC = () => {
   const [challanModalOpen, setChallanModalOpen] = useState(false);
   const [editingChallan, setEditingChallan] = useState<DispatchRecord | null>(null);
   const [thermalLabels, setThermalLabels] = useState<ThermalLabelPayload[]>([]);
+  const [podModalDc, setPodModalDc] = useState<DispatchRecord | null>(null);
+  const [podStatusInput, setPodStatusInput] = useState<PodStatus>('DELIVERED');
+  const [podDateInput, setPodDateInput] = useState(todayIsoDate());
+  const [podReceiverInput, setPodReceiverInput] = useState('');
+  const [podSaving, setPodSaving] = useState(false);
 
   const fyShort = useMemo(() => {
     const clean = (financialYear || '25-26').replace(/^20/, '').replace(/-20/, '-');
@@ -227,8 +246,14 @@ export const SalesSuiteView: React.FC = () => {
   );
 
   const monitorLines = useMemo(
-    () => buildOrderMonitorLines(orders, items, prcs, dispatches),
-    [orders, items, prcs, dispatches]
+    () =>
+      buildOrderMonitorLines(
+        orders,
+        items,
+        allPrcOrders.length > 0 ? allPrcOrders : prcs,
+        allDispatchRecords.length > 0 ? allDispatchRecords : dispatches
+      ),
+    [orders, items, allPrcOrders, prcs, allDispatchRecords, dispatches]
   );
 
   const qLower = search.trim().toLowerCase();
@@ -356,7 +381,31 @@ export const SalesSuiteView: React.FC = () => {
       `Sales ${payload.docType}`,
       payload.docNo
     );
-    notify(`Saved ${payload.docNo}`, 'success');
+    if (!existingId && payload.sourceDocId) {
+      const parentDoc = allSalesDocs.find(
+        (d) =>
+          d.id === payload.sourceDocId &&
+          ((payload.docType === 'QUOTATION' && d.docType === 'ENQUIRY') ||
+            (payload.docType === 'SALES_ORDER' && d.docType === 'QUOTATION'))
+      );
+      if (parentDoc && parentDoc.status !== 'COMPLETED') {
+        const {
+          id: parentId,
+          memberUids: _pm,
+          createdBy: _pc,
+          createdAtMillis: _pca,
+          updatedAtMillis: _pua,
+          ...parentRest
+        } = parentDoc;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.SALES_DOCS,
+          parentId,
+          { ...parentRest, status: 'COMPLETED' },
+          `Complete ${parentDoc.docType}`,
+          parentDoc.docNo
+        ).catch(() => {});
+      }
+    }
   };
 
   const handleDeleteSalesDoc = async (doc: SalesDocRecord, label: string) => {
@@ -605,9 +654,10 @@ export const SalesSuiteView: React.FC = () => {
           parsePurchaseLineItems(d).some((ln) => safeLower(ln.itemName) === safeLower(compName))
       );
 
-    const mrpRows = computeMrpRows(items, allPrcOrders, allPurchaseDocs, storeTxns, {
+    const mrpRows = computeMrpRows(items, allPrcOrders, allPurchaseDocs, allStoreTxns, {
       salesDocs: allSalesDocs,
       dispatches: allDispatchRecords,
+      bomDefinitions,
     });
     const mrpByName = new Map(mrpRows.map((r) => [safeLower(r.itemName), r]));
 
@@ -901,6 +951,149 @@ export const SalesSuiteView: React.FC = () => {
         },
       }
     );
+  };
+
+  const handleOpenPodModal = (dc: DispatchRecord) => {
+    const meta = parseLogisticsMeta(dc.boxDetailsText);
+    setPodModalDc(dc);
+    setPodStatusInput(meta.podStatus === 'PENDING' ? 'DELIVERED' : meta.podStatus);
+    setPodDateInput(meta.podDate || todayIsoDate());
+    setPodReceiverInput(meta.receivedBy || '');
+  };
+
+  const handleSavePod = async () => {
+    if (!podModalDc || podSaving) return;
+    const prevMeta = parseLogisticsMeta(podModalDc.boxDetailsText);
+    const nextMeta = {
+      ...prevMeta,
+      podStatus: podStatusInput,
+      podDate: podDateInput.trim(),
+      receivedBy: podReceiverInput.trim(),
+    };
+    const metaErrors = validateDispatchLogisticsMeta(nextMeta, podModalDc.dispatchDate);
+    if (metaErrors.length > 0) {
+      notify(metaErrors.join(' '), 'error');
+      return;
+    }
+    const nextBoxText = serializeBoxDetailsWithLogistics(
+      stripLogisticsMeta(podModalDc.boxDetailsText),
+      nextMeta
+    );
+    const nextStatus: DispatchRecord['status'] =
+      podStatusInput === 'DELIVERED' ? 'COMPLETED' : podModalDc.status;
+    const { id: dcId, memberUids: _m, createdBy: _c, ...dcRest } = podModalDc;
+    const validation = validateDispatchSave({
+      dsp: { ...podModalDc, boxDetailsText: nextBoxText, status: nextStatus },
+      existingDispatches: allDispatchRecords,
+      allSalesDocs,
+      items,
+      prcs: allPrcOrders,
+      qcRecords,
+      financeVouchers: allFinanceVouchers,
+      previousDispatch: podModalDc,
+      rbac: salesRbac,
+    });
+    if (!validation.valid) {
+      notify(validation.errors.join(' '), 'error');
+      return;
+    }
+    setPodSaving(true);
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.DISPATCHES,
+        dcId,
+        { ...dcRest, boxDetailsText: nextBoxText, status: nextStatus },
+        'Packing & Dispatch POD',
+        podModalDc.dispatchNo
+      );
+      setPodModalDc(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update POD.', 'error');
+    } finally {
+      setPodSaving(false);
+    }
+  };
+
+  const handleCreateInvoiceFromDc = async (dc: DispatchRecord) => {
+    if (!canWriteAccounts && !isAdmin) {
+      notify('Permission denied: Accounts & Billing write access required to generate Tax Invoice.', 'error');
+      return;
+    }
+    const party = parties.find((p) => safeLower(p.companyName) === safeLower(dc.customerName));
+    const compState = (companyInfo?.gstin || '24').slice(0, 2);
+    const custGstin = dc.customerGstin || party?.gstin || '';
+    const isInter = custGstin.length >= 2 && custGstin.slice(0, 2) !== compState;
+    const itemRec = items.find((i) => safeLower(i.itemName) === safeLower(dc.productName || ''));
+    const hsnCodeVal = itemRec?.hsnCode || '84818030';
+    const hsnRec = configMasters.find(
+      (c) => c.masterType === 'HSN' && c.code.toUpperCase() === hsnCodeVal.toUpperCase()
+    );
+    const hsnGst = hsnRec
+      ? (() => {
+          const a = Number(hsnRec.numericA || 0);
+          const b = Number(hsnRec.numericB || 0);
+          const c = Number(hsnRec.numericC || 0);
+          const inv = c > a && Math.abs(a + b - c) < 0.01;
+          return inv ? c : a;
+        })()
+      : 0;
+    const effectiveGst =
+      Number(itemRec?.gstPercent || 0) > 0 ? Number(itemRec!.gstPercent) : hsnGst > 0 ? hsnGst : 18;
+    const today = todayIsoDate();
+    const dueIso = normalizeIsoDate(addDaysDmy(today, Math.max(7, Number(party?.creditDays || 30))));
+    const plan = buildInvoiceFromDispatchPlan({
+      dc: { ...dc, customerGstin: custGstin },
+      salesDocs: allSalesDocs,
+      existingVouchers: allFinanceVouchers,
+      todayIso: today,
+      dueDateIso: dueIso,
+      gstType: isInter ? 'IGST' : 'CGST_SGST',
+      defaultGstPercent: effectiveGst,
+    });
+    if (!plan.isValid || !plan.voucher) {
+      notify(plan.hardErrors[0] || `Cannot create invoice from ${dc.dispatchNo}.`, 'error');
+      return;
+    }
+    const partyTax = resolvePartyTaxDefaults(party);
+    const tdsAmt = partyTax.tdsApplicable ? round2((plan.voucher.subTotal * partyTax.tdsPercent) / 100) : 0;
+    const totals = computeVoucherTotals({
+      subTotal: plan.voucher.subTotal,
+      freightAmount: plan.voucher.freightAmount,
+      packingAmount: plan.voucher.packingAmount,
+      gstType: plan.voucher.gstType,
+      gstPercent: effectiveGst,
+      tcsPercent: partyTax.tcsApplicable ? partyTax.tcsPercent : 0,
+      tdsAmount: tdsAmt,
+      applyRoundOff: true,
+    });
+    const finalVoucher = {
+      ...plan.voucher,
+      cgstAmount: totals.cgstAmount,
+      sgstAmount: totals.sgstAmount,
+      igstAmount: totals.igstAmount,
+      tcsAmount: totals.tcsAmount,
+      tdsAmount: totals.tdsAmount,
+      roundOffAmount: totals.roundOffAmount,
+      netAmount: totals.netAmount,
+      balanceAmount: totals.netAmount,
+    };
+    const savedId = await saveRecord(
+      FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+      null,
+      finalVoucher,
+      'Accounts & Billing',
+      finalVoucher.voucherNo
+    );
+    if (savedId && dc.id && (isAdmin || canModify)) {
+      const { id: _id, memberUids: _m, createdBy: _c, ...dcRest } = dc;
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.DISPATCHES,
+        dc.id,
+        { ...dcRest, invoiceNo: finalVoucher.voucherNo },
+        'Packing & Dispatch',
+        dc.dispatchNo
+      ).catch(() => {});
+    }
   };
 
   const handleExportCurrentTab = () => {
@@ -1934,6 +2127,26 @@ export const SalesSuiteView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
+                          {canModify && c.status !== 'CANCELLED' && meta.podStatus !== 'DELIVERED' && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenPodModal(c)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-950/60 dark:text-sky-300"
+                              title="Mark POD Delivered / In-Transit"
+                            >
+                              <CheckCircle2 className="w-3 h-3" /> POD
+                            </button>
+                          )}
+                          {!invNo && c.status !== 'CANCELLED' && (canWriteAccounts || isAdmin) && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCreateInvoiceFromDc(c)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                              title="Create GST Tax Invoice from Challan"
+                            >
+                              <ReceiptText className="w-3 h-3" /> Invoice
+                            </button>
+                          )}
                           {isIbrDc && (
                             <button
                               type="button"
@@ -2210,7 +2423,7 @@ export const SalesSuiteView: React.FC = () => {
               ? nextSalesDocNo('SO', fyShort, allSalesDocs)
               : nextSalesDocNo('SE', fyShort, allSalesDocs)
         }
-        approvedQuotations={quotations.filter((q) => q.status === 'APPROVED' || q.status === 'PENDING')}
+        approvedQuotations={allSalesDocs.filter((q) => q.docType === 'QUOTATION' && (q.status === 'APPROVED' || q.status === 'PENDING'))}
         onClose={() => {
           setDocModalMode(null);
           setEditingDoc(null);
@@ -2221,8 +2434,8 @@ export const SalesSuiteView: React.FC = () => {
       <SalesPackingModal
         open={packingModalOpen}
         initial={editingPacking}
-        defaultNo={nextDispatchDocNo('PP', fyShort, dispatches)}
-        salesOrders={orders.filter((o) => o.status !== 'SHORT_CLOSED')}
+        defaultNo={nextDispatchDocNo('PP', fyShort, allDispatchRecords)}
+        salesOrders={allSalesDocs.filter((o) => o.docType === 'SALES_ORDER' && o.status !== 'SHORT_CLOSED' && o.status !== 'CANCELLED')}
         onClose={() => {
           setPackingModalOpen(false);
           setEditingPacking(null);
@@ -2233,8 +2446,8 @@ export const SalesSuiteView: React.FC = () => {
       <DeliveryChallanModal
         open={challanModalOpen}
         initial={editingChallan}
-        defaultNo={nextDispatchDocNo('DC', fyShort, dispatches)}
-        salesOrders={orders.filter((o) => o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED')}
+        defaultNo={nextDispatchDocNo('DC', fyShort, allDispatchRecords)}
+        salesOrders={allSalesDocs.filter((o) => o.docType === 'SALES_ORDER' && o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED' && o.status !== 'CANCELLED')}
         onClose={() => {
           setChallanModalOpen(false);
           setEditingChallan(null);
@@ -2248,6 +2461,68 @@ export const SalesSuiteView: React.FC = () => {
         defaultSize="100x50"
         onClose={() => setThermalLabels([])}
       />
+
+      <Modal
+        open={Boolean(podModalDc)}
+        onClose={() => !podSaving && setPodModalDc(null)}
+        title={`Update Delivery POD — ${podModalDc?.dispatchNo || ''}`}
+        subtitle="Record customer acknowledgement / proof of delivery"
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={podSaving}
+              onClick={() => setPodModalDc(null)}
+              className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={podSaving}
+              onClick={() => void handleSavePod()}
+              className="px-4 py-2 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white disabled:opacity-50"
+            >
+              {podSaving ? 'Saving...' : 'Save POD'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)] mb-1">POD Status</label>
+            <select
+              value={podStatusInput}
+              onChange={(e) => setPodStatusInput(e.target.value as PodStatus)}
+              className="w-full h-9 px-2.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+            >
+              <option value="IN_TRANSIT">In Transit</option>
+              <option value="DELIVERED">Delivered (POD Verified)</option>
+              <option value="PENDING">Pending</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)] mb-1">Delivery / POD Date</label>
+            <input
+              type="date"
+              value={podDateInput}
+              onChange={(e) => setPodDateInput(e.target.value)}
+              className="w-full h-9 px-2.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)] mb-1">Receiver / Consignee Name</label>
+            <input
+              type="text"
+              value={podReceiverInput}
+              onChange={(e) => setPodReceiverInput(e.target.value)}
+              placeholder="Name of person who received shipment"
+              className="w-full h-9 px-2.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]"
+            />
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         open={Boolean(pendingQuoteForSo)}

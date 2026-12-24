@@ -492,7 +492,7 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
 };
 
 export const ProductionScheduleTab: React.FC = () => {
-  const { prcOrders, processLogs, machineDowntime, configMasters, isAdmin, canModifyModule, saveRecord, notify } = useErp();
+  const { allPrcOrders, allProcessLogs, allMachineDowntime, configMasters, isAdmin, canModifyModule, saveRecord, notify } = useErp();
   const canModifySchedule = isAdmin || canModifyModule('Production');
   const [search, setSearch] = useState('');
   const [editingPrc, setEditingPrc] = useState<PrcRecord | null>(null);
@@ -512,19 +512,19 @@ export const ProductionScheduleTab: React.FC = () => {
   }, [configMasters]);
 
   const openBreakdowns = useMemo(
-    () => machineDowntime.filter((m) => m.recordType !== 'PM_PLAN' && m.status !== 'RESOLVED'),
-    [machineDowntime]
+    () => allMachineDowntime.filter((m) => m.recordType !== 'PM_PLAN' && m.status !== 'RESOLVED'),
+    [allMachineDowntime]
   );
 
   const q = search.trim().toLowerCase();
   const scheduled = useMemo(
     () =>
       sortScheduledPrcsChronologically(
-        prcOrders
+        allPrcOrders
           .filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED')
           .filter((p) => !q || `${p.prcNo} ${p.productName} ${p.customerName} ${p.currentStage}`.toLowerCase().includes(q))
       ),
-    [prcOrders, q]
+    [allPrcOrders, q]
   );
 
   const openReschedule = (prc: PrcRecord) => {
@@ -627,7 +627,7 @@ export const ProductionScheduleTab: React.FC = () => {
           </thead>
           <tbody>
             {scheduled.map((p) => {
-              const lastLog = processLogs.find((l) => l.prcNo.toLowerCase() === p.prcNo.toLowerCase());
+              const lastLog = allProcessLogs.find((l) => l.prcNo.toLowerCase() === p.prcNo.toLowerCase());
               const pct = p.qty > 0 ? Math.min(100, Math.round((p.completedQty / p.qty) * 100)) : 0;
               const machineDown =
                 lastLog?.machineName &&

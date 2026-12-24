@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.CompanyInfo
+import com.example.data.FinancialYearHelper
 import com.example.data.GateAndAuditRecord
 import com.example.data.ItemRecord
 import com.example.data.PartyRecord
@@ -65,6 +66,7 @@ fun StorePhase4Section(
     parties: List<PartyRecord>,
     company: CompanyInfo?,
     searchQuery: String,
+    selectedFy: String = FinancialYearHelper.computeIndianFy(),
     isAdmin: Boolean,
     canWrite: Boolean,
     canModify: Boolean = canWrite,
@@ -376,6 +378,7 @@ fun StorePhase4Section(
             editing = editingRec,
             existingRecords = records,
             section = section,
+            selectedFy = selectedFy,
             items = items,
             parties = parties,
             onSave = { rec ->
@@ -397,12 +400,13 @@ private fun StorePhase4Dialog(
     editing: GateAndAuditRecord?,
     existingRecords: List<GateAndAuditRecord>,
     section: String,
+    selectedFy: String,
     items: List<ItemRecord>,
     parties: List<PartyRecord>,
     onSave: (GateAndAuditRecord) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val defaultDocNo = remember(editing, initialMode, existingRecords) {
+    val defaultDocNo = remember(editing, initialMode, existingRecords, selectedFy) {
         if (editing != null && editing.docNo.isNotBlank()) {
             editing.docNo
         } else {
@@ -416,8 +420,12 @@ private fun StorePhase4Dialog(
                 "SCRAP_REGISTER" -> "SCR"
                 else -> "GATE"
             }
-            val nextNum = existingRecords.count { it.recordType.equals(initialMode, true) } + 1
-            "$pref/26-27/${nextNum.toString().padStart(3, '0')}"
+            FinancialYearHelper.nextFyScopedDocNo(
+                pref,
+                selectedFy,
+                existingRecords.filter { it.recordType.equals(initialMode, true) }.map { it.docNo },
+                3
+            )
         }
     }
 
@@ -492,7 +500,7 @@ private fun StorePhase4Dialog(
                 systemQty = liveSys,
                 physicalQty = phyQ,
                 varianceQty = StoreValidation.roundQty(phyQ - liveSys),
-                approvalStatus = if (recordType == "STOCK_AUDIT") "PENDING" else "NA",
+                approvalStatus = if (recordType == "STOCK_AUDIT") editing?.approvalStatus?.takeIf { it.isNotBlank() } ?: "PENDING" else "NA",
                 status = editing?.status?.ifBlank { "OPEN" } ?: "OPEN",
                 remark = remark.trim()
             )

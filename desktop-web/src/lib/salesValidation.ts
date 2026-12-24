@@ -311,7 +311,8 @@ export function validateSalesDocSave(params: {
         ex.id !== doc.id &&
         String(ex.docType || '').toUpperCase() === docType &&
         String(ex.sourceDocId || '').trim() === srcId &&
-        !['CANCELLED', 'REGRETTED'].includes(String(ex.status || '').toUpperCase())
+        !['CANCELLED', 'REGRETTED'].includes(String(ex.status || '').toUpperCase()) &&
+        !(docType === 'QUOTATION' && Boolean(docNo) && normSalesKey(ex.docNo) === normSalesKey(docNo))
     );
     if (existingDownstream) {
       const srcLabel = docType === 'QUOTATION' ? 'Enquiry' : 'Quotation';

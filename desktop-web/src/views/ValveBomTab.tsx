@@ -4,6 +4,8 @@ import { useErp } from '../context/ErpContext';
 import { FIRESTORE_COLLECTIONS, type BomDefinitionRecord, type PrcRecord } from '../types/erp';
 import { explodeBomForPrc, parseBomLines, serializeBomLines, type BomLine } from '../lib/phase3Engines';
 import { evaluateBomPrcIssue, nextSequentialCode, validateValveBom } from '../lib/itemValidation';
+import { buildDefaultPrcMaterials, serializePrcRequiredMaterials } from '../data/productionCatalog';
+import { nextFyScopedDocNo } from '../lib/financialYear';
 import { formatDmy } from '../lib/enterpriseEngines';
 import { Modal } from '../components/UiPrimitives';
 import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
@@ -14,8 +16,9 @@ export const ValveBomTab: React.FC = () => {
   const {
     bomDefinitions,
     items,
-    prcOrders,
+    allPrcOrders,
     allStoreTxns,
+    financialYear,
     canWriteModule,
     canModifyModule,
     canDeleteModule,
@@ -27,7 +30,8 @@ export const ValveBomTab: React.FC = () => {
   const canWriteItem = canWriteModule('Item Master');
   const canModifyItem = canModifyModule('Item Master');
   const canDeleteItem = canDeleteModule('Item Master');
-  const canWriteStore = canWriteModule('Store');
+  const canIssueBom =
+    canWriteModule('Store') || canWriteModule('Production') || canModifyModule('Production');
   const [search, setSearch] = useState('');
   const [editBom, setEditBom] = useState<BomDefinitionRecord | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -136,12 +140,11 @@ export const ValveBomTab: React.FC = () => {
     );
     setEditorError(null);
     setEditorOpen(false);
-    notify(`Saved Valve BOM ${norm.drawingNo} (${norm.drawingRev}).`, 'success');
   };
 
   const activePrcs = useMemo(
-    () => prcOrders.filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED'),
-    [prcOrders]
+    () => allPrcOrders.filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED'),
+    [allPrcOrders]
   );
 
   const targetPrc: PrcRecord | null = useMemo(
@@ -157,10 +160,10 @@ export const ValveBomTab: React.FC = () => {
             prc: targetPrc,
             items,
             storeTxns: allStoreTxns,
-            hasStoreWrite: canWriteStore,
+            hasStoreWrite: canIssueBom,
           })
         : null,
-    [explodeBom, targetPrc, items, allStoreTxns, canWriteStore]
+    [explodeBom, targetPrc, items, allStoreTxns, canIssueBom]
   );
 
   const exploded = issueEval?.exploded || [];
@@ -172,11 +175,16 @@ export const ValveBomTab: React.FC = () => {
     }
     const today = formatDmy(new Date());
     let issued = 0;
+    let totalIssuedQty = 0;
     const createdTxns: Array<Record<string, unknown> & { id: string }> = [];
+    const createdDocNos = allStoreTxns.map((t) => t.docNo);
     const affectedItems: string[] = [];
+    const prcMatLines = buildDefaultPrcMaterials(targetPrc, items, bomDefinitions).map((l) => ({ ...l }));
+
     for (let i = 0; i < exploded.length; i++) {
       const row = exploded[i];
-      const docNo = `BOM-ISS/${targetPrc.prcNo.slice(-8)}/${i + 1}`;
+      const docNo = nextFyScopedDocNo('BOM-ISS', financialYear, createdDocNos, 3);
+      createdDocNos.push(docNo);
       const txnPayload = {
         txnType: 'RM_ISSUE',
         docNo,
@@ -208,14 +216,54 @@ export const ValveBomTab: React.FC = () => {
       if (row.line.partName?.trim()) {
         affectedItems.push(row.line.partName.trim());
       }
+      const matIdx = prcMatLines.findIndex(
+        (m) => m.itemName.trim().toLowerCase() === row.line.partName.trim().toLowerCase()
+      );
+      if (matIdx >= 0) {
+        prcMatLines[matIdx] = {
+          ...prcMatLines[matIdx],
+          issuedQty: Math.round((Number(prcMatLines[matIdx].issuedQty || 0) + Number(row.requiredQty || 0)) * 1000) / 1000,
+        };
+      } else {
+        prcMatLines.push({
+          itemName: row.line.partName.trim(),
+          itemCode: row.line.partCode || '',
+          itemType: row.line.componentType || 'RAW_MATERIAL',
+          uom: row.line.uom || 'NOS',
+          qtyPerPc: Math.round((Number(row.line.qtyPerValve) || 0) * 1000) / 1000,
+          requiredQty: Math.round((Number(row.requiredQty) || 0) * 1000) / 1000,
+          issuedQty: Math.round((Number(row.requiredQty) || 0) * 1000) / 1000,
+          heatBatchNo: targetPrc.heatNo || '',
+          requiredInProcess: targetPrc.currentStage || 'Cutting',
+          remark: `Issued via BOM ${explodeBom.drawingNo}`,
+        });
+      }
+      totalIssuedQty += Number(row.requiredQty || 0);
       issued++;
     }
-    if (affectedItems.length > 0) {
-      await syncItemOperationalCounters({
-        storeTxns: [...(createdTxns as unknown as typeof allStoreTxns), ...allStoreTxns],
-        reconcileStockItemNames: Array.from(new Set(affectedItems)),
-      });
+
+    const updatedMatJson = serializePrcRequiredMaterials(prcMatLines);
+    const newIssuedTotal = Math.round((Number(targetPrc.issuedQty || 0) + totalIssuedQty) * 1000) / 1000;
+    if (targetPrc.id) {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PRCS,
+        targetPrc.id,
+        {
+          requiredMaterialsJson: updatedMatJson,
+          issuedQty: newIssuedTotal,
+        },
+        'Production',
+        targetPrc.prcNo
+      );
     }
+    const updatedPrcs = allPrcOrders.map((p) =>
+      p.id === targetPrc.id ? { ...p, requiredMaterialsJson: updatedMatJson, issuedQty: newIssuedTotal } : p
+    );
+    await syncItemOperationalCounters({
+      prcOrders: updatedPrcs,
+      storeTxns: [...(createdTxns as unknown as typeof allStoreTxns), ...allStoreTxns],
+      reconcileStockItemNames: Array.from(new Set(affectedItems)),
+    });
     setExplodeBom(null);
     notify(`Issued ${issued} BOM materials from Store for ${targetPrc.prcNo}.`, 'success');
   };

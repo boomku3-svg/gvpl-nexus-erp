@@ -53,7 +53,13 @@ data class RemainingSoChallanPlan(
     val lines: List<SalesLineItem>,
     val batches: List<ChallanBatchRow>,
     val skippedCount: Int,
-    val remainingTotalQty: Double
+    val remainingTotalQty: Double,
+    val boxCount: Int = 1,
+    val netWeightKg: Double = 0.0,
+    val grossWeightKg: Double = 0.0,
+    val packingStandard: String = "",
+    val packingMaterial: String = "",
+    val qtyPerBox: Double = 0.0
 )
 
 data class PackingToChallanPrefill(
@@ -342,7 +348,8 @@ object PackingDispatchEngine {
         dispatches: List<DispatchRecord>,
         items: List<ItemRecord>,
         prcs: List<PrcRecord>,
-        excludeDispatchId: String = ""
+        excludeDispatchId: String = "",
+        bomDefinitions: List<BomDefinitionRecord> = emptyList()
     ): RemainingSoChallanPlan {
         val rawLines = GvplSalesCatalog.parseSalesLines(so.itemsJson)
         val alreadyDispatched = ErpValidation.computeAlreadyDispatchedForSo(so.docNo, dispatches, excludeDispatchId).toMutableMap()
@@ -350,6 +357,12 @@ object PackingDispatchEngine {
         val allBatches = mutableListOf<ChallanBatchRow>()
         val usedBatchKeys = mutableSetOf<String>()
         var skippedCount = 0
+        var totalBoxes = 0
+        var totalNetWt = 0.0
+        var totalGrossWt = 0.0
+        var firstPackingStandard = ""
+        var firstPackingMaterial = ""
+        var firstQtyPerBox = 0.0
 
         rawLines.forEach { l ->
             val k = SalesValidation.normKey(l.itemName)
@@ -361,6 +374,38 @@ object PackingDispatchEngine {
                 return@forEach
             }
             openLines += l.copy(qty = rem)
+            val matchedItem = items.firstOrNull { SalesValidation.normKey(it.itemName) == k }
+            val wb = ItemWorkbenchCatalog.resolveWorkbench(l.itemName, items, bomDefinitions)
+            val std = wb?.packingStandards?.firstOrNull()
+            val qpb = std?.qtyPerBox?.takeIf { it > 0.0 } ?: 10.0
+            val lineBoxes = max(1, ceil(rem / max(1.0, qpb)).toInt())
+            val unitWt = when {
+                std != null && std.netWeightKg > 0.0 && std.qtyPerBox > 0.0 -> std.netWeightKg / std.qtyPerBox
+                (matchedItem?.weightKg ?: 0.0) > 0.0 -> matchedItem?.weightKg ?: 0.0
+                else -> l.fgWeightKg.coerceAtLeast(0.0)
+            }
+            val tarePerBox = if (std != null && std.grossWeightKg > std.netWeightKg && std.netWeightKg > 0.0) {
+                std.grossWeightKg - std.netWeightKg
+            } else {
+                0.8
+            }
+            val lineNet = SalesValidation.roundQty(rem * unitWt)
+            val lineGross = if (lineNet > 0.0) SalesValidation.roundQty(lineNet + lineBoxes * tarePerBox) else 0.0
+            totalBoxes += lineBoxes
+            totalNetWt = SalesValidation.roundQty(totalNetWt + lineNet)
+            totalGrossWt = SalesValidation.roundQty(totalGrossWt + lineGross)
+            if (firstPackingStandard.isBlank()) {
+                firstPackingStandard = std?.packingType?.takeIf { it.isNotBlank() }
+                    ?: matchedItem?.packingType?.takeIf { it.isNotBlank() && !it.equals("No", true) }
+                    ?: ""
+            }
+            if (firstPackingMaterial.isBlank() && std != null && std.boxDimensions.isNotBlank()) {
+                firstPackingMaterial = "${std.packingType.ifBlank { "Box" }} (${std.boxDimensions})"
+            }
+            if (firstQtyPerBox <= 0.0 && std != null && std.qtyPerBox > 0.0) {
+                firstQtyPerBox = std.qtyPerBox
+            }
+
             val batches = computeChallanBatchesForItem(l.itemName, rem, items, prcs, dispatches, excludeDispatchId)
             batches.forEach { b ->
                 val bk = SalesValidation.normKey(b.batchNo)
@@ -372,7 +417,13 @@ object PackingDispatchEngine {
             lines = openLines,
             batches = allBatches,
             skippedCount = skippedCount,
-            remainingTotalQty = SalesValidation.roundQty(openLines.sumOf { it.qty })
+            remainingTotalQty = SalesValidation.roundQty(openLines.sumOf { it.qty }),
+            boxCount = max(1, totalBoxes),
+            netWeightKg = totalNetWt,
+            grossWeightKg = totalGrossWt,
+            packingStandard = firstPackingStandard,
+            packingMaterial = firstPackingMaterial,
+            qtyPerBox = firstQtyPerBox
         )
     }
 
@@ -493,7 +544,8 @@ object PackingDispatchEngine {
         row: DispatchQueueRow,
         items: List<ItemRecord>,
         prcs: List<PrcRecord>,
-        dispatches: List<DispatchRecord>
+        dispatches: List<DispatchRecord>,
+        bomDefinitions: List<BomDefinitionRecord> = emptyList()
     ): DispatchRecord {
         val batches = ErpValidation.computeUnpackedPrcBatches(row.line.itemName, items, prcs, dispatches)
         var left = row.remainingToPack
@@ -504,10 +556,29 @@ object PackingDispatchEngine {
         }
         val totalPack = SalesValidation.roundQty(allocated.sumOf { it.packingQty }).takeIf { it > 0.0 } ?: row.remainingToPack
         val matchedItem = items.firstOrNull { SalesValidation.normKey(it.itemName) == SalesValidation.normKey(row.line.itemName) }
-        val qtyPerBox = 10.0
+        val wb = ItemWorkbenchCatalog.resolveWorkbench(row.line.itemName, items, bomDefinitions)
+        val std = wb?.packingStandards?.firstOrNull()
+        val qtyPerBox = std?.qtyPerBox?.takeIf { it > 0.0 } ?: 10.0
         val boxCount = max(1, ceil(totalPack / max(1.0, qtyPerBox)).toInt())
-        val unitWt = matchedItem?.weightKg?.takeIf { it > 0.0 } ?: row.line.fgWeightKg
+        val unitWt = when {
+            std != null && std.netWeightKg > 0.0 && std.qtyPerBox > 0.0 -> std.netWeightKg / std.qtyPerBox
+            (matchedItem?.weightKg ?: 0.0) > 0.0 -> matchedItem?.weightKg ?: 0.0
+            else -> row.line.fgWeightKg
+        }
+        val tarePerBox = if (std != null && std.grossWeightKg > std.netWeightKg && std.netWeightKg > 0.0) {
+            std.grossWeightKg - std.netWeightKg
+        } else {
+            0.8
+        }
         val netWt = SalesValidation.roundQty(totalPack * unitWt)
+        val packingStandard = std?.packingType?.takeIf { it.isNotBlank() }
+            ?: matchedItem?.packingType?.takeIf { it.isNotBlank() && !it.equals("No", true) }
+            ?: "Standard Box"
+        val packingMaterial = if (std != null && std.boxDimensions.isNotBlank()) {
+            "${std.packingType.ifBlank { "Box" }} (${std.boxDimensions})"
+        } else {
+            "18*11*12 inch Box"
+        }
 
         return DispatchRecord(
             recordType = "PACKING",
@@ -520,13 +591,13 @@ object PackingDispatchEngine {
             poDate = row.order.refDate,
             shipTo = "",
             productName = row.line.itemName,
-            packingMaterial = "18*11*12 inch Box",
-            packingStandard = matchedItem?.packingType?.takeIf { it.isNotBlank() && !it.equals("No", true) } ?: "Standard Box",
+            packingMaterial = packingMaterial,
+            packingStandard = packingStandard,
             qtyPerBox = qtyPerBox,
             boxCount = boxCount,
             totalQty = totalPack,
             netWeightKg = netWt,
-            grossWeightKg = if (netWt > 0.0) SalesValidation.roundQty(netWt + boxCount * 0.8) else 0.0,
+            grossWeightKg = if (netWt > 0.0) SalesValidation.roundQty(netWt + boxCount * tarePerBox) else 0.0,
             batchDetailsJson = GvplSalesCatalog.serializePackingBatches(allocated),
             status = "PACKING",
             remark = "Against SO ${row.order.docNo}"

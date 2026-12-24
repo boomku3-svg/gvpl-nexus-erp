@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -28,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -122,11 +124,12 @@ fun ProductionScreen(
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
-    val purchaseDocs by viewModel.purchaseDocs.collectAsStateWithLifecycle()
-    val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
-    val qcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val allPurchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
+    val allStoreTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
+    val allProcessLogs by viewModel.allProcessLogs.collectAsStateWithLifecycle()
+    val allQcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
     val toolingAssets by viewModel.toolingAssets.collectAsStateWithLifecycle()
-    val machineDowntime by viewModel.machineDowntime.collectAsStateWithLifecycle()
+    val allMachineDowntime by viewModel.allMachineDowntime.collectAsStateWithLifecycle()
     val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
@@ -139,7 +142,7 @@ fun ProductionScreen(
     val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
     val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
     val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
-    val allDispatches by viewModel.dispatches.collectAsStateWithLifecycle()
+    val allDispatches by viewModel.allDispatches.collectAsStateWithLifecycle()
     val vendorRates by viewModel.vendorRates.collectAsStateWithLifecycle()
 
     val prodRbac = remember(session) {
@@ -207,6 +210,8 @@ fun ProductionScreen(
     var reqMaterialPrc by remember { mutableStateOf<PrcRecord?>(null) }
     var routePrc by remember { mutableStateOf<PrcRecord?>(null) }
     var startGatePrc by remember { mutableStateOf<PrcRecord?>(null) }
+    var confirmCompletePrc by remember { mutableStateOf<Pair<PrcRecord, List<String>>?>(null) }
+    var confirmShortClosePrc by remember { mutableStateOf<PrcRecord?>(null) }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -265,27 +270,37 @@ fun ProductionScreen(
             processRecords.filter { it.status == "ACTIVE" }.forEach { add(it.name) }
         }.toList()
     }
-    val orderDemandRows = remember(itemsList, prcs, allSalesDocs, allDispatches) {
+    val orderDemandRows = remember(itemsList, allPrcs, allSalesDocs, allDispatches) {
         ProductionCatalog.computeOrderDemandRows(
             items = itemsList,
-            prcs = prcs,
+            prcs = allPrcs,
             salesDocs = allSalesDocs,
             dispatches = allDispatches
         )
     }
-    val mrpRows = remember(itemsList, prcs, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch, allSalesDocs, allDispatches) {
+    val mrpRows = remember(
+        itemsList,
+        allPrcs,
+        allPurchaseDocs,
+        allStoreTxns,
+        legacyFlags.legacySubstringMrpMatch,
+        allSalesDocs,
+        allDispatches,
+        bomDefinitions
+    ) {
         ProductionCatalog.computeMrpRows(
             items = itemsList,
-            prcs = prcs,
-            purchaseDocs = purchaseDocs,
-            storeTxns = storeTxns,
+            prcs = allPrcs,
+            purchaseDocs = allPurchaseDocs,
+            storeTxns = allStoreTxns,
             legacySubstringMatch = legacyFlags.legacySubstringMrpMatch,
             salesDocs = allSalesDocs,
-            dispatches = allDispatches
+            dispatches = allDispatches,
+            bomDefinitions = bomDefinitions
         )
     }
-    val stageCards = remember(configMasters, prcs, qcRecords, processLogs) {
-        ProductionCatalog.computeStageBoardCards(configMasters, prcs, qcRecords, processLogs)
+    val stageCards = remember(configMasters, allPrcs, allQcRecords, allProcessLogs) {
+        ProductionCatalog.computeStageBoardCards(configMasters, allPrcs, allQcRecords, allProcessLogs)
     }
 
     val openNewPrc: (String, Double) -> Unit = { prod, q ->
@@ -439,7 +454,7 @@ fun ProductionScreen(
                                         if (row.shortageQty <= 0.0) {
                                             viewModel.showMessage("No shortage for ${row.itemName}: already covered by RTD Stock and active WIP.")
                                         } else {
-                                            val existingPlanning = prcs.firstOrNull {
+                                            val existingPlanning = allPrcs.firstOrNull {
                                                 it.productName.equals(row.itemName, true) && it.status == "PLANNING"
                                             }
                                             if (existingPlanning != null) {
@@ -517,7 +532,7 @@ fun ProductionScreen(
                                             if (row.netShortage <= 0.0) {
                                                 viewModel.showMessage("No net shortage for ${row.itemName}: already covered by Stock, WIP, PR, and PO.")
                                             } else {
-                                                val existingPlanning = prcs.firstOrNull {
+                                                val existingPlanning = allPrcs.firstOrNull {
                                                     it.productName.equals(row.itemName, true) && it.status == "PLANNING"
                                                 }
                                                 if (existingPlanning != null) {
@@ -756,6 +771,39 @@ fun ProductionScreen(
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) { Text("Hold") }
+                                    Button(
+                                        onClick = {
+                                            val nextCompleted = maxOf(
+                                                prc.completedQty,
+                                                (prc.qty - prc.rejectedQty).coerceAtLeast(0.0)
+                                            )
+                                            val check = ProductionValidation.validatePrcRecord(
+                                                prcNo = prc.prcNo,
+                                                prcDate = prc.prcDate,
+                                                targetDate = prc.targetDate,
+                                                soDate = prc.soDate,
+                                                productName = prc.productName,
+                                                qty = prc.qty,
+                                                completedQty = nextCompleted,
+                                                orderValue = prc.orderValue,
+                                                status = "COMPLETED",
+                                                existingPrcs = allPrcs,
+                                                editingId = prc.id,
+                                                qcRecords = allQcRecords,
+                                                outsourceChallans = allOutsourceChallans
+                                            )
+                                            if (!check.valid) {
+                                                viewModel.showMessage(check.errors.firstOrNull() ?: "Cannot complete ${prc.prcNo}.")
+                                            } else if (check.warnings.isNotEmpty()) {
+                                                confirmCompletePrc = prc to check.warnings
+                                            } else {
+                                                viewModel.savePrc(prc.copy(status = "COMPLETED", completedQty = nextCompleted))
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("prc_complete_${prc.prcNo}")
+                                    ) { Text("Complete") }
                                 }
                                 if (canModify && prc.status == "ON_HOLD") {
                                     Button(
@@ -764,6 +812,13 @@ fun ProductionScreen(
                                         colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) { Text("Resume") }
+                                }
+                                if (canModify && prc.status != "SHORT_CLOSED" && prc.status != "COMPLETED") {
+                                    OutlinedButton(
+                                        onClick = { confirmShortClosePrc = prc },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("prc_short_close_${prc.prcNo}")
+                                    ) { Text("Short Close", style = MaterialTheme.typography.labelSmall) }
                                 }
                                 Spacer(Modifier.weight(1f))
                                 IconButton(
@@ -903,8 +958,8 @@ fun ProductionScreen(
 
             // ---------------- 5. PRODUCTION LOG (QR) WORKBENCH ----------------
             "QR_LOG" -> {
-                val activePrcs = remember(prcs, stageFilterForQr, searchQuery) {
-                    prcs.filter { p ->
+                val activePrcs = remember(allPrcs, stageFilterForQr, searchQuery) {
+                    allPrcs.filter { p ->
                         p.status != "SHORT_CLOSED" &&
                             (stageFilterForQr == "ALL" || p.currentStage.equals(stageFilterForQr, ignoreCase = true)) &&
                             (searchQuery.isBlank() ||
@@ -913,7 +968,7 @@ fun ProductionScreen(
                                 p.batchNo.contains(searchQuery, true))
                     }
                 }
-                val selectedPrc = prcs.firstOrNull { it.id == selectedQrPrcId } ?: activePrcs.firstOrNull()
+                val selectedPrc = allPrcs.firstOrNull { it.id == selectedQrPrcId } ?: activePrcs.firstOrNull()
 
                 val prcOptions = remember(activePrcs) {
                     activePrcs.map { p ->
@@ -921,7 +976,7 @@ fun ProductionScreen(
                             value = p.id,
                             label = "${p.prcNo} — ${p.productName}",
                             sublabel = "Stage: ${p.currentStage} • ${p.customerName}",
-                            badge = "${p.completedQty.toInt()}/${p.qty.toInt()}"
+                            badge = "${ErpFormatters.qty(p.completedQty)}/${ErpFormatters.qty(p.qty)}"
                         )
                     }
                 }
@@ -984,12 +1039,13 @@ fun ProductionScreen(
                                 options = prcOptions,
                                 onSelect = { id ->
                                     selectedQrPrcId = id
-                                    val p = prcs.firstOrNull { it.id == id }
+                                    val p = allPrcs.firstOrNull { it.id == id }
                                     if (p != null) {
                                         qrStage = p.currentStage
                                         val idx = stageOptions.indexOfFirst { it.equals(p.currentStage, true) }
                                         qrNextStage = if (idx in 0 until stageOptions.lastIndex) stageOptions[idx + 1] else "Final Inspection"
-                                        qrOkQty = (p.qty - p.completedQty).coerceAtLeast(1.0).toInt().toString()
+                                        val openRem = ProductionValidation.computeOpenPrcRemaining(p)
+                                        qrOkQty = ErpFormatters.qty(if (openRem > 0.0) openRem else 1.0)
                                     }
                                 },
                                 testTag = "qr_prc_picker"
@@ -1002,7 +1058,7 @@ fun ProductionScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = GvplRoyalBlue
                                 )
-                                KeyValueLine("Current Stage", "${selectedPrc.currentStage} • Done ${selectedPrc.completedQty.toInt()}/${selectedPrc.qty.toInt()}")
+                                KeyValueLine("Current Stage", "${selectedPrc.currentStage} • Done ${ErpFormatters.qty(selectedPrc.completedQty)}/${ErpFormatters.qty(selectedPrc.qty)}")
                                 Spacer(Modifier.height(8.dp))
                                 val stageSearchOptions = remember(stageOptions) {
                                     stageOptions.map { s -> SearchableOption(s, s, "Production Stage") }
@@ -1180,7 +1236,7 @@ fun ProductionScreen(
                             }
                         }
                     }
-                    val matchingLogs = processLogs.filter {
+                    val matchingLogs = allProcessLogs.filter {
                         selectedPrc == null || it.prcId == selectedPrc.id || it.prcNo.equals(selectedPrc.prcNo, true)
                     }
                     item {
@@ -1213,7 +1269,7 @@ fun ProductionScreen(
                                 }
                             }
                             KeyValueLine("Stage", "${log.stageName}${if (log.nextStage.isNotBlank() && log.nextStage != log.stageName) " → ${log.nextStage}" else ""}")
-                            KeyValueLine("OK / Rej", "${log.acceptedQty.toInt()} OK / ${log.rejectedQty.toInt()} Rej")
+                            KeyValueLine("OK / Rej", "${ErpFormatters.qty(log.acceptedQty)} OK / ${ErpFormatters.qty(log.rejectedQty)} Rej")
                             if (log.operatorName.isNotBlank() || log.machineName.isNotBlank()) {
                                 KeyValueLine("By", listOf(log.operatorName, log.machineName, log.shiftName).filter { it.isNotBlank() }.joinToString(" • "))
                             }
@@ -1480,9 +1536,9 @@ fun ProductionScreen(
             // ---------------- 10. MACHINE & STAGE PRODUCTION PLANNING SCHEDULE ----------------
             "PROD_SCHEDULE" -> {
                 ProductionScheduleSection(
-                    prcs = prcs,
-                    processLogs = processLogs,
-                    machineDowntime = machineDowntime,
+                    prcs = allPrcs,
+                    processLogs = allProcessLogs,
+                    machineDowntime = allMachineDowntime,
                     stageOptions = stageOptions,
                     searchQuery = searchQuery,
                     canWrite = canWrite,
@@ -1673,6 +1729,54 @@ fun ProductionScreen(
             onConfirmStart = { materials, steps ->
                 viewModel.startPrcWithGate(target, materials, steps)
                 startGatePrc = null
+            }
+        )
+    }
+
+    confirmCompletePrc?.let { (target, warnings) ->
+        AlertDialog(
+            onDismissRequest = { confirmCompletePrc = null },
+            title = { Text("Complete ${target.prcNo} Anyway?") },
+            text = {
+                Text(warnings.joinToString("\n\n"))
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val nextCompleted = maxOf(
+                            target.completedQty,
+                            (target.qty - target.rejectedQty).coerceAtLeast(0.0)
+                        )
+                        viewModel.savePrc(target.copy(status = "COMPLETED", completedQty = nextCompleted))
+                        confirmCompletePrc = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                ) { Text("Mark Completed") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCompletePrc = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    confirmShortClosePrc?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmShortClosePrc = null },
+            title = { Text("Short Close PRC?") },
+            text = {
+                Text("Are you sure you want to short close ${target.prcNo} (${target.productName})?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.savePrc(target.copy(status = "SHORT_CLOSED"))
+                        confirmShortClosePrc = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MutedCrimson)
+                ) { Text("Yes, Short Close") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmShortClosePrc = null }) { Text("No, Cancel") }
             }
         )
     }

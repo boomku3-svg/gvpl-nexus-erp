@@ -108,6 +108,7 @@ export const PackingDispatchView: React.FC = () => {
     items,
     parties,
     configMasters,
+    bomDefinitions,
     prcOrders: prcs,
     allPrcOrders,
     qcRecords,
@@ -476,7 +477,8 @@ export const PackingDispatchView: React.FC = () => {
       row,
       items,
       allPrcOrders.length > 0 ? allPrcOrders : prcs,
-      allDispatchRecords.length > 0 ? allDispatchRecords : dispatches
+      allDispatchRecords.length > 0 ? allDispatchRecords : dispatches,
+      bomDefinitions
     );
     setEditingPacking({
       id: '',
@@ -520,6 +522,7 @@ export const PackingDispatchView: React.FC = () => {
       dispatches: dispAll,
       items,
       prcs: prcAll,
+      bomDefinitions,
     });
     if (soPlan.lines.length === 0) {
       notify(`All items on ${row.order.docNo} are already dispatched.`, 'error');
@@ -543,11 +546,13 @@ export const PackingDispatchView: React.FC = () => {
       shipTo: cust ? [cust.address, cust.city].filter(Boolean).join(', ') : '',
       invoiceNo: '',
       productName: soPlan.lines[0]?.itemName || row.line.itemName,
-      packingMaterial: '',
-      boxCount: 1,
+      packingStandard: soPlan.packingStandard,
+      packingMaterial: soPlan.packingMaterial,
+      qtyPerBox: soPlan.qtyPerBox,
+      boxCount: soPlan.boxCount || 1,
       totalQty: soPlan.remainingTotalQty,
-      netWeightKg: 0,
-      grossWeightKg: 0,
+      netWeightKg: soPlan.netWeightKg || 0,
+      grossWeightKg: soPlan.grossWeightKg || 0,
       transportName: '',
       vehicleNo: '',
       lrNo: '',

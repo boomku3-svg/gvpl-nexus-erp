@@ -533,7 +533,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
                                             OutlinedButton(
                                                 enabled = r.canPackNow,
                                                 onClick = {
-                                                    val prefill = PackingDispatchEngine.buildPackingPrefillFromQueueRow(r, items, prcPool, dispatchPool)
+                                                    val prefill = PackingDispatchEngine.buildPackingPrefillFromQueueRow(r, items, prcPool, dispatchPool, bomDefinitions)
                                                     editingPacking = prefill.copy(
                                                         dispatchNo = GvplSalesCatalog.nextDispatchDocNo("PP", fyShort, dispatchPool)
                                                     )
@@ -546,7 +546,13 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
                                             Button(
                                                 enabled = r.canDispatchNow,
                                                 onClick = {
-                                                    val plan = PackingDispatchEngine.buildChallanPrefillFromSoRemaining(r.order, dispatchPool, items, prcPool)
+                                                    val plan = PackingDispatchEngine.buildChallanPrefillFromSoRemaining(
+                                                        so = r.order,
+                                                        dispatches = dispatchPool,
+                                                        items = items,
+                                                        prcs = prcPool,
+                                                        bomDefinitions = bomDefinitions
+                                                    )
                                                     if (plan.lines.isEmpty()) {
                                                         viewModel.showMessage("Sales Order ${r.order.docNo} has 0 remaining undispatched quantity.")
                                                     } else {
@@ -566,8 +572,13 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
                                                                 listOfNotNull(c.address.takeIf { it.isNotBlank() }, c.city.takeIf { it.isNotBlank() }).joinToString(", ")
                                                             }.orEmpty(),
                                                             productName = plan.lines.firstOrNull()?.itemName ?: r.line.itemName,
+                                                            packingStandard = plan.packingStandard,
+                                                            packingMaterial = plan.packingMaterial,
+                                                            qtyPerBox = plan.qtyPerBox,
                                                             totalQty = plan.remainingTotalQty,
-                                                            boxCount = 1,
+                                                            boxCount = plan.boxCount.coerceAtLeast(1),
+                                                            netWeightKg = plan.netWeightKg,
+                                                            grossWeightKg = plan.grossWeightKg,
                                                             itemsJson = GvplSalesCatalog.serializeSalesLines(plan.lines),
                                                             batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(plan.batches),
                                                             status = "READY",
@@ -1035,6 +1046,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
             customers = customers,
             items = items,
             allPrcs = prcPool,
+            bomDefinitions = bomDefinitions,
             allConfigs = configMasters,
             allParties = parties,
             qcRecords = qcRecords,

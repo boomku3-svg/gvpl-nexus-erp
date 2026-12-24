@@ -98,14 +98,18 @@ export const ProductionView: React.FC = () => {
     purchaseDocs,
     allPurchaseDocs,
     storeTxns,
+    allStoreTxns,
     prcOrders,
     processLogs,
+    allProcessLogs,
     outsourceChallans,
+    allOutsourceChallans,
     vendorRates,
     allFinanceVouchers,
     qcRecords,
     allQcRecords,
     allPrcOrders,
+    bomDefinitions,
     companyInfo,
     financialYear,
     legacyFlags,
@@ -225,36 +229,37 @@ export const ProductionView: React.FC = () => {
       const p = agentDraftAction.payload || {};
       const matchedPrc =
         typeof p.prcNo === 'string'
-          ? prcOrders.find((o) => safeLower(o.prcNo) === safeLower(p.prcNo)) || null
+          ? allPrcOrders.find((o) => safeLower(o.prcNo) === safeLower(p.prcNo)) || null
           : null;
       setEditingChallan(null);
       setChallanPrefillPrc(matchedPrc);
       setChallanModalOpen(true);
       setAgentDraftAction(null);
     }
-  }, [agentDraftAction, prcOrders, setAgentDraftAction]);
+  }, [agentDraftAction, allPrcOrders, setAgentDraftAction]);
 
-  // Derived data across modules
+  // Derived data across modules (cross-FY authoritative datasets)
   const orderDemandRows = useMemo(
     () =>
-      computeOrderDemandRows(items, prcOrders, {
+      computeOrderDemandRows(items, allPrcOrders, {
         salesDocs: allSalesDocs,
         dispatches: allDispatchRecords,
       }),
-    [items, prcOrders, allSalesDocs, allDispatchRecords]
+    [items, allPrcOrders, allSalesDocs, allDispatchRecords]
   );
   const mrpRows = useMemo(
     () =>
-      computeMrpRows(items, prcOrders, purchaseDocs, storeTxns, {
+      computeMrpRows(items, allPrcOrders, allPurchaseDocs, allStoreTxns, {
         legacySubstringMatch: legacyFlags.legacySubstringMrpMatch,
         salesDocs: allSalesDocs,
         dispatches: allDispatchRecords,
+        bomDefinitions,
       }),
-    [items, prcOrders, purchaseDocs, storeTxns, legacyFlags.legacySubstringMrpMatch, allSalesDocs, allDispatchRecords]
+    [items, allPrcOrders, allPurchaseDocs, allStoreTxns, legacyFlags.legacySubstringMrpMatch, allSalesDocs, allDispatchRecords, bomDefinitions]
   );
   const stageCards = useMemo(
-    () => computeStageBoardCards(configMasters, prcOrders, qcRecords, processLogs),
-    [configMasters, prcOrders, qcRecords, processLogs]
+    () => computeStageBoardCards(configMasters, allPrcOrders, allQcRecords, allProcessLogs),
+    [configMasters, allPrcOrders, allQcRecords, allProcessLogs]
   );
 
   const processList = useMemo(() => {
@@ -321,7 +326,7 @@ export const ProductionView: React.FC = () => {
   // Active PRC for QR Workbench
   const qrCandidatePrcs = useMemo(() => {
     const q = safeLower(qrPrcQuery);
-    return prcOrders.filter((p) => {
+    return allPrcOrders.filter((p) => {
       if (p.status === 'SHORT_CLOSED') return false;
       if (selectedStageFilter !== 'ALL' && safeLower(p.currentStage) !== safeLower(selectedStageFilter)) {
         return false;
@@ -334,22 +339,22 @@ export const ProductionView: React.FC = () => {
         safeLower(p.customerName).includes(q)
       );
     });
-  }, [prcOrders, qrPrcQuery, selectedStageFilter]);
+  }, [allPrcOrders, qrPrcQuery, selectedStageFilter]);
 
   const activeQrPrc = useMemo(() => {
     return (
-      prcOrders.find((p) => p.id === selectedPrcId) ||
+      allPrcOrders.find((p) => p.id === selectedPrcId) ||
       qrCandidatePrcs[0] ||
       null
     );
-  }, [prcOrders, selectedPrcId, qrCandidatePrcs]);
+  }, [allPrcOrders, selectedPrcId, qrCandidatePrcs]);
 
   const activePrcLogs = useMemo(() => {
-    if (!activeQrPrc) return processLogs.slice(0, 20);
-    return processLogs.filter(
+    if (!activeQrPrc) return allProcessLogs.slice(0, 20);
+    return allProcessLogs.filter(
       (l) => l.prcId === activeQrPrc.id || safeLower(l.prcNo) === safeLower(activeQrPrc.prcNo)
     );
-  }, [processLogs, activeQrPrc]);
+  }, [allProcessLogs, activeQrPrc]);
 
   // Helpers: 1-click Create PRC & 1-click Raise PR (Purchase Indent)
   const openCreatePrc = (prefill?: PrcModalPrefill) => {
@@ -468,7 +473,7 @@ export const ProductionView: React.FC = () => {
         existingPrcs: allPrcOrders,
         editingId: prc.id,
         qcRecords: allQcRecords,
-        outsourceChallans,
+        outsourceChallans: allOutsourceChallans,
       });
       if (check.warnings.length > 0) {
         const proceed = await confirmAction({

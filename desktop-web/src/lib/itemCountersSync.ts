@@ -120,7 +120,10 @@ export function computeExpectedItemCounters(input: ItemCountersInput): Map<strin
   const inwardDoneGrns = new Set<string>();
   for (const q of input.qcRecords) {
     const mod = (q.qcModule || q.testCategory || '').toUpperCase();
-    if (mod === 'INWARD_QC' && q.refDocNo) inwardDoneGrns.add(norm(q.refDocNo));
+    const resUpper = (q.result || '').toUpperCase();
+    const subUpper = (q.subStatus || '').toUpperCase();
+    const isDone = resUpper !== 'PENDING' && resUpper !== 'HOLD' && subUpper !== 'PENDING';
+    if (mod === 'INWARD_QC' && q.refDocNo && isDone) inwardDoneGrns.add(norm(q.refDocNo));
   }
   for (const txn of input.storeTxns) {
     if (txn.txnType !== 'GRN') continue;
@@ -247,11 +250,22 @@ export function computeExpectedStockByItem(
         ? Math.max(0, Number(txn.returnQty) || 0)
         : 0;
 
+    const isGrnInspectionSplit =
+      txn.txnType === 'GRN' &&
+      (Number(txn.acceptedQty || 0) > 0 ||
+        Number(txn.rejectedQty || 0) > 0 ||
+        Number(txn.missedQty || 0) > 0 ||
+        Number(txn.scrapQty || 0) > 0);
+
     if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
       try {
         const lines = JSON.parse(txn.lineItemsText) as Array<{ itemName?: string; qty?: number }>;
         if (Array.isArray(lines) && lines.length > 0) {
           handledLines = true;
+          const totalGrnLineQty =
+            txn.txnType === 'GRN'
+              ? lines.reduce((sum, l) => sum + Math.max(0, Number(l.qty) || 0), 0)
+              : 0;
           for (const ln of lines) {
             const q = Number(ln.qty) || 0;
             const retHere =
@@ -265,7 +279,17 @@ export function computeExpectedStockByItem(
             } else if (txn.txnType === 'GRN') {
               const isQuarantined = (txn.status || '').toUpperCase() === 'PENDING' && Number(txn.acceptedQty || 0) <= 0;
               if (!isQuarantined) {
-                const eff = lines.length === 1 && Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q;
+                let eff = q;
+                if (isGrnInspectionSplit) {
+                  if (lines.length === 1) {
+                    eff = Number(txn.acceptedQty || 0);
+                  } else if (totalGrnLineQty > 0) {
+                    const ratio = Math.min(1, Math.max(0, Number(txn.acceptedQty || 0) / totalGrnLineQty));
+                    eff = round3(q * ratio);
+                  } else {
+                    eff = 0;
+                  }
+                }
                 add(ln.itemName, eff);
               }
             } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'OUT_CHALLAN') {
@@ -295,7 +319,7 @@ export function computeExpectedStockByItem(
       } else if (txn.txnType === 'GRN') {
         const isQuarantined = (txn.status || '').toUpperCase() === 'PENDING' && Number(txn.acceptedQty || 0) <= 0;
         if (!isQuarantined) {
-          add(txn.itemName, Number(txn.acceptedQty || 0) > 0 ? Number(txn.acceptedQty) : q);
+          add(txn.itemName, isGrnInspectionSplit ? Number(txn.acceptedQty || 0) : q);
         }
       } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'OUT_CHALLAN') {
         add(txn.itemName, -Math.max(0, q - ret));
@@ -399,7 +423,7 @@ export function evaluateSalesOrderCompletionUpdates(
 
     if (allLinesFulfilled && so.status !== 'COMPLETED') {
       updates.push({ so, nextStatus: 'COMPLETED' });
-    } else if (!allLinesFulfilled && so.status === 'COMPLETED' && anyDispatch) {
+    } else if (!allLinesFulfilled && so.status === 'COMPLETED') {
       updates.push({ so, nextStatus: 'APPROVED' });
     }
   }

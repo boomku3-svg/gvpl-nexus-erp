@@ -1435,6 +1435,7 @@ fun DeliveryChallanFormDialog(
     customers: List<PartyRecord>,
     items: List<ItemRecord>,
     allPrcs: List<PrcRecord> = emptyList(),
+    bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     allConfigs: List<ConfigMasterRecord>,
     allParties: List<PartyRecord>,
     qcRecords: List<com.example.data.QcRecord> = emptyList(),
@@ -1482,6 +1483,9 @@ fun DeliveryChallanFormDialog(
     var boxCountText by remember { mutableStateOf((initial?.boxCount ?: 1).toString()) }
     var netWeightText by remember { mutableStateOf((initial?.netWeightKg ?: 0.0).let { if (it == 0.0) "" else String.format(Locale.US, "%.2f", it) }) }
     var grossWeightText by remember { mutableStateOf((initial?.grossWeightKg ?: 0.0).let { if (it == 0.0) "" else String.format(Locale.US, "%.2f", it) }) }
+    var packingStandard by remember { mutableStateOf(initial?.packingStandard ?: "") }
+    var packingMaterial by remember { mutableStateOf(initial?.packingMaterial ?: "") }
+    var qtyPerBox by remember { mutableStateOf(initial?.qtyPerBox ?: 0.0) }
     var lines by remember { mutableStateOf(GvplSalesCatalog.parseSalesLines(initial?.itemsJson)) }
     var batchRows by remember { mutableStateOf(GvplSalesCatalog.parseChallanBatches(initial?.batchDetailsJson)) }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
@@ -1589,6 +1593,9 @@ fun DeliveryChallanFormDialog(
                 photoProofDataUrl = photoProofDataUrl.trim(),
                 itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
                 productName = lines.firstOrNull()?.itemName ?: "",
+                packingStandard = packingStandard.trim(),
+                packingMaterial = packingMaterial.trim(),
+                qtyPerBox = qtyPerBox,
                 totalQty = totalQty,
                 boxCount = (boxCountText.toIntOrNull() ?: 1).coerceAtLeast(1),
                 netWeightKg = netWeightText.toDoubleOrNull() ?: (initial?.netWeightKg ?: 0.0),
@@ -1858,7 +1865,48 @@ fun DeliveryChallanFormDialog(
                     IconButton(onClick = { editingLineIndex = idx; showLineEditor = true }) {
                         Icon(GvplIcons.EditPen, contentDescription = "Edit line", tint = t.warningInk, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { lines = lines.filterIndexed { i, _ -> i != idx } }) {
+                    IconButton(onClick = {
+                        val nextLines = lines.filterIndexed { i, _ -> i != idx }
+                        lines = nextLines
+                        val usedKeys = mutableSetOf<String>()
+                        val nextBatches = mutableListOf<ChallanBatchRow>()
+                        var nextBoxes = 0
+                        var nextNet = 0.0
+                        var nextGross = 0.0
+                        nextLines.forEach { ln ->
+                            val k = SalesValidation.normKey(ln.itemName)
+                            val matchedItem = items.firstOrNull { SalesValidation.normKey(it.itemName) == k }
+                            val wb = ItemWorkbenchCatalog.resolveWorkbench(ln.itemName, items, bomDefinitions, allConfigs)
+                            val std = wb?.packingStandards?.firstOrNull()
+                            val qpb = std?.qtyPerBox?.takeIf { it > 0.0 } ?: qtyPerBox.takeIf { it > 0.0 } ?: 10.0
+                            val boxes = kotlin.math.max(1, kotlin.math.ceil(ln.qty.coerceAtLeast(0.0) / kotlin.math.max(1.0, qpb)).toInt())
+                            val unitWt = when {
+                                std != null && std.netWeightKg > 0.0 && std.qtyPerBox > 0.0 -> std.netWeightKg / std.qtyPerBox
+                                (matchedItem?.weightKg ?: 0.0) > 0.0 -> matchedItem?.weightKg ?: 0.0
+                                else -> ln.fgWeightKg.coerceAtLeast(0.0)
+                            }
+                            val tare = if (std != null && std.grossWeightKg > std.netWeightKg && std.netWeightKg > 0.0) std.grossWeightKg - std.netWeightKg else 0.8
+                            val lNet = SalesValidation.roundQty(ln.qty.coerceAtLeast(0.0) * unitWt)
+                            val lGross = if (lNet > 0.0) SalesValidation.roundQty(lNet + boxes * tare) else 0.0
+                            nextBoxes += boxes
+                            nextNet = SalesValidation.roundQty(nextNet + lNet)
+                            nextGross = SalesValidation.roundQty(nextGross + lGross)
+                            PackingDispatchEngine.computeChallanBatchesForItem(
+                                itemName = ln.itemName,
+                                targetQty = ln.qty,
+                                items = items,
+                                prcs = allPrcs,
+                                dispatches = allDispatches,
+                                excludeDispatchId = initial?.id.orEmpty()
+                            ).forEach { b ->
+                                if (usedKeys.add(SalesValidation.normKey(b.batchNo))) nextBatches += b
+                            }
+                        }
+                        batchRows = nextBatches
+                        boxCountText = kotlin.math.max(1, nextBoxes).toString()
+                        netWeightText = if (nextNet > 0.0) String.format(Locale.US, "%.2f", nextNet) else ""
+                        grossWeightText = if (nextGross > 0.0) String.format(Locale.US, "%.2f", nextGross) else ""
+                    }) {
                         Icon(GvplIcons.TrashDelete, contentDescription = "Remove line", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -1926,24 +1974,55 @@ fun DeliveryChallanFormDialog(
             onSaveParty = onSaveParty,
             onSave = { updatedLine ->
                 errorText = null
-                lines = if (editingLineIndex != null) {
+                val nextLines = if (editingLineIndex != null) {
                     lines.mapIndexed { i, l -> if (i == editingLineIndex) updatedLine else l }
                 } else {
                     lines + updatedLine
                 }
-                if (batchRows.isEmpty()) {
-                    val computed = PackingDispatchEngine.computeChallanBatchesForItem(
-                        itemName = updatedLine.itemName,
-                        targetQty = updatedLine.qty,
+                lines = nextLines
+                val usedKeys = mutableSetOf<String>()
+                val nextBatches = mutableListOf<ChallanBatchRow>()
+                var nextBoxes = 0
+                var nextNet = 0.0
+                var nextGross = 0.0
+                nextLines.forEach { ln ->
+                    val k = SalesValidation.normKey(ln.itemName)
+                    val matchedItem = items.firstOrNull { SalesValidation.normKey(it.itemName) == k }
+                    val wb = ItemWorkbenchCatalog.resolveWorkbench(ln.itemName, items, bomDefinitions, allConfigs)
+                    val std = wb?.packingStandards?.firstOrNull()
+                    val qpb = std?.qtyPerBox?.takeIf { it > 0.0 } ?: qtyPerBox.takeIf { it > 0.0 } ?: 10.0
+                    val boxes = kotlin.math.max(1, kotlin.math.ceil(ln.qty.coerceAtLeast(0.0) / kotlin.math.max(1.0, qpb)).toInt())
+                    val unitWt = when {
+                        std != null && std.netWeightKg > 0.0 && std.qtyPerBox > 0.0 -> std.netWeightKg / std.qtyPerBox
+                        (matchedItem?.weightKg ?: 0.0) > 0.0 -> matchedItem?.weightKg ?: 0.0
+                        else -> ln.fgWeightKg.coerceAtLeast(0.0)
+                    }
+                    val tare = if (std != null && std.grossWeightKg > std.netWeightKg && std.netWeightKg > 0.0) std.grossWeightKg - std.netWeightKg else 0.8
+                    val lNet = SalesValidation.roundQty(ln.qty.coerceAtLeast(0.0) * unitWt)
+                    val lGross = if (lNet > 0.0) SalesValidation.roundQty(lNet + boxes * tare) else 0.0
+                    nextBoxes += boxes
+                    nextNet = SalesValidation.roundQty(nextNet + lNet)
+                    nextGross = SalesValidation.roundQty(nextGross + lGross)
+                    if (packingStandard.isBlank() && std?.packingType?.isNotBlank() == true) packingStandard = std.packingType
+                    if (packingMaterial.isBlank() && std?.boxDimensions?.isNotBlank() == true) {
+                        packingMaterial = "${std.packingType.ifBlank { "Box" }} (${std.boxDimensions})"
+                    }
+                    if (qtyPerBox <= 0.0 && (std?.qtyPerBox ?: 0.0) > 0.0) qtyPerBox = std?.qtyPerBox ?: 0.0
+                    PackingDispatchEngine.computeChallanBatchesForItem(
+                        itemName = ln.itemName,
+                        targetQty = ln.qty,
                         items = items,
                         prcs = allPrcs,
                         dispatches = allDispatches,
                         excludeDispatchId = initial?.id.orEmpty()
-                    )
-                    if (computed.isNotEmpty()) {
-                        batchRows = computed
+                    ).forEach { b ->
+                        if (usedKeys.add(SalesValidation.normKey(b.batchNo))) nextBatches += b
                     }
                 }
+                batchRows = nextBatches
+                boxCountText = kotlin.math.max(1, nextBoxes).toString()
+                netWeightText = if (nextNet > 0.0) String.format(Locale.US, "%.2f", nextNet) else ""
+                grossWeightText = if (nextGross > 0.0) String.format(Locale.US, "%.2f", nextGross) else ""
             },
             onDismiss = { showLineEditor = false }
         )
@@ -1964,7 +2043,8 @@ fun DeliveryChallanFormDialog(
                             dispatches = allDispatches,
                             items = items,
                             prcs = allPrcs,
-                            excludeDispatchId = initial?.id.orEmpty()
+                            excludeDispatchId = initial?.id.orEmpty(),
+                            bomDefinitions = bomDefinitions
                         )
                         if (plan.lines.isEmpty()) {
                             errorText = "Sales Order ${so.docNo} has 0 remaining undispatched quantity."
@@ -1979,6 +2059,12 @@ fun DeliveryChallanFormDialog(
                             poDate = so.refDate
                             lines = plan.lines
                             batchRows = plan.batches
+                            boxCountText = plan.boxCount.coerceAtLeast(1).toString()
+                            netWeightText = if (plan.netWeightKg > 0.0) String.format(Locale.US, "%.2f", plan.netWeightKg) else ""
+                            grossWeightText = if (plan.grossWeightKg > 0.0) String.format(Locale.US, "%.2f", plan.grossWeightKg) else ""
+                            if (plan.packingStandard.isNotBlank()) packingStandard = plan.packingStandard
+                            if (plan.packingMaterial.isNotBlank()) packingMaterial = plan.packingMaterial
+                            if (plan.qtyPerBox > 0.0) qtyPerBox = plan.qtyPerBox
                             customers.firstOrNull { it.companyName.equals(so.customerName, true) }?.let { p ->
                                 if (shipTo.isBlank()) shipTo = listOfNotNull(p.address.takeIf { it.isNotBlank() }, p.city.takeIf { it.isNotBlank() }).joinToString(", ")
                             }
@@ -2040,6 +2126,9 @@ fun DeliveryChallanFormDialog(
                         boxCountText = res.prefill.boxCount.toString()
                         netWeightText = if (res.prefill.netWeightKg > 0) String.format(Locale.US, "%.2f", res.prefill.netWeightKg) else ""
                         grossWeightText = if (res.prefill.grossWeightKg > 0) String.format(Locale.US, "%.2f", res.prefill.grossWeightKg) else ""
+                        if (res.prefill.packingStandard.isNotBlank()) packingStandard = res.prefill.packingStandard
+                        if (res.prefill.packingMaterial.isNotBlank()) packingMaterial = res.prefill.packingMaterial
+                        if (res.prefill.qtyPerBox > 0.0) qtyPerBox = res.prefill.qtyPerBox
                         boxNotes = PackingDispatchEngine.stripLogisticsMeta(res.prefill.boxDetailsText)
                         lines = GvplSalesCatalog.parseSalesLines(res.prefill.itemsJson)
                         batchRows = GvplSalesCatalog.parseChallanBatches(res.prefill.batchDetailsJson)

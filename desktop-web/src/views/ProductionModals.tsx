@@ -11,8 +11,10 @@ import {
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import { todayIsoDate } from '../lib/csv';
+import { nextFyScopedDocNo } from '../lib/financialYear';
 import { roundQty } from '../lib/erpValidation';
 import {
+  computeNextPrcCountersAfterStageLog,
   computeOpenChallanCapacityForPrcProcess,
   resolveVendorContractRate,
   validateOutsourceChallan,
@@ -566,7 +568,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
 }) => {
   const {
     allOutsourceChallans,
-    prcOrders,
+    allPrcOrders,
     parties,
     items,
     vendorRates,
@@ -654,7 +656,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
   }, [configMasters]);
 
   const prcOptions = useMemo<SearchableOption[]>(() => {
-    return prcOrders
+    return allPrcOrders
       .filter((p) => p.status !== 'SHORT_CLOSED')
       .map((p) => ({
         value: p.prcNo,
@@ -663,7 +665,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
         badge: `Qty: ${p.qty}`,
         keywords: `${p.heatNo} ${p.valveCategory}`,
       }));
-  }, [prcOrders]);
+  }, [allPrcOrders]);
 
   const makeLineFromPrc = (prc?: PrcRecord | null): ChallanDraftLine => {
     const matchedItem = prc
@@ -799,7 +801,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
   };
 
   const handleSelectPrc = (idx: number, selectedPrcNo: string) => {
-    const prc = prcOrders.find((p) => p.prcNo.toLowerCase() === selectedPrcNo.trim().toLowerCase());
+    const prc = allPrcOrders.find((p) => p.prcNo.toLowerCase() === selectedPrcNo.trim().toLowerCase());
     if (!prc) {
       updateLine(idx, { prcNo: selectedPrcNo });
       return;
@@ -856,7 +858,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
         preProcessCost: Number(l.preProcessCost || 0),
       })),
       existingChallans: allOutsourceChallans,
-      prcs: prcOrders,
+      prcs: allPrcOrders,
       editingId: editing?.id,
     });
     if (!check.valid) {
@@ -1151,10 +1153,10 @@ interface ReceiveJobworkModalProps {
 export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challan, onClose }) => {
   const {
     configMasters,
-    prcOrders,
+    allPrcOrders,
     items,
-    allStoreTxns,
     allQcRecords,
+    gateAndAuditRecords,
     financialYear,
     saveRecord,
     syncItemOperationalCounters,
@@ -1279,8 +1281,16 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
       );
 
       // Update linked PRC stage & log process movement automatically!
-      const linkedPrc = prcOrders.find((p) => p.prcNo.trim().toLowerCase() === challan.prcNo.trim().toLowerCase());
+      const linkedPrc = allPrcOrders.find((p) => p.prcNo.trim().toLowerCase() === challan.prcNo.trim().toLowerCase());
+      let nextPrcOrders = allPrcOrders;
       if (linkedPrc) {
+        const counters = computeNextPrcCountersAfterStageLog({
+          prc: linkedPrc,
+          actionType: 'MOVEMENT',
+          acceptedQty: addOk,
+          rejectedQty: addRej,
+          nextStage: nextProcess || linkedPrc.currentStage,
+        });
         await saveRecord(
           FIRESTORE_COLLECTIONS.PROCESS_LOGS,
           null,
@@ -1291,7 +1301,7 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
             batchNo: linkedPrc.batchNo || challan.batchNo || '',
             stageName: challan.processName,
             processFrom: challan.vendorName,
-            nextStage: nextProcess,
+            nextStage: counters.currentStage,
             actionType: 'MOVEMENT',
             logDate: inwardDate,
             acceptedQty: addOk,
@@ -1308,85 +1318,87 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
           `${linkedPrc.prcNo} (${challan.challanNo})`
         );
 
-        const maxRejCap = Math.max(0, roundQty(Number(linkedPrc.qty || 0) - Number(linkedPrc.completedQty || 0)));
-        const nextRej = Math.min(maxRejCap, roundQty((linkedPrc.rejectedQty || 0) + addRej));
-        const openAfter = Math.max(0, roundQty(Number(linkedPrc.qty || 0) - Number(linkedPrc.completedQty || 0) - nextRej));
+        const patchedPrc: Omit<PrcRecord, 'id'> = {
+          ...linkedPrc,
+          currentStage: counters.currentStage,
+          completedQty: counters.completedQty,
+          rejectedQty: counters.rejectedQty,
+          pendingQcQty: counters.pendingQcQty,
+          stageStockQty: counters.stageStockQty,
+          status: linkedPrc.status === 'PLANNING' ? 'IN_PROGRESS' : linkedPrc.status,
+        };
         await saveRecord(
           FIRESTORE_COLLECTIONS.PRCS,
           linkedPrc.id,
-          {
-            ...linkedPrc,
-            currentStage: nextProcess || linkedPrc.currentStage,
-            rejectedQty: nextRej,
-            stageStockQty: Math.min(openAfter, Math.max(0, addOk)),
-            status: linkedPrc.status === 'PLANNING' ? 'IN_PROGRESS' : linkedPrc.status,
-          },
+          patchedPrc,
           'Production',
           linkedPrc.prcNo
         );
+        nextPrcOrders = allPrcOrders.map((p) => (p.id === linkedPrc.id ? { ...p, ...patchedPrc } : p));
       }
 
-      // Auto-post Recoverable Scrap / Bhukki into Store Scrap Stock when scrapWeight > 0
+      // Auto-post Recoverable Scrap / Bhukki into Scrap Register when scrapWeight > 0
       if (bhukkiNum > 0) {
-        const scrapDocNo = `SCR/${financialYear}/${String(allStoreTxns.length + 1).padStart(3, '0')}`;
-        const scrapItemName =
-          items.find(
-            (i) =>
-              i.itemName.toLowerCase().includes('bhukki') ||
-              (i.itemName.toLowerCase().includes('scrap') && (i.category || '').toLowerCase().includes('scrap'))
-          )?.itemName || 'Turning / Cutting Scrap (Bhukki)';
+        const scrapDocNo = nextFyScopedDocNo(
+          'SCR',
+          financialYear,
+          gateAndAuditRecords.filter((g) => g.recordType === 'SCRAP_REGISTER').map((g) => g.docNo),
+          3
+        );
+        const scrapItemObj = items.find(
+          (i) =>
+            i.itemName.toLowerCase().includes('bhukki') ||
+            (i.itemName.toLowerCase().includes('scrap') && (i.category || '').toLowerCase().includes('scrap'))
+        );
+        const scrapItemName = scrapItemObj?.itemName || 'Turning / Cutting Scrap (Bhukki)';
+        const scrapRate = Number(scrapItemObj?.price || 0);
         await saveRecord(
-          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS,
           null,
           {
-            txnType: 'OPENING_STOCK',
+            recordType: 'SCRAP_REGISTER',
             docNo: scrapDocNo,
-            txnDate: inwardDate,
-            grnType: 'Jobwork',
+            entryDate: inwardDate,
+            entryTime: '',
             partyName: challan.vendorName,
-            poNo: '',
-            prcNo: challan.prcNo,
-            challanInvNo: challan.challanNo,
-            challanInvDate: inwardDate,
+            vehicleNo: '',
+            driverName: '',
+            driverPhone: '',
+            lrNo: '',
+            refDocNo: challan.challanNo,
             itemName: scrapItemName,
-            itemCategory: 'SCRAP',
-            uom: 'KG',
-            location: 'Scrap Yard',
-            rack: 'SCRAP-01',
-            heatBatchNo: challan.batchNo || '',
+            alloyGrade: challan.materialGrade || scrapItemObj?.materialGrade || '',
             qty: bhukkiNum,
-            returnQty: 0,
-            acceptedQty: bhukkiNum,
-            rejectedQty: 0,
-            stockBefore: 0,
-            price: 0,
-            returnable: false,
-            finalStore: false,
-            issuedTo: '',
-            lineItemsText: JSON.stringify([
-              {
-                id: `scr_${Date.now()}`,
-                itemName: scrapItemName,
-                itemCategory: 'SCRAP',
-                uom: 'KG',
-                qty: bhukkiNum,
-                rack: 'SCRAP-01',
-                location: 'Scrap Yard',
-                heatBatchNo: challan.batchNo || '',
-                remark: `Bhukki returned from ${challan.challanNo}`,
-              },
-            ]),
-            status: 'COMPLETED',
-            remark: `Bhukki / Recoverable Scrap from ${challan.challanNo} (${challan.processName}); Loss: ${computedProcessLost} kg`,
+            uom: 'KG',
+            grossWeightKg: bhukkiNum,
+            tareWeightKg: 0,
+            netWeightKg: bhukkiNum,
+            ratePerUnit: scrapRate,
+            totalValue: Number((bhukkiNum * scrapRate).toFixed(2)),
+            expectedReturnDate: '',
+            actualReturnDate: '',
+            systemQty: 0,
+            physicalQty: 0,
+            varianceQty: 0,
+            approvalStatus: 'NA',
+            approvedBy: '',
+            status: 'OPEN',
+            remark: `Bhukki / Recoverable Scrap from ${challan.challanNo} (${challan.prcNo} • ${challan.processName}); Loss: ${computedProcessLost} kg`,
           },
-          'Store Scrap Auto-Post',
+          'Scrap Register Auto-Post',
           scrapDocNo
         );
       }
 
       // Strict Job-Work QC Gate: auto-queue Vendor Inspection QC ticket for received OK batch
+      let nextQcRecords = allQcRecords;
       if (addOk > 0) {
-        const vqcNo = `VQC/${financialYear}/${String(allQcRecords.length + 1).padStart(3, '0')}`;
+        const vqcNo = nextFyScopedDocNo(
+          'VQC',
+          financialYear,
+          allQcRecords.map((q) => q.reportNo),
+          3
+        );
         const qcPayload = {
           reportNo: vqcNo,
           inspectionDate: inwardDate,
@@ -1421,17 +1433,22 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
           detailsJson: '',
           reportImageThumb: '',
         };
-        await saveRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, null, qcPayload, 'Jobwork Vendor QC Gate', vqcNo);
+        const savedQcId = await saveRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, null, qcPayload, 'Jobwork Vendor QC Gate', vqcNo);
+        nextQcRecords = [
+          ...allQcRecords,
+          { id: savedQcId || `vqc_${Date.now()}`, memberUids: [], createdBy: '', ...qcPayload },
+        ];
+      }
+
+      if (linkedPrc || addOk > 0) {
         await syncItemOperationalCounters({
-          qcRecords: [
-            ...allQcRecords,
-            { id: `vqc_${Date.now()}`, memberUids: [], createdBy: '', ...qcPayload },
-          ],
+          prcOrders: nextPrcOrders,
+          qcRecords: nextQcRecords,
         });
       }
 
       notify(
-        `Received ${addOk} OK / ${addRej} Rej against ${challan.challanNo}.${bhukkiNum > 0 ? ` Auto-posted +${bhukkiNum} kg Bhukki scrap.` : ''} Queued for Vendor QC.`,
+        `Received ${addOk} OK / ${addRej} Rej against ${challan.challanNo}.${bhukkiNum > 0 ? ` Auto-posted +${bhukkiNum} kg Bhukki scrap to Scrap Register.` : ''} Queued for Vendor QC.`,
         'success'
       );
       onClose();
@@ -1510,7 +1527,7 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
         )}
         <div className="text-[11px] opacity-80">
           {bhukkiNum > 0
-            ? `Auto-posting +${bhukkiNum} kg Bhukki scrap to Scrap Yard Stock. `
+            ? `Auto-posting +${bhukkiNum} kg Bhukki scrap to Scrap Register. `
             : ''}
           Strict QC Gate: Received OK quantity will automatically open a Vendor Inspection QC ticket.
         </div>

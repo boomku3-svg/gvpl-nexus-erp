@@ -118,7 +118,13 @@ object ItemCountersSync {
 
         // 3b. Open Inward QC GRNs (Quarantined GRNs not yet verified/inspected)
         val inwardDoneGrns = qcRecords
-            .filter { GvplQualityCatalog.effectiveModule(it) == "INWARD_QC" && it.refDocNo.isNotBlank() }
+            .filter { q ->
+                GvplQualityCatalog.effectiveModule(q) == "INWARD_QC" &&
+                    q.refDocNo.isNotBlank() &&
+                    !q.result.equals("PENDING", ignoreCase = true) &&
+                    !q.result.equals("HOLD", ignoreCase = true) &&
+                    !q.subStatus.equals("PENDING", ignoreCase = true)
+            }
             .map { norm(it.refDocNo) }
             .toSet()
 
@@ -243,6 +249,13 @@ object ItemCountersSync {
                 txn.returnQty.coerceAtLeast(0.0)
             } else 0.0
 
+            val isGrnInspectionSplit = txn.txnType == "GRN" && (
+                txn.acceptedQty > 0.0 || txn.rejectedQty > 0.0 || txn.missedQty > 0.0 || txn.scrapQty > 0.0
+                )
+            val totalGrnLineQty = if (txn.txnType == "GRN" && lines.isNotEmpty()) {
+                lines.sumOf { max(0.0, it.qty) }
+            } else 0.0
+
             if (lines.isNotEmpty()) {
                 lines.forEach { ln ->
                     val retHere = if (txn.txnType == "OUT_CHALLAN" || txn.txnType == "RM_ISSUE" || txn.txnType == "TOOL_ISSUE") {
@@ -256,7 +269,14 @@ object ItemCountersSync {
                         "GRN" -> {
                             val isQuarantined = txn.status.equals("PENDING", ignoreCase = true) && txn.acceptedQty <= 0.0
                             if (!isQuarantined) {
-                                val effectiveQty = if (lines.size == 1 && txn.acceptedQty > 0.0) txn.acceptedQty else ln.qty
+                                val effectiveQty = when {
+                                    isGrnInspectionSplit && lines.size == 1 -> txn.acceptedQty
+                                    isGrnInspectionSplit && totalGrnLineQty > 0.0 -> {
+                                        val ratio = (txn.acceptedQty / totalGrnLineQty).coerceIn(0.0, 1.0)
+                                        StoreCatalog.round3(ln.qty * ratio)
+                                    }
+                                    else -> ln.qty
+                                }
                                 add(ln.itemName, effectiveQty)
                             }
                         }
@@ -278,7 +298,7 @@ object ItemCountersSync {
                     "GRN" -> {
                         val isQuarantined = txn.status.equals("PENDING", ignoreCase = true) && txn.acceptedQty <= 0.0
                         if (!isQuarantined) {
-                            add(txn.itemName, if (txn.acceptedQty > 0.0) txn.acceptedQty else txn.qty)
+                            add(txn.itemName, if (isGrnInspectionSplit) txn.acceptedQty else txn.qty)
                         }
                     }
                     "RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN" -> {
@@ -379,7 +399,7 @@ object ItemCountersSync {
 
             if (allLinesFulfilled && !so.status.equals("COMPLETED", ignoreCase = true)) {
                 updates += SalesOrderStatusUpdate(so = so, nextStatus = "COMPLETED")
-            } else if (!allLinesFulfilled && so.status.equals("COMPLETED", ignoreCase = true) && anyDispatch) {
+            } else if (!allLinesFulfilled && so.status.equals("COMPLETED", ignoreCase = true)) {
                 updates += SalesOrderStatusUpdate(so = so, nextStatus = "APPROVED")
             }
         }

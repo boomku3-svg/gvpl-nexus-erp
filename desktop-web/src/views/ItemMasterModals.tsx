@@ -2069,7 +2069,7 @@ export const MachineActivityModal: React.FC<MachineActivityModalProps> = ({ open
         null,
         {
           logNo,
-          logDate: todayIsoDate(),
+          logDate: todayDmy(),
           machineName: machine.name,
           department: 'Production',
           category: 'PREVENTIVE',

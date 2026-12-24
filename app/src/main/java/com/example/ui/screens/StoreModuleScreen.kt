@@ -153,8 +153,8 @@ fun StoreModuleScreen(
     var editingSimple by remember { mutableStateOf<StoreTxnRecord?>(null) }
     var thermalLabels by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
 
-    val clientForgingRows = remember(txns, prcs, dispatches, search) {
-        EnterpriseEngines.computeClientForgingLedger(txns, prcs, dispatches).filter {
+    val clientForgingRows = remember(allTxns, allPrcs, dispatches, search) {
+        EnterpriseEngines.computeClientForgingLedger(allTxns, allPrcs, dispatches).filter {
             search.isBlank() || it.customerName.contains(search, true) || it.itemName.contains(search, true) || it.latestHeatNo.contains(search, true)
         }
     }
@@ -169,16 +169,16 @@ fun StoreModuleScreen(
     val openings = remember(txns) { txns.filter { it.txnType == "OPENING_STOCK" } }
     val outChallans = remember(txns) { txns.filter { it.txnType == "OUT_CHALLAN" } }
 
-    val pendingPos = remember(purchaseDocs, search) {
-        purchaseDocs.filter { StoreValidation.isPoEligibleForGrn(it) }
+    val pendingPos = remember(allPurchaseDocs, search) {
+        allPurchaseDocs.filter { StoreValidation.isPoEligibleForGrn(it) }
             .filter { search.isBlank() || it.docNo.contains(search, true) || it.partyName.contains(search, true) || it.itemName.contains(search, true) }
     }
     val purchaseRequests = remember(purchaseDocs, search) {
         purchaseDocs.filter { it.docType == "INDENT" }
             .filter { search.isBlank() || it.docNo.contains(search, true) || it.itemName.contains(search, true) }
     }
-    val activePrcs = remember(prcs, search) {
-        prcs.filter { it.status !in listOf("COMPLETED", "CLOSED") }
+    val activePrcs = remember(allPrcs, search) {
+        allPrcs.filter { it.status !in listOf("COMPLETED", "CLOSED", "SHORT_CLOSED") }
             .filter { search.isBlank() || it.prcNo.contains(search, true) || it.productName.contains(search, true) }
     }
     val filteredItems = remember(itemsList, search, itemTypeFilter, stockBalanceFilter, section) {
@@ -843,7 +843,7 @@ fun StoreModuleScreen(
             }
             "OUT_CHALLAN" -> {
                 items(outChallans, key = { it.id }) { ch ->
-                    val canRet = ch.returnable && ch.qty > ch.returnQty && canModifyStore
+                    val canRet = ch.returnable && StoreValidation.pendingReturnQty(ch) > StoreValidation.EPS && canModifyStore
                     StoreTxnSummaryCard(
                         txn = ch,
                         actionLabel = "Print",
@@ -933,6 +933,7 @@ fun StoreModuleScreen(
                         parties = parties,
                         company = company,
                         searchQuery = search,
+                        selectedFy = selectedFy,
                         isAdmin = session.isAdmin,
                         canWrite = canWriteStore,
                         canModify = canModifyStore,
@@ -1012,8 +1013,8 @@ fun StoreModuleScreen(
         StoreReturnDialog(
             target = target,
             onDismiss = { returnTarget = null },
-            onConfirmReturn = { q, r, retDate ->
-                viewModel.returnStoreIssue(target, q, r, retDate)
+            onConfirmReturn = { reuse, missed, broken, scrap, r, retDate ->
+                viewModel.returnStoreIssue(target, reuse, r, retDate, missed, broken, scrap)
                 returnTarget = null
             }
         )
@@ -1194,10 +1195,16 @@ private fun StoreTxnSummaryCard(
                 isMono = true
             )
         }
-        if (txn.returnQty > 0.0 || txn.returnedDate.isNotBlank()) {
+        if (txn.returnQty > 0.0 || txn.missedQty > 0.0 || txn.rejectedQty > 0.0 || txn.scrapQty > 0.0 || txn.returnedDate.isNotBlank()) {
+            val splitParts = buildList {
+                add("Reuse: ${ErpFormatters.qty(txn.returnQty)}")
+                if (txn.missedQty > 0.0) add("Miss: ${ErpFormatters.qty(txn.missedQty)}")
+                if (txn.rejectedQty > 0.0) add("Broken: ${ErpFormatters.qty(txn.rejectedQty)}")
+                if (txn.scrapQty > 0.0) add("Scrap: ${ErpFormatters.qty(txn.scrapQty)}")
+            }.joinToString(" | ")
             KeyValueLine(
                 "Returned",
-                "${ErpFormatters.qty(txn.returnQty)} ${txn.uom}${if (txn.returnedDate.isNotBlank()) " on ${txn.returnedDate}" else ""}",
+                "$splitParts ${txn.uom}${if (txn.returnedDate.isNotBlank()) " on ${txn.returnedDate}" else ""}",
                 isMono = true
             )
         }

@@ -425,7 +425,8 @@ object ProductionCatalog {
         storeTxns: List<StoreTxnRecord>,
         legacySubstringMatch: Boolean = false,
         salesDocs: List<SalesDocRecord>? = null,
-        dispatches: List<DispatchRecord> = emptyList()
+        dispatches: List<DispatchRecord> = emptyList(),
+        bomDefinitions: List<BomDefinitionRecord> = emptyList()
     ): List<MrpForecastRow> {
         fun matchItem(candidate: String, targetKey: String): Boolean {
             val c = candidate.trim().lowercase()
@@ -468,7 +469,27 @@ object ProductionCatalog {
             val groupLines = BomSerializer.parseGroups(fg.groupName)
                 .flatMap { grp -> bomByGroup[grp.lowercase()].orEmpty() }
             val directLines = BomSerializer.parse(fg.bomSummary)
-            val combinedLines = groupLines + directLines
+            val wbLines = if (bomDefinitions.isNotEmpty()) {
+                ItemWorkbenchCatalog.findBomForItem(fg, bomDefinitions)?.let { wbBom ->
+                    ItemWorkbenchCatalog.parse(wbBom.workbenchJson, fg, wbBom, items, emptyList())
+                        .bomMaterials
+                        .map { BomLine(it.componentName.trim(), it.requiredQty) }
+                        .filter { it.itemName.isNotBlank() }
+                }.orEmpty()
+            } else {
+                emptyList()
+            }
+            val seenComponents = HashSet<String>()
+            val combinedLines = buildList {
+                (wbLines.ifEmpty { directLines }).forEach { ln ->
+                    val k = ln.itemName.trim().lowercase()
+                    if (k.isNotEmpty() && seenComponents.add(k)) add(ln)
+                }
+                groupLines.forEach { ln ->
+                    val k = ln.itemName.trim().lowercase()
+                    if (k.isNotEmpty() && seenComponents.add(k)) add(ln)
+                }
+            }
             if (combinedLines.isNotEmpty()) {
                 val fgKey = fg.itemName.trim().lowercase()
                 val fgWip = prcs

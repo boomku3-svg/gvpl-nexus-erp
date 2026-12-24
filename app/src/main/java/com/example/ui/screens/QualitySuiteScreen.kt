@@ -84,6 +84,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     val qaComplianceRecords by viewModel.qaComplianceRecords.collectAsStateWithLifecycle()
     val salesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
+    val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val processLogs by viewModel.processLogs.collectAsStateWithLifecycle()
     val outsourceChallans by viewModel.outsourceChallans.collectAsStateWithLifecycle()
@@ -127,7 +128,6 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     var showAddTpQc by remember { mutableStateOf(false) }
     var editingTpQc by remember { mutableStateOf<QcRecord?>(null) }
     var reviewingRej by remember { mutableStateOf<RejReviewTarget?>(null) }
-    var overridingRejQc by remember { mutableStateOf<QcRecord?>(null) }
     var sarIprDraft by remember { mutableStateOf<Pair<String, PrcRecord>?>(null) }
     var editingSarIpr by remember { mutableStateOf<QcRecord?>(null) }
     var inspectingVendorChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
@@ -190,37 +190,38 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     val tpQcRecords = remember(qcRecords) { qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "TP_QC" } }
 
     val reviewedRejs = remember(qcRecords) { qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "REJECTION_REVIEW" } }
-    val mfgPendingRejs = remember(processLogs, reviewedRejs) {
+    val allReviewedRejs = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "REJECTION_REVIEW" } }
+    val mfgPendingRejs = remember(processLogs, allReviewedRejs) {
         processLogs.filter { it.rejectedQty > 0.0 }.mapNotNull { log ->
             val reviewed = QualityValidation.computeReviewedQtyForSource(
                 sourceDocId = log.id,
                 sourceType = "MANUFACTURING",
                 refDocNo = log.prcNo,
-                reviewedRecords = reviewedRejs
+                reviewedRecords = allReviewedRejs
             )
             val pend = QualityValidation.roundQty((log.rejectedQty - reviewed).coerceAtLeast(0.0))
             if (pend > 0.0) Pair(log, pend) else null
         }
     }
-    val grnPendingRejs = remember(grns, reviewedRejs) {
+    val grnPendingRejs = remember(grns, allReviewedRejs) {
         grns.filter { it.rejectedQty > 0.0 }.mapNotNull { g ->
             val reviewed = QualityValidation.computeReviewedQtyForSource(
                 sourceDocId = g.id,
                 sourceType = "GRN",
                 refDocNo = g.docNo,
-                reviewedRecords = reviewedRejs
+                reviewedRecords = allReviewedRejs
             )
             val pend = QualityValidation.roundQty((g.rejectedQty - reviewed).coerceAtLeast(0.0))
             if (pend > 0.0) Pair(g, pend) else null
         }
     }
-    val manualPendingRejs = remember(storeTxns, reviewedRejs) {
+    val manualPendingRejs = remember(storeTxns, allReviewedRejs) {
         storeTxns.filter { it.txnType == "MANUAL_REJECTION" && it.qty > 0.0 }.mapNotNull { m ->
             val reviewed = QualityValidation.computeReviewedQtyForSource(
                 sourceDocId = m.id,
                 sourceType = "MANUAL",
                 refDocNo = m.docNo,
-                reviewedRecords = reviewedRejs
+                reviewedRecords = allReviewedRejs
             )
             val pend = QualityValidation.roundQty((m.qty - reviewed).coerceAtLeast(0.0))
             if (pend > 0.0) Pair(m, pend) else null
@@ -235,26 +236,33 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     }
 
     val vendorQcReports = remember(qcRecords) { qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "VENDOR_INSPECTION" } }
-    val pendingVendorChallans = remember(outsourceChallans, vendorQcReports) {
-        val doneNos = vendorQcReports.map { it.refDocNo.lowercase() }.toSet()
-        outsourceChallans.filter { it.challanNo.lowercase() !in doneNos }
+    val allVendorQcReports = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "VENDOR_INSPECTION" } }
+    val pendingVendorChallans = remember(outsourceChallans, allVendorQcReports) {
+        val doneNos = allVendorQcReports.map { it.refDocNo.trim().lowercase() }.toSet()
+        outsourceChallans.filter { it.challanNo.trim().lowercase() !in doneNos }
     }
 
     val pdiReports = remember(qcRecords) { qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "PDI" } }
-    val pdiEligiblePrcs = remember(prcs) { prcs.filter { !it.status.equals("SHORT_CLOSED", true) } }
-    val pendingPdiPrcs = remember(pdiEligiblePrcs, pdiReports) {
-        val doneRefs = pdiReports.map { it.refDocNo.lowercase() }.toSet()
-        pdiEligiblePrcs.filter { (it.soNo.ifBlank { it.prcNo }).lowercase() !in doneRefs }
+    val allPdiReports = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "PDI" } }
+    val pdiEligiblePrcs = remember(allPrcs) { allPrcs.filter { !it.status.equals("SHORT_CLOSED", true) } }
+    val pendingPdiPrcs = remember(pdiEligiblePrcs, allPdiReports) {
+        val donePrcNos = allPdiReports
+            .mapNotNull { it.prcNo.ifBlank { it.refDocNo }.trim().lowercase().takeIf { ref -> ref.isNotBlank() } }
+            .toSet()
+        pdiEligiblePrcs.filter { it.prcNo.trim().lowercase() !in donePrcNos }
     }
 
     val finalLots = remember(qcRecords) {
         qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "FINAL_INSPECTION" || (it.qcModule == "FINAL_INSPECTION") }
     }
-    val finalInwardRows = remember(prcs, finalLots) {
-        prcs.filter { p ->
+    val allFinalLots = remember(allQc) {
+        allQc.filter { GvplQualityCatalog.effectiveModule(it) == "FINAL_INSPECTION" || (it.qcModule == "FINAL_INSPECTION") }
+    }
+    val finalInwardRows = remember(allPrcs, allFinalLots) {
+        allPrcs.filter { p ->
             !p.status.equals("COMPLETED", true) && !p.status.equals("SHORT_CLOSED", true)
         }.mapNotNull { p ->
-            val inProg = finalLots
+            val inProg = allFinalLots
                 .filter { it.prcNo.equals(p.prcNo, true) && it.subStatus.equals("INPROGRESS", true) }
                 .sumOf { (it.inspectedQty - it.acceptedQty - it.rejectedQty).coerceAtLeast(0.0) }
             val baseMoved = when {
@@ -270,7 +278,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
     }
 
     val gaugeStockRecords = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "GAUGE_STOCK" } }
-    val qcChallans = remember(qcRecords) { qcRecords.filter { GvplQualityCatalog.effectiveModule(it) == "QC_CHALLAN" } }
+    val qcChallans = remember(allQc) { allQc.filter { GvplQualityCatalog.effectiveModule(it) == "QC_CHALLAN" } }
     val finalQcGaugeGate = remember(allQc, qaComplianceRecords) {
         QualityValidation.evaluateFinalQcGaugeGate(allQc, qaComplianceRecords)
     }
@@ -644,7 +652,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                     StatusBadge(r.decision.ifBlank { r.result }, if (r.result == "PASS") BadgeTone.SUCCESS else BadgeTone.DANGER)
                                                     if (r.consequenceApplied) {
                                                         StatusBadge("LOCKED", BadgeTone.NEUTRAL)
-                                                    } else if (r.subStatus.equals("PARTIAL_PENDING", ignoreCase = true)) {
+                                                    } else {
                                                         StatusBadge("PARTIAL PENDING", BadgeTone.WARNING)
                                                     }
                                                 }
@@ -652,22 +660,13 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text("Date: ${r.inspectionDate} | Belongs To: ${det.rejBelongsTo} | Qty: ${ErpFormatters.qty(r.inspectedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                if (canModify && !r.consequenceApplied && r.subStatus.equals("PARTIAL_PENDING", ignoreCase = true)) {
+                                                if (canModify && !r.consequenceApplied) {
                                                     Button(
                                                         onClick = { viewModel.retryRejectionReviewConsequence(r) },
                                                         modifier = Modifier.heightIn(min = 48.dp),
                                                         colors = ButtonDefaults.buttonColors(containerColor = t.warningInk)
                                                     ) {
                                                         Text("Retry Action")
-                                                    }
-                                                }
-                                                if (session.isAdmin && !r.consequenceApplied) {
-                                                    OutlinedButton(
-                                                        onClick = { overridingRejQc = r },
-                                                        modifier = Modifier.heightIn(min = 48.dp),
-                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                                    ) {
-                                                        Text("Override")
                                                     }
                                                 }
                                                 if (canDelete) {
@@ -1268,40 +1267,6 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
         )
     }
 
-    overridingRejQc?.let { existingQc ->
-        val det = GvplQualityCatalog.parseDetails(existingQc.detailsJson)
-        RejectionReviewDialog(
-            sourceType = det.sourceType.ifBlank { existingQc.testMethod.ifBlank { "MANUAL" } },
-            refNoInitial = existingQc.refDocNo,
-            productInitial = existingQc.productName,
-            processInitial = existingQc.processName,
-            pendingQtyInitial = existingQc.inspectedQty,
-            nextReportNo = existingQc.reportNo,
-            today = existingQc.inspectionDate.ifBlank { viewModel.todayStr() },
-            itemsList = itemsList,
-            machines = machines,
-            employees = employees,
-            inspectorName = inspectorName,
-            onDismiss = { overridingRejQc = null },
-            onSave = { rec, adminOverride ->
-                viewModel.saveRejectionReviewWithConsequence(
-                    qc = rec,
-                    sourceType = det.sourceType.ifBlank { existingQc.testMethod.ifBlank { "MANUAL" } },
-                    sourceDocId = det.sourceDocId,
-                    partyNameHint = existingQc.partyName,
-                    adminOverride = adminOverride
-                )
-                overridingRejQc = null
-            },
-            sourceDocId = det.sourceDocId,
-            partyNameInitial = existingQc.partyName,
-            existingQc = existingQc,
-            existingReviews = allQc,
-            maxAvailableQty = 0.0,
-            isAdmin = rbac.canOverrideCompletedQc
-        )
-    }
-
     sarIprDraft?.let { (type, prc) ->
         val nextNo = FinancialYearHelper.nextFyScopedDocNo(type, selectedFy, allQc.map { it.reportNo }, 3)
         SarIprInspectionDialog(
@@ -1384,7 +1349,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             batchDefault = p.batchNo,
             nextReportNo = nextNo,
             today = viewModel.todayStr(),
-            prcs = prcs,
+            prcs = allPrcs,
             gauges = gaugeMasters,
             itemsList = itemsList,
             bomDefinitions = bomDefinitions,
@@ -1407,7 +1372,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             batchDefault = existing.batchNo,
             nextReportNo = existing.reportNo,
             today = existing.inspectionDate.ifBlank { viewModel.todayStr() },
-            prcs = prcs,
+            prcs = allPrcs,
             gauges = gaugeMasters,
             itemsList = itemsList,
             bomDefinitions = bomDefinitions,
@@ -1448,7 +1413,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
         GaugeStockFormDialog(
             editing = editingGauge,
             defaultStatus = if (gaugeTab == "DUE_CALIBRATION") "IN_STOCK" else gaugeTab,
-            today = viewModel.todayStr(),
+            today = com.example.data.GvplMaintenanceCatalog.todayIso(),
             gaugeMasters = gaugeMasters,
             inspectorName = inspectorName,
             existingGauges = gaugeStockRecords,
@@ -1479,7 +1444,7 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
         val freq = linkedG?.let { GvplQualityCatalog.parseDetails(it.detailsJson).frequencyMonths } ?: 12
         CompleteQcChallanDialog(
             challan = ch,
-            today = viewModel.todayStr(),
+            today = com.example.data.GvplMaintenanceCatalog.todayIso(),
             defaultFreqMonths = freq,
             onDismiss = { completingChallan = null },
             onComplete = { cert, calDate, dueDate, rem ->

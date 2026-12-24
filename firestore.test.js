@@ -3294,6 +3294,206 @@ test("Universal Multi-Storage (storage_config): Primary Owner, Bootstrapped Admi
   );
 });
 
+test("Cross-module rules: Production RM_ISSUE & SCRAP_REGISTER, Store PRC RM reversal, Quality <-> Maintenance Gauge PM sync, Tooling float shots & Audit actions", async () => {
+  await seedMembers();
+  const prodUid = "prod_uid_010";
+  const maintUid = "maint_uid_011";
+  const storeUid = "store_uid_012";
+  const qualUid = "qual_uid_013";
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID, prodUid, maintUid, storeUid, qualUid];
+  const now = new Date(Date.now() - 2000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const mkMember = (uid, name, role, perms) => ({
+      uid,
+      displayName: name,
+      email: `${uid}@gevalves.in`,
+      role,
+      active: true,
+      permissions: perms,
+      memberUids: members,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const mCol = db.collection("workspaces").doc(WORKSPACE_ID).collection("members");
+    await mCol.doc(prodUid).set(mkMember(prodUid, "Prod User", "staff", { _granular: "1", _mode: "CUSTOM", Production: "RWM" }));
+    await mCol.doc(maintUid).set(mkMember(maintUid, "Maint User", "staff", { _granular: "1", _mode: "CUSTOM", Maintenance: "RWM" }));
+    await mCol.doc(storeUid).set(mkMember(storeUid, "Store User", "staff", { _granular: "1", _mode: "CUSTOM", Store: "RWMD" }));
+    await mCol.doc(qualUid).set(mkMember(qualUid, "Qual User", "qc", { _granular: "1", _mode: "CUSTOM", "Quality & NDT": "RWM" }));
+
+    await db.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("prc_sync_1").set({
+      prcNo: "PRC/26-27/100",
+      prcDate: "2026-12-20",
+      targetDate: "2026-12-30",
+      customerName: "SELF",
+      productName: "25MM GATE VALVE",
+      valveCategory: "FORGED",
+      currentStage: "Cutting",
+      status: "IN_PROGRESS",
+      issuedQty: 10,
+      requiredMaterialsJson: "[]",
+      memberUids: members,
+      createdBy: prodUid,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("gauge_1").set({
+      reportNo: "GAU/26-27/001",
+      inspectionDate: "2026-01-01",
+      productName: "Thread Plug Gauge M16",
+      testCategory: "GAUGE_STOCK",
+      testMethod: "CALIBRATION",
+      qcModule: "GAUGE_STOCK",
+      subStatus: "IN_STOCK",
+      refDocNo: "GAU-001",
+      result: "PASS",
+      detailsJson: JSON.stringify({ gaugeCode: "GAU-001", frequencyMonths: 12, calDate: "2026-01-01", dueDate: "2027-01-01" }),
+      memberUids: members,
+      createdBy: qualUid,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const prodDb = testEnv.authenticatedContext(prodUid).firestore();
+  const maintDb = testEnv.authenticatedContext(maintUid).firestore();
+  const storeDb = testEnv.authenticatedContext(storeUid).firestore();
+  const qualDb = testEnv.authenticatedContext(qualUid).firestore();
+
+  // 1. Production user can create RM_ISSUE & SCRAP_REGISTER, but NOT GRN
+  await assertSucceeds(
+    prodDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("rm_isu_1").set({
+      txnType: "RM_ISSUE",
+      docNo: "RM/26-27/001",
+      txnDate: "2026-12-24",
+      prcNo: "PRC/26-27/100",
+      itemName: "SS316 BAR",
+      qty: 5,
+      status: "ISSUED",
+      memberUids: members,
+      createdBy: prodUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    prodDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("grn_bad").set({
+      txnType: "GRN",
+      docNo: "GI/26-27/001",
+      txnDate: "2026-12-24",
+      itemName: "SS316 BAR",
+      qty: 5,
+      status: "PENDING",
+      memberUids: members,
+      createdBy: prodUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    prodDb.collection("workspaces").doc(WORKSPACE_ID).collection("gate_and_audit_records").doc("scr_prod_1").set({
+      recordType: "SCRAP_REGISTER",
+      docNo: "SCR/26-27/001",
+      entryDate: "2026-12-24",
+      refDocNo: "PRC/26-27/100",
+      itemName: "SS316 BAR",
+      qty: 1.5,
+      uom: "KGS",
+      status: "OPEN",
+      memberUids: members,
+      createdBy: prodUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Store user with Delete permission can reverse PRC issuedQty/requiredMaterialsJson
+  await assertSucceeds(
+    storeDb.collection("workspaces").doc(WORKSPACE_ID).collection("prcs").doc("prc_sync_1").update({
+      issuedQty: 0,
+      requiredMaterialsJson: "[]",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 3. Quality user can sync GAUGE PM_PLAN in machine_downtime (denied for non-gauge BREAKDOWN)
+  await assertSucceeds(
+    qualDb.collection("workspaces").doc(WORKSPACE_ID).collection("machine_downtime").doc("pm_gau_1").set({
+      logNo: "PM/26-27/001",
+      logDate: "2026-12-24",
+      machineName: "GAU-001 - Thread Plug Gauge M16",
+      category: "PREVENTIVE",
+      status: "OPEN",
+      recordType: "PM_PLAN",
+      workflowStage: "PLANNED",
+      linkedGaugeCode: "GAU-001",
+      dueDate: "2027-01-01",
+      memberUids: members,
+      createdBy: qualUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    qualDb.collection("workspaces").doc(WORKSPACE_ID).collection("machine_downtime").doc("bd_bad").set({
+      logNo: "BD/26-27/001",
+      logDate: "2026-12-24",
+      machineName: "CNC-01",
+      category: "MECHANICAL",
+      status: "OPEN",
+      recordType: "BREAKDOWN",
+      memberUids: members,
+      createdBy: qualUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Maintenance user can update GAUGE_STOCK calDate/dueDate on PM completion
+  await assertSucceeds(
+    maintDb.collection("workspaces").doc(WORKSPACE_ID).collection("qc_records").doc("gauge_1").update({
+      inspectionDate: "2026-12-24",
+      detailsJson: JSON.stringify({ gaugeCode: "GAU-001", frequencyMonths: 12, calDate: "2026-12-24", dueDate: "2027-12-24" }),
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // 5. ToolingAsset accepts fractional numbers (optNumber) for currentShots & maxLifeShots
+  await assertSucceeds(
+    prodDb.collection("workspaces").doc(WORKSPACE_ID).collection("tooling_assets").doc("tool_1").set({
+      assetType: "FORGING_DIE",
+      assetCode: "DIE-01",
+      assetName: "25MM Body Forging Die",
+      currentShots: 125.5,
+      maxLifeShots: 5000.0,
+      status: "ACTIVE",
+      memberUids: members,
+      createdBy: prodUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 6. Audit logs accept expanded operational actions
+  for (const act of ["CANCEL", "REOPEN", "SETTLE", "PROMOTE_ITEM", "SPARE_ISSUE"]) {
+    await assertSucceeds(
+      prodDb.collection("workspaces").doc(WORKSPACE_ID).collection("audit_logs").doc(`aud_${act}`).set({
+        logTime: "2026-12-24 10:00:00",
+        actorEmail: "prod_uid_010@gevalves.in",
+        module: "Production",
+        action: act,
+        docRef: "DOC-1",
+        summary: `Audit ${act}`,
+        memberUids: members,
+        createdBy: prodUid,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  }
+});
+
 
 
 

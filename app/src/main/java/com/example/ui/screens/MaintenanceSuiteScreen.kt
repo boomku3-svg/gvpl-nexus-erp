@@ -81,7 +81,7 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
     val context = LocalContext.current
     val session by viewModel.session.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
-    val allDowntime by viewModel.machineDowntime.collectAsStateWithLifecycle()
+    val allDowntime by viewModel.allMachineDowntime.collectAsStateWithLifecycle()
     val allConfigs by viewModel.configMasters.collectAsStateWithLifecycle()
     val allItems by viewModel.items.collectAsStateWithLifecycle()
     val allParties by viewModel.parties.collectAsStateWithLifecycle()

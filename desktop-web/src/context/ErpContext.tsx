@@ -284,8 +284,10 @@ import { authenticGvplStoreDefaults, parseStoreLineItems } from '../data/storeCa
 import {
   authenticGvplSampleChallans,
   authenticGvplSamplePrcs,
+  buildDefaultPrcMaterials,
   GVPL_DEFAULT_PROCESSES,
   GVPL_DEFAULT_REASONS,
+  serializePrcRequiredMaterials,
 } from '../data/productionCatalog';
 import { nowDisplayTime, slugId } from '../lib/csv';
 import { DEFAULT_LEGACY_FLAGS, normalizeLegacyFlags } from '../lib/legacyFlags';
@@ -3830,13 +3832,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS && options?.allowApproveAction
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'A') ||
           canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'M')
+        : collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS && storeTxnTypeUpper === 'RM_ISSUE'
+        ? canPerformModuleAction(currentMember, isAdmin, 'Store', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'M')
         : isStoreRequisitionIndent
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', reqAction) ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', reqAction)
         : collectionName === FIRESTORE_COLLECTIONS.PRCS && id
         ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'W') ||
-          canPerformModuleAction(currentMember, isAdmin, 'Store', 'M')
+          canPerformModuleAction(currentMember, isAdmin, 'Store', 'M') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', 'D')
         : collectionName === FIRESTORE_COLLECTIONS.CONFIG_MASTERS
         ? (() => {
             const mt = String(payload.masterType || '').trim().toUpperCase();
@@ -3864,6 +3871,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS && id && String(payload.docType || '').toUpperCase() === 'ENQUIRY'
         ? canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M')
+        : collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS &&
+          String(payload.qcModule || '').trim().toUpperCase() === 'GAUGE_STOCK'
+        ? canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'M') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'W')
         : (collectionName === FIRESTORE_COLLECTIONS.IBR_MTCS ||
             collectionName === FIRESTORE_COLLECTIONS.IBR_LOGS ||
             collectionName === FIRESTORE_COLLECTIONS.IBR_MOVES ||
@@ -3877,7 +3889,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           canPerformModuleAction(currentMember, isAdmin, 'User Master', reqAction)
         : collectionName === FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME
         ? canPerformModuleAction(currentMember, isAdmin, 'Maintenance', reqAction) ||
-          canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction)
+          canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction) ||
+          (String(payload.recordType || '').trim().toUpperCase() === 'PM_PLAN' &&
+            Boolean(String(payload.linkedGaugeCode || '').trim()) &&
+            (canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'W') ||
+              canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'M')))
         : collectionName === FIRESTORE_COLLECTIONS.PAYROLL_RECORDS
         ? canPerformModuleAction(currentMember, isAdmin, 'User Master', reqAction) ||
           canPerformModuleAction(currentMember, isAdmin, 'Account Master', reqAction) ||
@@ -5083,9 +5099,40 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await applyGrnToPurchaseOrder(txn.poNo, [], remainingStoreTxns);
         }
 
+        let nextPrcOrders = rawPrcOrdersRef.current;
+        if (txn.txnType === 'RM_ISSUE' && txn.prcNo.trim()) {
+          const prcKey = txn.prcNo.trim().toLowerCase();
+          const targetPrc = rawPrcOrdersRef.current.find((p) => p.prcNo.trim().toLowerCase() === prcKey);
+          if (targetPrc) {
+            const baseMats = [...buildDefaultPrcMaterials(targetPrc, rawItemsRef.current, bomDefinitions)];
+            const itemKey = txn.itemName.trim().toLowerCase();
+            const mIdx = baseMats.findIndex((m) => m.itemName.trim().toLowerCase() === itemKey);
+            if (mIdx >= 0) {
+              const decremented = Math.max(0, roundStoreQty((Number(baseMats[mIdx].issuedQty) || 0) - (Number(txn.qty) || 0)));
+              baseMats[mIdx] = {
+                ...baseMats[mIdx],
+                issuedQty: decremented,
+              };
+              const nextReqJson = serializePrcRequiredMaterials(baseMats).slice(0, 24000);
+              const nextIssuedTotal = roundStoreQty(baseMats.reduce((s, m) => s + (Number(m.issuedQty) || 0), 0));
+              await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.PRCS), targetPrc.id), {
+                requiredMaterialsJson: nextReqJson,
+                issuedQty: nextIssuedTotal,
+                updatedAt: serverTimestamp(),
+              });
+              nextPrcOrders = rawPrcOrdersRef.current.map((p) =>
+                p.id === targetPrc.id
+                  ? { ...p, requiredMaterialsJson: nextReqJson, issuedQty: nextIssuedTotal }
+                  : p
+              );
+            }
+          }
+        }
+
         await syncItemOperationalCounters({
           storeTxns: remainingStoreTxns,
           qcRecords: remainingQcRecords,
+          prcOrders: nextPrcOrders,
           reconcileStockItemNames: Array.from(affectedItems),
         });
 

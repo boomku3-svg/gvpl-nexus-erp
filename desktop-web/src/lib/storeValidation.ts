@@ -489,23 +489,53 @@ export function validateStoreStockIssue(params: {
   return null;
 }
 
+export function getPendingStoreReturnQty(txn: Pick<StoreTxnRecord, 'qty' | 'returnQty' | 'missedQty' | 'rejectedQty' | 'scrapQty'>): number {
+  const closed =
+    (Number(txn.returnQty) || 0) +
+    (Number(txn.missedQty) || 0) +
+    (Number(txn.rejectedQty) || 0) +
+    (Number(txn.scrapQty) || 0);
+  return roundStoreQty(Math.max(0, (Number(txn.qty) || 0) - closed));
+}
+
 export function validateStoreReturnInput(params: {
   returnedQty: number;
   previouslyReturned: number;
   originalQty: number;
   txnDate: string;
   returnedDate: string;
+  missedQty?: number;
+  brokenQty?: number;
+  scrapQty?: number;
 }): string | null {
-  const { returnedQty, previouslyReturned, originalQty, txnDate, returnedDate } = params;
-  if (!Number.isFinite(returnedQty) || returnedQty <= 0) {
-    return 'Return Qty must be greater than 0.';
+  const {
+    returnedQty,
+    previouslyReturned,
+    originalQty,
+    txnDate,
+    returnedDate,
+    missedQty = 0,
+    brokenQty = 0,
+    scrapQty = 0,
+  } = params;
+  if (
+    !Number.isFinite(returnedQty) || returnedQty < 0 ||
+    !Number.isFinite(missedQty) || missedQty < 0 ||
+    !Number.isFinite(brokenQty) || brokenQty < 0 ||
+    !Number.isFinite(scrapQty) || scrapQty < 0
+  ) {
+    return 'Return, Missed, Broken, and Scrap quantities cannot be negative.';
+  }
+  const totalNow = roundStoreQty(returnedQty + missedQty + brokenQty + scrapQty);
+  if (totalNow <= 0) {
+    return 'Enter at least one quantity greater than 0.';
   }
   const maxAllowed = roundStoreQty(Math.max(0, originalQty - previouslyReturned));
   if (maxAllowed <= 0) {
     return 'This issue has no pending returnable quantity left.';
   }
-  if (returnedQty > maxAllowed + STORE_EPS) {
-    return `Return Qty (${roundStoreQty(returnedQty)}) exceeds pending returnable balance (${maxAllowed}).`;
+  if (totalNow > maxAllowed + STORE_EPS) {
+    return `Total accounted qty (${totalNow}) exceeds pending returnable balance (${maxAllowed}).`;
   }
   const retMs = parseStrictStoreDateMillis(returnedDate);
   if (retMs === null) return 'Valid Return Date is required.';

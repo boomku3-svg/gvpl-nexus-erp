@@ -1,4 +1,5 @@
 import type {
+  BomDefinitionRecord,
   DispatchRecord,
   FinanceVoucherRecord,
   ItemRecord,
@@ -6,6 +7,7 @@ import type {
   QcRecord,
   SalesDocRecord,
 } from '../types/erp';
+import { resolveWorkbenchForProduct } from './itemWorkbench';
 import {
   computeConsumedQtyByItem,
   computeDispatchedQtyByBatch,
@@ -381,6 +383,12 @@ export interface RemainingSoChallanPlan {
   batches: ChallanBatchRow[];
   skippedCount: number;
   remainingTotalQty: number;
+  boxCount: number;
+  netWeightKg: number;
+  grossWeightKg: number;
+  packingStandard: string;
+  packingMaterial: string;
+  qtyPerBox: number;
 }
 
 export function buildChallanPrefillFromSoRemaining(params: {
@@ -389,14 +397,21 @@ export function buildChallanPrefillFromSoRemaining(params: {
   items: ItemRecord[];
   prcs: PrcRecord[];
   excludeDispatchId?: string;
+  bomDefinitions?: BomDefinitionRecord[];
 }): RemainingSoChallanPlan {
-  const { so, dispatches, items, prcs, excludeDispatchId = '' } = params;
+  const { so, dispatches, items, prcs, excludeDispatchId = '', bomDefinitions = [] } = params;
   const rawLines = parseSalesLines(so.itemsJson);
   const alreadyDispatched = computeAlreadyDispatchedForSo(so.docNo, dispatches, excludeDispatchId);
   const openLines: SalesLineItem[] = [];
   const allBatches: ChallanBatchRow[] = [];
   const usedBatchKeys = new Set<string>();
   let skippedCount = 0;
+  let totalBoxes = 0;
+  let totalNetWt = 0;
+  let totalGrossWt = 0;
+  let firstPackingStandard = '';
+  let firstPackingMaterial = '';
+  let firstQtyPerBox = 0;
 
   for (const l of rawLines) {
     const k = normSalesKey(l.itemName);
@@ -409,6 +424,38 @@ export function buildChallanPrefillFromSoRemaining(params: {
       continue;
     }
     openLines.push({ ...l, qty: rem });
+
+    const matchedItem = items.find((i) => normSalesKey(i.itemName) === k);
+    const wb = resolveWorkbenchForProduct(l.itemName, items, bomDefinitions);
+    const std = wb?.packingStandards?.[0];
+    const qpb = Number(std?.qtyPerBox || 0) > 0 ? Number(std!.qtyPerBox) : 10;
+    const lineBoxes = Math.max(1, Math.ceil(rem / Math.max(1, qpb)));
+    const unitWt =
+      std && Number(std.netWeightKg) > 0 && Number(std.qtyPerBox) > 0
+        ? Number(std.netWeightKg) / Number(std.qtyPerBox)
+        : Number(matchedItem?.weightKg || l.fgWeightKg || 0);
+    const tarePerBox =
+      std && Number(std.grossWeightKg) > Number(std.netWeightKg) && Number(std.netWeightKg) > 0
+        ? Number(std.grossWeightKg) - Number(std.netWeightKg)
+        : 0.8;
+    const lineNet = roundSalesQty(rem * unitWt);
+    const lineGross = lineNet > 0 ? roundSalesQty(lineNet + lineBoxes * tarePerBox) : 0;
+    totalBoxes += lineBoxes;
+    totalNetWt = roundSalesQty(totalNetWt + lineNet);
+    totalGrossWt = roundSalesQty(totalGrossWt + lineGross);
+    if (!firstPackingStandard) {
+      firstPackingStandard =
+        (std?.packingType && std.packingType.trim()) ||
+        (matchedItem?.packingType && matchedItem.packingType !== 'No' ? matchedItem.packingType : '') ||
+        '';
+    }
+    if (!firstPackingMaterial && std?.boxDimensions) {
+      firstPackingMaterial = `${std.packingType || 'Box'} (${std.boxDimensions})`;
+    }
+    if (firstQtyPerBox <= 0 && std && Number(std.qtyPerBox) > 0) {
+      firstQtyPerBox = Number(std.qtyPerBox);
+    }
+
     const itemBatches = computeChallanBatchesForItem({
       itemName: l.itemName,
       targetQty: rem,
@@ -430,6 +477,12 @@ export function buildChallanPrefillFromSoRemaining(params: {
     batches: allBatches,
     skippedCount,
     remainingTotalQty: roundSalesQty(openLines.reduce((s, l) => s + l.qty, 0)),
+    boxCount: Math.max(1, totalBoxes),
+    netWeightKg: totalNetWt,
+    grossWeightKg: totalGrossWt,
+    packingStandard: firstPackingStandard,
+    packingMaterial: firstPackingMaterial,
+    qtyPerBox: firstQtyPerBox,
   };
 }
 
@@ -562,7 +615,8 @@ export function buildPackingPrefillFromQueueRow(
   row: DispatchQueueRow,
   items: ItemRecord[],
   prcs: PrcRecord[],
-  dispatches: DispatchRecord[]
+  dispatches: DispatchRecord[],
+  bomDefinitions: BomDefinitionRecord[] = []
 ): Partial<DispatchRecord> {
   const batches: PackingBatchRow[] = computeUnpackedPrcBatches(
     row.line.itemName,
@@ -578,10 +632,25 @@ export function buildPackingPrefillFromQueueRow(
   });
   const totalPack = roundSalesQty(allocated.reduce((s, b) => s + b.packingQty, 0)) || row.remainingToPack;
   const matchedItem = items.find((i) => normSalesKey(i.itemName) === normSalesKey(row.line.itemName));
-  const qtyPerBox = 10;
+  const wb = resolveWorkbenchForProduct(row.line.itemName, items, bomDefinitions);
+  const std = wb?.packingStandards?.[0];
+  const qtyPerBox = std && Number(std.qtyPerBox) > 0 ? Number(std.qtyPerBox) : 10;
   const boxCount = Math.max(1, Math.ceil(totalPack / Math.max(1, qtyPerBox)));
-  const unitWt = Number(matchedItem?.weightKg || row.line.fgWeightKg || 0);
+  const unitWt =
+    std && Number(std.netWeightKg) > 0 && Number(std.qtyPerBox) > 0
+      ? Number(std.netWeightKg) / Number(std.qtyPerBox)
+      : Number(matchedItem?.weightKg || row.line.fgWeightKg || 0);
+  const tarePerBox =
+    std && Number(std.grossWeightKg) > Number(std.netWeightKg) && Number(std.netWeightKg) > 0
+      ? Number(std.grossWeightKg) - Number(std.netWeightKg)
+      : 0.8;
   const netWt = roundSalesQty(totalPack * unitWt);
+  const packingStandard =
+    (std?.packingType && std.packingType.trim()) ||
+    (matchedItem?.packingType && matchedItem.packingType !== 'No' ? matchedItem.packingType : 'Standard Box');
+  const packingMaterial = std?.boxDimensions
+    ? `${std.packingType || 'Box'} (${std.boxDimensions})`
+    : '18*11*12 inch Box';
 
   return {
     recordType: 'PACKING',
@@ -594,13 +663,13 @@ export function buildPackingPrefillFromQueueRow(
     poDate: row.order.refDate,
     shipTo: '',
     productName: row.line.itemName,
-    packingMaterial: '18*11*12 inch Box',
-    packingStandard: matchedItem?.packingType && matchedItem.packingType !== 'No' ? matchedItem.packingType : 'Standard Box',
+    packingMaterial,
+    packingStandard,
     qtyPerBox,
     boxCount,
     totalQty: totalPack,
     netWeightKg: netWt,
-    grossWeightKg: netWt > 0 ? roundSalesQty(netWt + boxCount * 0.8) : 0,
+    grossWeightKg: netWt > 0 ? roundSalesQty(netWt + boxCount * tarePerBox) : 0,
     batchDetailsJson: JSON.stringify(allocated),
     status: 'PACKING',
     remark: `Against SO ${row.order.docNo}`,

@@ -11,7 +11,7 @@ import type {
   SalesDocRecord,
   StoreTxnRecord,
 } from '../types/erp';
-import { nextFyScopedDocNo } from '../lib/financialYear';
+import { computeIndianFy, nextFyScopedDocNo } from '../lib/financialYear';
 import { parseBomLines, parseGroupNames } from '../lib/imageThumb';
 import { findWorkbenchBomForItem, parseItemWorkbench } from '../lib/itemWorkbench';
 import { effectiveDispatchType, parseChallanBatches, parsePackingBatches, parseSalesLines } from '../lib/salesHelpers';
@@ -639,11 +639,13 @@ export function computeMrpRows(
     legacySubstringMatch?: boolean;
     salesDocs?: SalesDocRecord[];
     dispatches?: DispatchRecord[];
+    bomDefinitions?: BomDefinitionRecord[];
   }
 ): MrpForecastRow[] {
   const legacySubstring = Boolean(options?.legacySubstringMatch);
   const liveSalesDocs = options?.salesDocs;
   const liveDispatches = options?.dispatches || [];
+  const bomDefinitions = options?.bomDefinitions || [];
 
   // Live open Sales Order demand (strictly 0 for COMPLETED / SHORT_CLOSED / CANCELLED SOs)
   const liveOpenDemandByItem = liveSalesDocs
@@ -698,7 +700,7 @@ export function computeMrpRows(
     return Math.max(0, Number(p.qty || 0) - fulfilled);
   };
 
-  // Explode PRODUCT_GROUP BOM from Finish Goods / Semi-Finish demand or open PRCs into component demand
+  // Explode PRODUCT_GROUP BOM & Item Workbench BOM from Finish Goods / Semi-Finish demand or open PRCs into component demand
   const bomByGroup = new Map<string, ReturnType<typeof parseBomLines>>();
   items
     .filter((i) => i.itemType === 'PRODUCT_GROUP' && i.bomSummary)
@@ -713,7 +715,28 @@ export function computeMrpRows(
       const attachedGroups = parseGroupNames(fg.groupName);
       const groupLines = attachedGroups.flatMap((g) => bomByGroup.get(g.toLowerCase()) || []);
       const directLines = parseBomLines(fg.bomSummary);
-      const combinedLines = [...groupLines, ...directLines];
+      const wbBom = bomDefinitions.length > 0 ? findWorkbenchBomForItem(fg, bomDefinitions) : null;
+      const wbLines = wbBom
+        ? parseItemWorkbench(wbBom.workbenchJson, fg, wbBom, items, [])
+            .bomMaterials.map((m) => ({ itemName: m.componentName.trim(), qty: Number(m.requiredQty ?? 0) }))
+            .filter((m) => Boolean(m.itemName))
+        : [];
+      const seenComponents = new Set<string>();
+      const combinedLines: Array<{ itemName: string; qty: number }> = [];
+      (wbLines.length > 0 ? wbLines : directLines).forEach((ln) => {
+        const k = ln.itemName.trim().toLowerCase();
+        if (k && !seenComponents.has(k)) {
+          seenComponents.add(k);
+          combinedLines.push({ itemName: ln.itemName, qty: Number(ln.qty) || 0 });
+        }
+      });
+      groupLines.forEach((ln) => {
+        const k = ln.itemName.trim().toLowerCase();
+        if (k && !seenComponents.has(k)) {
+          seenComponents.add(k);
+          combinedLines.push({ itemName: ln.itemName, qty: Number(ln.qty) || 0 });
+        }
+      });
       if (combinedLines.length === 0) return;
 
       const fgKey = fg.itemName.trim().toLowerCase();
@@ -727,7 +750,8 @@ export function computeMrpRows(
 
       combinedLines.forEach((ln) => {
         const compKey = ln.itemName.trim().toLowerCase();
-        const perUnit = Math.max(0, Number(ln.qty) || 1);
+        const rawQty = Number(ln.qty);
+        const perUnit = Number.isFinite(rawQty) ? Math.max(0, rawQty) : 0;
         if (!compKey || perUnit <= 0) return;
         bomComponentDemand.set(compKey, (bomComponentDemand.get(compKey) || 0) + parentNetNeed * perUnit);
       });
@@ -1037,10 +1061,10 @@ export function computeStageBoardCards(
   });
 }
 
-export function nextPrcNumber(prcs: PrcRecord[], fy = '26-27'): string {
+export function nextPrcNumber(prcs: PrcRecord[], fy = computeIndianFy()): string {
   return nextFyScopedDocNo('PRC', fy, prcs.map((p) => p.prcNo));
 }
 
-export function nextOutsourceChallanNumber(challans: OutsourceChallanRecord[], fy = '26-27'): string {
+export function nextOutsourceChallanNumber(challans: OutsourceChallanRecord[], fy = computeIndianFy()): string {
   return nextFyScopedDocNo('VC', fy, challans.map((c) => c.challanNo));
 }

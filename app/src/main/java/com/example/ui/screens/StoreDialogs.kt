@@ -1025,40 +1025,98 @@ fun StoreIssueDialog(
 fun StoreReturnDialog(
     target: StoreTxnRecord,
     onDismiss: () -> Unit,
-    onConfirmReturn: (Double, String, String) -> Unit
+    onConfirmReturn: (reuseQty: Double, missedQty: Double, brokenQty: Double, scrapQty: Double, remark: String, returnedDate: String) -> Unit
 ) {
-    val pending = StoreValidation.roundQty((target.qty - target.returnQty).coerceAtLeast(0.0))
-    var returnQty by remember { mutableStateOf(pending.toString()) }
-    var returnedDate by remember { mutableStateOf(IbrEngine.todayIso()) }
-    var remark by remember { mutableStateOf(target.remark) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    val t = LocalGvplTheme.current
+    val isTool = target.txnType.equals("TOOL_ISSUE", ignoreCase = true)
+    val pending = StoreValidation.pendingReturnQty(target)
+    val prevClosed = StoreValidation.roundQty(target.qty - pending)
+    var returnQty by remember(target.id) { mutableStateOf(pending.toString()) }
+    var missedQty by remember(target.id) { mutableStateOf("0") }
+    var brokenQty by remember(target.id) { mutableStateOf("0") }
+    var scrapQty by remember(target.id) { mutableStateOf("0") }
+    var returnedDate by remember(target.id) { mutableStateOf(IbrEngine.todayIso()) }
+    var remark by remember(target.id) { mutableStateOf(target.remark) }
+    var errorText by remember(target.id) { mutableStateOf<String?>(null) }
+
+    val rqVal = returnQty.toDoubleOrNull() ?: 0.0
+    val mqVal = if (isTool) (missedQty.toDoubleOrNull() ?: 0.0) else 0.0
+    val bqVal = if (isTool) (brokenQty.toDoubleOrNull() ?: 0.0) else 0.0
+    val sqVal = if (isTool) (scrapQty.toDoubleOrNull() ?: 0.0) else 0.0
+    val totalSplit = StoreValidation.roundQty(rqVal + mqVal + bqVal + sqVal)
 
     ErpFormDialog(
-        title = "${if (target.txnType == "OUT_CHALLAN") "Return Out Challan" else "Return Material"} — ${target.docNo}",
-        confirmLabel = "Record Return",
+        title = when (target.txnType.uppercase()) {
+            "OUT_CHALLAN" -> "Return Out Challan — ${target.docNo}"
+            "TOOL_ISSUE" -> "Tool Store Inspection & Return — ${target.docNo}"
+            else -> "Return Material — ${target.docNo}"
+        },
+        confirmLabel = if (isTool) "Record 4-Way Split" else "Record Return",
         onDismiss = onDismiss,
-        confirmEnabled = returnQty.isNotBlank() && returnedDate.isNotBlank(),
+        confirmEnabled = returnedDate.isNotBlank() && totalSplit > 0.0,
         onConfirm = {
-            val rq = returnQty.toDoubleOrNull() ?: 0.0
+            val rq = if (returnQty.isBlank()) 0.0 else (returnQty.toDoubleOrNull() ?: -1.0)
+            val mq = if (!isTool || missedQty.isBlank()) 0.0 else (missedQty.toDoubleOrNull() ?: -1.0)
+            val bq = if (!isTool || brokenQty.isBlank()) 0.0 else (brokenQty.toDoubleOrNull() ?: -1.0)
+            val sq = if (!isTool || scrapQty.isBlank()) 0.0 else (scrapQty.toDoubleOrNull() ?: -1.0)
             val err = StoreValidation.validateStoreReturnInput(
                 returnedQty = rq,
-                previouslyReturned = target.returnQty,
+                previouslyReturned = prevClosed,
                 originalQty = target.qty,
                 txnDate = target.txnDate,
-                returnedDate = returnedDate
+                returnedDate = returnedDate,
+                missedQty = mq,
+                brokenQty = bq,
+                scrapQty = sq
             )
             if (err != null) {
                 errorText = err
                 return@ErpFormDialog
             }
-            onConfirmReturn(StoreValidation.roundQty(rq), remark, returnedDate.trim())
+            onConfirmReturn(
+                StoreValidation.roundQty(rq),
+                StoreValidation.roundQty(mq),
+                StoreValidation.roundQty(bq),
+                StoreValidation.roundQty(sq),
+                remark,
+                returnedDate.trim()
+            )
         }
     ) {
         StoreDialogErrorBanner(errorText)
-        Text("${target.itemName} • Pending Return: ${ErpFormatters.qty(pending)}", style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(returnQty, { returnQty = it; errorText = null }, "Return Qty (Max ${ErpFormatters.qty(pending)}) *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
-            ErpTextField(returnedDate, { returnedDate = it; errorText = null }, "Return Date *", modifier = Modifier.weight(1f))
+        Text("${target.itemName} • Issued: ${ErpFormatters.qty(target.qty)} • Pending: ${ErpFormatters.qty(pending)} ${target.uom}", style = MaterialTheme.typography.bodySmall)
+        if (isTool) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = t.accentContainer,
+                border = BorderStroke(1.dp, t.accentPrimary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Only Reuse qty restores Store Stock. Broken + Scrap auto-log to Scrap Register; Missed logs to Audit Trail.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = t.textPrimary,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(returnQty, { returnQty = it; errorText = null }, "For Reuse (Restores Stock) *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(missedQty, { missedQty = it; errorText = null }, "Missed / Lost", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(brokenQty, { brokenQty = it; errorText = null }, "Broken (Scrap Reg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(scrapQty, { scrapQty = it; errorText = null }, "Scrap (Scrap Reg)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                MetricPill("Accounted", ErpFormatters.qty(totalSplit), if (totalSplit <= pending + StoreValidation.EPS) ForestGreen else MutedCrimson, Modifier.weight(1f))
+                MetricPill("Pending", ErpFormatters.qty(pending), GvplRoyalBlue, Modifier.weight(1f))
+            }
+            ErpTextField(returnedDate, { returnedDate = it; errorText = null }, "Return / Inspection Date *")
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpTextField(returnQty, { returnQty = it; errorText = null }, "Return Qty (Max ${ErpFormatters.qty(pending)}) *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                ErpTextField(returnedDate, { returnedDate = it; errorText = null }, "Return Date *", modifier = Modifier.weight(1f))
+            }
         }
         ErpTextField(remark, { remark = it }, "Return Remark", singleLine = false, minLines = 2)
     }

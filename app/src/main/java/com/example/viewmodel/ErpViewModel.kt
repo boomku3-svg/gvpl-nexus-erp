@@ -3810,14 +3810,60 @@ class ErpViewModel(
                         allQcRecords.value
                     }
                     var nextDocsOverride: List<PurchaseDocRecord>? = null
+                    var nextPrcsOverride: List<PrcRecord>? = null
                     if (txn.txnType == "GRN" && txn.poNo.isNotBlank()) {
                         val updatedPo = applyGrnToPurchaseOrder(txn.poNo, emptyList(), storeTxnsOverride = remainingStoreTxns)
                         if (updatedPo != null) {
                             nextDocsOverride = upsertOptimistic(allPurchaseDocs.value, updatedPo.id, updatedPo) { it.id }
                         }
+                    } else if (txn.txnType == "RM_ISSUE" && txn.prcNo.isNotBlank()) {
+                        val targetPrc = allPrcs.value.firstOrNull {
+                            it.prcNo.equals(txn.prcNo.trim(), ignoreCase = true)
+                        }
+                        if (targetPrc != null && targetPrc.id.isNotBlank()) {
+                            val lines = StoreCatalog.parseStoreLineItems(txn)
+                            val baseMats = ProductionCatalog.buildDefaultPrcMaterials(
+                                targetPrc,
+                                items.value,
+                                bomDefinitions.value
+                            ).toMutableList()
+                            if (baseMats.isNotEmpty()) {
+                                val reversedLines = if (lines.isNotEmpty()) lines else listOf(
+                                    com.example.data.StoreLineItem(itemName = txn.itemName, qty = txn.qty)
+                                )
+                                reversedLines.forEach { issuedLine ->
+                                    val idx = baseMats.indexOfFirst {
+                                        it.itemName.equals(issuedLine.itemName.trim(), ignoreCase = true)
+                                    }
+                                    if (idx >= 0) {
+                                        val old = baseMats[idx]
+                                        baseMats[idx] = old.copy(
+                                            issuedQty = StoreCatalog.round3((old.issuedQty - issuedLine.qty).coerceAtLeast(0.0))
+                                        )
+                                    }
+                                }
+                            }
+                            val matJson = ProductionCatalog.serializePrcRequiredMaterials(baseMats).take(24000)
+                            val totalIssued = StoreCatalog.round3(
+                                if (baseMats.isNotEmpty()) baseMats.sumOf { it.issuedQty }
+                                else (targetPrc.issuedQty - txn.qty).coerceAtLeast(0.0)
+                            )
+                            val updatedPrc = targetPrc.copy(requiredMaterialsJson = matJson, issuedQty = totalIssued)
+                            repository.saveDocument(
+                                "prcs",
+                                targetPrc.id,
+                                { u, m -> updatedPrc.toCreateMap(u, m) },
+                                mapOf(
+                                    "requiredMaterialsJson" to matJson,
+                                    "issuedQty" to totalIssued
+                                )
+                            )
+                            nextPrcsOverride = upsertOptimistic(allPrcs.value, targetPrc.id, updatedPrc) { it.id }
+                        }
                     }
                     syncItemOperationalCounters(
                         storeTxnsOverride = remainingStoreTxns,
+                        prcsOverride = nextPrcsOverride,
                         qcRecordsOverride = remainingQcRecords,
                         purchaseDocsOverride = nextDocsOverride,
                         reconcileStockItemNames = affectedItems
@@ -3842,30 +3888,97 @@ class ErpViewModel(
         txn: StoreTxnRecord,
         returnQtyNow: Double,
         remark: String,
-        returnedDate: String = com.example.data.IbrEngine.todayIso()
+        returnedDate: String = com.example.data.IbrEngine.todayIso(),
+        missedQtyNow: Double = 0.0,
+        brokenQtyNow: Double = 0.0,
+        scrapQtyNow: Double = 0.0
     ) {
         if (!requireModuleAction("Store", 'M')) return
+        val prevClosed = StoreCatalog.round3(txn.returnQty + txn.missedQty + txn.rejectedQty + txn.scrapQty)
         val retErr = StoreValidation.validateStoreReturnInput(
             returnedQty = returnQtyNow,
-            previouslyReturned = txn.returnQty,
+            previouslyReturned = prevClosed,
             originalQty = txn.qty,
             txnDate = txn.txnDate,
-            returnedDate = returnedDate
+            returnedDate = returnedDate,
+            missedQty = missedQtyNow,
+            brokenQty = brokenQtyNow,
+            scrapQty = scrapQtyNow
         )
         if (retErr != null) {
             showMessage(retErr)
             return
         }
-        val nextReturned = StoreCatalog.round3(txn.returnQty + returnQtyNow)
-        val nextStatus = if (nextReturned >= txn.qty - StoreValidation.EPS) "COMPLETED" else "PENDING_RETURN"
-        saveStoreTxn(
-            txn.copy(
-                returnQty = nextReturned,
-                returnedDate = returnedDate.trim().ifBlank { com.example.data.IbrEngine.todayIso() },
-                status = nextStatus,
-                remark = remark.trim()
-            )
+        val cleanReuse = StoreCatalog.round3(returnQtyNow.coerceAtLeast(0.0))
+        val cleanMissed = StoreCatalog.round3(missedQtyNow.coerceAtLeast(0.0))
+        val cleanBroken = StoreCatalog.round3(brokenQtyNow.coerceAtLeast(0.0))
+        val cleanScrap = StoreCatalog.round3(scrapQtyNow.coerceAtLeast(0.0))
+        val nextReturned = StoreCatalog.round3(txn.returnQty + cleanReuse)
+        val nextMissed = StoreCatalog.round3(txn.missedQty + cleanMissed)
+        val nextBroken = StoreCatalog.round3(txn.rejectedQty + cleanBroken)
+        val nextScrap = StoreCatalog.round3(txn.scrapQty + cleanScrap)
+        val nextTotalClosed = StoreCatalog.round3(nextReturned + nextMissed + nextBroken + nextScrap)
+        val nextStatus = if (nextTotalClosed >= txn.qty - StoreValidation.EPS) "COMPLETED" else "PENDING_RETURN"
+        val cleanRetDate = returnedDate.trim().ifBlank { com.example.data.IbrEngine.todayIso() }
+        val scrapTotalNow = StoreCatalog.round3(cleanBroken + cleanScrap)
+        val splitSuffix = if (txn.txnType == "TOOL_ISSUE" && (cleanMissed > 0.0 || scrapTotalNow > 0.0)) {
+            " [Reuse: $cleanReuse, Miss: $cleanMissed, Broken: $cleanBroken, Scrap: $cleanScrap]"
+        } else ""
+        val finalRemark = "${remark.trim()}$splitSuffix".trim().take(480)
+        val updatedTxn = txn.copy(
+            returnQty = nextReturned,
+            missedQty = nextMissed,
+            rejectedQty = nextBroken,
+            scrapQty = nextScrap,
+            returnedDate = cleanRetDate,
+            status = nextStatus,
+            remark = finalRemark
         )
+        saveStoreTxn(updatedTxn)
+        if (txn.txnType == "TOOL_ISSUE") {
+            if (scrapTotalNow > 0.0) {
+                val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+                val scrapDocNo = FinancialYearHelper.nextFyScopedDocNo(
+                    "SCR",
+                    fy,
+                    gateAndAuditRecords.value.filter { it.recordType == "SCRAP_REGISTER" }.map { it.docNo },
+                    3
+                )
+                val matchedItem = items.value.firstOrNull { it.itemName.equals(txn.itemName.trim(), ignoreCase = true) }
+                val wtKg = StoreCatalog.round3(scrapTotalNow * (matchedItem?.weightKg ?: 0.0))
+                val scrapRec = GateAndAuditRecord(
+                    recordType = "SCRAP_REGISTER",
+                    docNo = scrapDocNo,
+                    entryDate = cleanRetDate,
+                    partyName = txn.issuedTo.ifBlank { "Tool Room" },
+                    refDocNo = txn.docNo,
+                    itemName = txn.itemName,
+                    alloyGrade = matchedItem?.materialGrade.orEmpty(),
+                    qty = scrapTotalNow,
+                    uom = txn.uom.ifBlank { "NOS" },
+                    grossWeightKg = wtKg,
+                    tareWeightKg = 0.0,
+                    netWeightKg = wtKg,
+                    approvalStatus = "NA",
+                    approvedBy = session.value.member?.displayName ?: "Store",
+                    status = "OPEN",
+                    remark = "Tool Return (${txn.docNo}): Broken $cleanBroken, Scrap $cleanScrap${if (cleanMissed > 0.0) ", Missed $cleanMissed" else ""}${if (remark.isNotBlank()) " — ${remark.trim()}" else ""}".take(580)
+                )
+                viewModelScope.launch {
+                    repository.saveDocument("gate_and_audit_records", null, { u, m -> scrapRec.toCreateMap(u, m) })
+                }
+            }
+            if (cleanMissed > 0.0) {
+                viewModelScope.launch {
+                    repository.recordAuditLog(
+                        "Store",
+                        "UPDATE",
+                        txn.docNo,
+                        "Tool Return ${txn.docNo} (${txn.itemName}): Missed/Lost=$cleanMissed ${txn.uom}, Reuse=$cleanReuse, Broken=$cleanBroken, Scrap=$cleanScrap"
+                    )
+                }
+            }
+        }
     }
 
     fun completeStoreInspection(
@@ -4770,52 +4883,47 @@ class ErpViewModel(
                 logDate = effectiveInwardDate
             )
         }
-        // Auto-post recoverable Bhukki / Turning Scrap into Store Scrap ledger when scrapWeight > 0
+        // Auto-post recoverable Bhukki / Turning Scrap into Scrap Register (gate_and_audit_records) when scrapWeight > 0
         if (scrapWeight > 0.0) {
             val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
             val scrapDocNo = FinancialYearHelper.nextFyScopedDocNo(
                 "SCR",
                 fy,
-                allStoreTxns.value.map { it.docNo },
+                gateAndAuditRecords.value.filter { it.recordType == "SCRAP_REGISTER" }.map { it.docNo },
                 3
             )
-            val scrapItemName = items.value.firstOrNull {
+            val matchedScrapItem = items.value.firstOrNull {
                 it.itemName.contains("bhukki", ignoreCase = true) ||
                     (it.itemName.contains("scrap", ignoreCase = true) && it.category.contains("scrap", ignoreCase = true))
-            }?.itemName ?: "Turning / Cutting Scrap (Bhukki)"
-            val scrapLine = com.example.data.StoreLineItem(
-                id = "scr_${System.currentTimeMillis()}",
+            }
+            val scrapItemName = matchedScrapItem?.itemName ?: "Turning / Cutting Scrap (Bhukki)"
+            val qtyKg = StoreCatalog.round3(scrapWeight)
+            val scrapRate = matchedScrapItem?.price ?: 0.0
+            val operatorName = session.value.member?.displayName ?: "Production"
+            val scrapRec = GateAndAuditRecord(
+                recordType = "SCRAP_REGISTER",
+                docNo = scrapDocNo,
+                entryDate = effectiveInwardDate,
+                partyName = vc.vendorName,
+                vehicleNo = vc.vehicleNo,
+                refDocNo = vc.challanNo,
                 itemName = scrapItemName,
-                itemCategory = "SCRAP",
+                alloyGrade = vc.materialGrade.ifBlank { matchedScrapItem?.materialGrade?.ifBlank { "MIXED" } ?: "MIXED" },
+                qty = qtyKg,
                 uom = "KG",
-                location = "Scrap Yard",
-                rack = "SCRAP-01",
-                heatBatchNo = vc.batchNo,
-                qty = StoreCatalog.round3(scrapWeight),
-                remark = "Auto-posted Bhukki from Jobwork ${vc.challanNo} (${vc.vendorName})"
+                grossWeightKg = qtyKg,
+                tareWeightKg = 0.0,
+                netWeightKg = qtyKg,
+                ratePerUnit = scrapRate,
+                totalValue = StoreCatalog.round3(qtyKg * scrapRate),
+                approvalStatus = "NA",
+                approvedBy = operatorName,
+                status = "OPEN",
+                remark = "Bhukki / Recoverable Scrap from ${vc.challanNo} (${vc.prcNo} • ${vc.processName}); Process Loss: ${StoreCatalog.round3(processLost)} kg"
             )
-            saveStoreTxn(
-                StoreTxnRecord(
-                    txnType = "OPENING_STOCK",
-                    docNo = scrapDocNo,
-                    txnDate = effectiveInwardDate,
-                    grnType = "Jobwork",
-                    partyName = vc.vendorName,
-                    prcNo = vc.prcNo,
-                    challanInvNo = vc.challanNo,
-                    itemName = scrapItemName,
-                    itemCategory = "SCRAP",
-                    uom = "KG",
-                    location = "Scrap Yard",
-                    rack = "SCRAP-01",
-                    heatBatchNo = vc.batchNo,
-                    qty = StoreCatalog.round3(scrapWeight),
-                    acceptedQty = StoreCatalog.round3(scrapWeight),
-                    lineItemsText = StoreCatalog.serializeStoreLineItems(listOf(scrapLine)),
-                    status = "COMPLETED",
-                    remark = "Bhukki / Recoverable Scrap from ${vc.challanNo} (${vc.processName}); Process Loss: ${StoreCatalog.round3(processLost)} kg"
-                )
-            )
+            viewModelScope.launch {
+                repository.saveDocument("gate_and_audit_records", null, { u, m -> scrapRec.toCreateMap(u, m) })
+            }
         }
         // Strict Job-Work QC Gate: auto-queue received outsourced parts into Vendor Inspection QC
         if (addOkQty > 0.0) {
@@ -5122,13 +5230,12 @@ class ErpViewModel(
                     GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Packing & Dispatch", 'W') ||
                     GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'W')
                 val refCheck = qc.refDocNo.ifBlank { qc.reportNo }
-                val hasExistingScrap = gateAndAuditRecords.value.any {
+                val hasExistingScrap = qc.reportNo.isNotBlank() && gateAndAuditRecords.value.any {
                     it.recordType == "SCRAP_REGISTER" &&
-                        (it.refDocNo.equals(refCheck, ignoreCase = true) ||
-                            (qc.reportNo.isNotBlank() && it.remark.contains(qc.reportNo, ignoreCase = true)))
+                        it.remark.contains(qc.reportNo, ignoreCase = true)
                 }
                 if (hasExistingScrap) {
-                    return "${qc.reportNo} saved (Scrap already logged for $refCheck)" to null
+                    return "${qc.reportNo} saved (Scrap already logged for ${qc.reportNo})" to null
                 }
                 if (!canScrap) {
                     return "FAILED:Store write permission required for Scrap Register" to null
@@ -5224,11 +5331,11 @@ class ErpViewModel(
                 )
         }
         val alreadyReviewed = existingMatch != null
-        if (alreadyReviewed && !(adminOverride && _session.value.isAdmin)) {
-            showMessage("Rejection Review ${qc.reportNo} is already completed (consequences locked).")
+        if (alreadyReviewed) {
+            showMessage("Rejection Review ${qc.reportNo} is already completed and locked. Use Retry Action only if downstream consequences failed.")
             return
         }
-        val maxAvailable = if (sourceDocId.isNotBlank() && !(alreadyReviewed && adminOverride)) {
+        val maxAvailable = if (sourceDocId.isNotBlank()) {
             val origQty = when (sourceType.uppercase()) {
                 "MANUFACTURING" -> allProcessLogs.value.firstOrNull { it.id == sourceDocId }?.rejectedQty ?: 0.0
                 "GRN" -> allStoreTxns.value.firstOrNull { it.id == sourceDocId }?.rejectedQty ?: 0.0
@@ -5241,7 +5348,7 @@ class ErpViewModel(
                     sourceType = sourceType,
                     refDocNo = qc.refDocNo,
                     reviewedRecords = allQcRecords.value,
-                    excludeReviewId = existingMatch?.id.orEmpty()
+                    excludeReviewId = ""
                 )
                 QualityValidation.roundQty((origQty - alreadyRev).coerceAtLeast(0.0))
             } else 0.0
@@ -5254,24 +5361,15 @@ class ErpViewModel(
             reviewQty = qc.inspectedQty,
             maxAvailableQty = maxAvailable,
             existingReviews = allQcRecords.value,
-            editingId = existingMatch?.id.orEmpty()
+            editingId = ""
         )
         if (!rejCheck.valid) {
             showMessage(rejCheck.errors.first())
             return
         }
         viewModelScope.launch {
-            val targetDocId = existingMatch?.id?.ifBlank { null } ?: qc.id.ifBlank { null }
-            val existingApplied = existingMatch?.consequenceApplied == true
-            val recordToSave = if (alreadyReviewed && adminOverride) {
-                qc.copy(
-                    id = targetDocId.orEmpty(),
-                    subStatus = existingMatch.subStatus.ifBlank { "REVIEWED" },
-                    consequenceApplied = existingApplied
-                )
-            } else {
-                qc.copy(subStatus = "REVIEWED", consequenceApplied = existingApplied)
-            }
+            val targetDocId = qc.id.ifBlank { null }
+            val recordToSave = qc.copy(subStatus = "REVIEWED", consequenceApplied = false)
             val updates = mapOf(
                 "productName" to recordToSave.productName,
                 "inspectedQty" to recordToSave.inspectedQty,
@@ -5294,19 +5392,6 @@ class ErpViewModel(
             }
             val savedId = res.getOrNull().orEmpty()
             var nextQc = upsertOptimistic(allQcRecords.value, savedId, recordToSave.copy(id = savedId)) { it.id }
-
-            if (alreadyReviewed && adminOverride) {
-                syncItemOperationalCounters(qcRecordsOverride = nextQc)
-                val msg = "Admin Override: Updated Rejection Review ${recordToSave.reportNo} metadata."
-                showMessage(msg)
-                repository.recordAuditLog("Quality & NDT", "ADMIN_OVERRIDE", recordToSave.reportNo, msg)
-                return@launch
-            }
-            if (existingMatch?.consequenceApplied == true) {
-                syncItemOperationalCounters(qcRecordsOverride = nextQc)
-                showMessage("Rejection Review ${recordToSave.reportNo} saved (consequences already applied).")
-                return@launch
-            }
 
             val (actionNote, nextPrcsOverride) = executeRejectionDownstream(
                 qc = recordToSave.copy(id = savedId),
@@ -6456,7 +6541,8 @@ class ErpViewModel(
                 purchaseDocs = allPurchaseDocs.value,
                 storeTxns = allStoreTxns.value,
                 salesDocs = allSalesDocs.value,
-                dispatches = allDispatches.value
+                dispatches = allDispatches.value,
+                bomDefinitions = bomDefinitions.value
             )
             val mrpByName = computedMrp.associateBy { it.itemName.trim().lowercase() }
             bomMats.forEachIndexed { idx, mat ->
@@ -7822,13 +7908,13 @@ class ErpViewModel(
         val validator = com.example.data.MaintenanceValidation
         val normalizedType = catalog.effectiveRecordType(record)
         val existingRec = if (record.id.isNotBlank()) {
-            machineDowntime.value.firstOrNull { it.id == record.id }
+            allMachineDowntime.value.firstOrNull { it.id == record.id }
         } else null
 
         if (normalizedType == "BREAKDOWN") {
             val bdCheck = validator.validateBreakdownSave(
                 record = record.copy(recordType = "BREAKDOWN"),
-                existingRecords = machineDowntime.value,
+                existingRecords = allMachineDowntime.value,
                 editingId = record.id
             )
             if (!bdCheck.valid) {
@@ -7844,7 +7930,7 @@ class ErpViewModel(
                     frequency = record.frequency.ifBlank { "Monthly" },
                     lastMaintenanceDate = record.lastMaintenanceDate,
                     dueDate = record.dueDate,
-                    existingRecords = machineDowntime.value,
+                    existingRecords = allMachineDowntime.value,
                     editingId = record.id
                 )
                 if (!pmCheck.valid) {
@@ -7879,7 +7965,7 @@ class ErpViewModel(
                 recordType = normalizedType,
                 logNo = record.logNo.ifBlank {
                     val prefix = if (normalizedType == "PM_PLAN") "PM" else "BD"
-                    catalog.nextMaintenanceDocNo(prefix, fyShort, machineDowntime.value)
+                    catalog.nextMaintenanceDocNo(prefix, fyShort, allMachineDowntime.value)
                 },
                 logDate = record.logDate.ifBlank { catalog.todayIso() },
                 spareCostTotal = computedSpareCost
@@ -7969,7 +8055,7 @@ class ErpViewModel(
             val subStatus = gaugeRecord.subStatus.trim().uppercase()
             if (gaugeCode.isBlank() || dueDate.isBlank() || subStatus == "REJECTED" || subStatus == "NON_USE") return
 
-            val openPlan = machineDowntime.value.firstOrNull { m ->
+            val openPlan = allMachineDowntime.value.firstOrNull { m ->
                 catalog.effectiveRecordType(m) == "PM_PLAN" &&
                     catalog.effectiveWorkflowStage(m) != "COMPLETED" &&
                     m.status != "RESOLVED" &&
@@ -8003,7 +8089,7 @@ class ErpViewModel(
                 )
                 repository.saveDocument("machine_downtime", openPlan.id, { u, m -> updated.toCreateMap(u, m) }, updates)
             } else {
-                val logNo = catalog.nextMaintenanceDocNo("PM", fyShort, machineDowntime.value)
+                val logNo = catalog.nextMaintenanceDocNo("PM", fyShort, allMachineDowntime.value)
                 val newPlan = MachineDowntimeRecord(
                     logNo = logNo,
                     logDate = todayIso,
@@ -8110,7 +8196,7 @@ class ErpViewModel(
         val schedCheck = com.example.data.MaintenanceValidation.validateSchedulePmRows(
             rows = rows,
             scheduleDate = scheduleDate,
-            existingRecords = machineDowntime.value
+            existingRecords = allMachineDowntime.value
         )
         if (!schedCheck.valid) {
             showMessage(schedCheck.errors.first())
@@ -8120,7 +8206,7 @@ class ErpViewModel(
         val fyShort = selectedFinancialYear.value.takeLast(5).ifBlank { "26-27" }
         viewModelScope.launch {
             var count = 0
-            val existingList = machineDowntime.value.toMutableList()
+            val existingList = allMachineDowntime.value.toMutableList()
             rows.forEach { row ->
                 val existingDoc = if (row.existingRecordId.isNotBlank()) {
                     existingList.firstOrNull { it.id == row.existingRecordId }

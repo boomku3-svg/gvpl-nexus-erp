@@ -229,7 +229,8 @@ object SalesValidation {
                     ex.docType.equals(docType, true) &&
                     ex.sourceDocId.trim() == srcId &&
                     !ex.status.equals("CANCELLED", true) &&
-                    !ex.status.equals("REGRETTED", true)
+                    !ex.status.equals("REGRETTED", true) &&
+                    !(docType == "QUOTATION" && docNo.isNotBlank() && normKey(ex.docNo) == normKey(docNo))
             }
             if (existingDownstream != null) {
                 val srcLabel = if (docType == "QUOTATION") "Enquiry" else "Quotation"

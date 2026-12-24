@@ -33,6 +33,7 @@ import { computeClientForgingLedger } from '../lib/enterpriseEngines';
 import { isStoreOrQcIbr } from '../lib/ibrEngine';
 import {
   buildStoreRbacCapabilities,
+  getPendingStoreReturnQty,
   isPoEligibleForGrn,
   isStockVerificationPosted,
 } from '../lib/storeValidation';
@@ -121,10 +122,12 @@ export const StoreView: React.FC = () => {
     storeSubSection,
     setStoreSubSection,
     storeTxns,
+    allStoreTxns,
     items,
     parties,
     purchaseDocs,
-    prcOrders,
+    allPurchaseDocs,
+    allPrcOrders,
     dispatchRecords,
     gateAndAuditRecords,
     companyInfo,
@@ -185,6 +188,7 @@ export const StoreView: React.FC = () => {
   const [verifyItem, setVerifyItem] = useState<ItemRecord | null>(null);
   const [rejectionModalOpen, setRejectionModalOpen] = useState(false);
   const [openingModalOpen, setOpeningModalOpen] = useState(false);
+  const [editingOpening, setEditingOpening] = useState<StoreTxnRecord | null>(null);
 
   const [outChallanOpen, setOutChallanOpen] = useState(false);
   const [editingOutChallan, setEditingOutChallan] = useState<StoreTxnRecord | null>(null);
@@ -194,10 +198,10 @@ export const StoreView: React.FC = () => {
 
   const clientForgingRows = useMemo(
     () =>
-      computeClientForgingLedger(storeTxns, prcOrders, dispatchRecords).filter(
+      computeClientForgingLedger(allStoreTxns, allPrcOrders, dispatchRecords).filter(
         (r) => !q || `${r.customerName} ${r.itemName} ${r.latestHeatNo}`.toLowerCase().includes(q)
       ),
-    [storeTxns, prcOrders, dispatchRecords, q]
+    [allStoreTxns, allPrcOrders, dispatchRecords, q]
   );
 
   // Partition store transactions by type
@@ -213,7 +217,7 @@ export const StoreView: React.FC = () => {
 
   // Cross-module: Approved Purchase Orders pending GRN receipt (strict Approved PO only)
   const pendingPoRows = useMemo(() => {
-    return purchaseDocs
+    return allPurchaseDocs
       .filter((p) => p.docType === 'PO')
       .map((po) => {
         const lines = parsePurchaseLineItems(po);
@@ -231,7 +235,7 @@ export const StoreView: React.FC = () => {
           safeLower(row.po.partyName).includes(q) ||
           safeLower(row.po.itemName).includes(q)
       );
-  }, [purchaseDocs, q]);
+  }, [allPurchaseDocs, q]);
 
   // Cross-module: Live Purchase Requests (Purchase Indents in purchase_orders)
   const purchaseRequests = useMemo(
@@ -242,7 +246,7 @@ export const StoreView: React.FC = () => {
   // Cross-module: Active PRCs for RM/SF Issue -> PRC Material tab
   const activePrcs = useMemo(
     () =>
-      prcOrders
+      allPrcOrders
         .filter((p) => p.status !== 'COMPLETED' && p.status !== 'SHORT_CLOSED')
         .filter(
           (p) =>
@@ -251,7 +255,7 @@ export const StoreView: React.FC = () => {
             safeLower(p.productName).includes(q) ||
             safeLower(p.customerName).includes(q)
         ),
-    [prcOrders, q]
+    [allPrcOrders, q]
   );
 
   // Filtered Stock Register items (Live from Item Master!)
@@ -330,6 +334,18 @@ export const StoreView: React.FC = () => {
   const handleSendGrnToInspection = async (grn: StoreTxnRecord) => {
     try {
       const inspDocNo = `IIR/${grn.docNo.replace(/^GI\//, '')}`;
+      const existingIir = allStoreTxns.find(
+        (t) =>
+          t.txnType === 'INSPECTION' &&
+          (t.docNo.trim().toLowerCase() === inspDocNo.toLowerCase() ||
+            (t.challanInvNo || '').trim().toLowerCase() === grn.docNo.trim().toLowerCase())
+      );
+      if (existingIir) {
+        notify(`Inspection ${existingIir.docNo} already exists for ${grn.docNo}.`, 'info');
+        setStoreSubSection('INSPECTION');
+        setInspTab(existingIir.status === 'COMPLETED' ? 'COMPLETE' : 'PENDING');
+        return;
+      }
       await saveRecord(
         FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
         null,
@@ -376,9 +392,9 @@ export const StoreView: React.FC = () => {
   const lowStockCount = items.filter((i) => i.minStockQty > 0 && i.stockQty <= i.minStockQty).length;
   const pendingInspCount = inspections.filter((i) => i.status !== 'COMPLETED').length;
   const pendingReturnCount =
-    rmIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length +
-    toolIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length +
-    outChallans.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length;
+    rmIssues.filter((t) => t.returnable && getPendingStoreReturnQty(t) > 0.001).length +
+    toolIssues.filter((t) => t.returnable && getPendingStoreReturnQty(t) > 0.001).length +
+    outChallans.filter((t) => t.returnable && getPendingStoreReturnQty(t) > 0.001).length;
 
   const activeSecMeta = STORE_SECTIONS.find((s) => s.id === storeSubSection) || STORE_SECTIONS[1];
 
@@ -604,7 +620,10 @@ export const StoreView: React.FC = () => {
               {rbac.canManageOpeningStock && (
                 <button
                   type="button"
-                  onClick={() => setOpeningModalOpen(true)}
+                  onClick={() => {
+                    setEditingOpening(null);
+                    setOpeningModalOpen(true);
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)]"
                 >
                   <Layers className="w-3.5 h-3.5" /> Opening Stock
@@ -994,7 +1013,7 @@ export const StoreView: React.FC = () => {
                   { id: 'ISSUED', label: `Issued (${rmIssues.length})` },
                   {
                     id: 'PENDING_RETURN',
-                    label: `Pending Return (${rmIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length})`,
+                    label: `Pending Return (${rmIssues.filter((t) => t.returnable && getPendingStoreReturnQty(t) > 0.001).length})`,
                   },
                 ] as const
               ).map((t) => (
@@ -1100,7 +1119,7 @@ export const StoreView: React.FC = () => {
                 </thead>
                 <tbody>
                   {rmIssues
-                    .filter((t) => (rmIssueTab === 'PENDING_RETURN' ? t.returnable && t.qty > (t.returnQty || 0) : true))
+                    .filter((t) => (rmIssueTab === 'PENDING_RETURN' ? t.returnable && getPendingStoreReturnQty(t) > 0.001 : true))
                     .filter(
                       (t) =>
                         !q || `${t.docNo} ${t.prcNo} ${t.itemName} ${t.issuedTo} ${t.heatBatchNo}`.toLowerCase().includes(q)
@@ -1129,7 +1148,7 @@ export const StoreView: React.FC = () => {
                         </td>
                         <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1">
-                            {rbac.canModifyStore && t.returnable && t.qty > (t.returnQty || 0) && (
+                            {rbac.canModifyStore && t.returnable && getPendingStoreReturnQty(t) > 0.001 && (
                               <button
                                 type="button"
                                 onClick={() => setReturnTarget(t)}
@@ -1172,7 +1191,7 @@ export const StoreView: React.FC = () => {
                   { id: 'ISSUED', label: `Issued Tools (${toolIssues.length})` },
                   {
                     id: 'PENDING_RETURN',
-                    label: `Pending Return (${toolIssues.filter((t) => t.returnable && t.qty > (t.returnQty || 0)).length})`,
+                    label: `Pending Return (${toolIssues.filter((t) => t.returnable && getPendingStoreReturnQty(t) > 0.001).length})`,
                   },
                 ] as const
               ).map((t) => (
@@ -1222,14 +1241,14 @@ export const StoreView: React.FC = () => {
                   <th className="px-3 py-2.5 text-left">Tool / Consumable</th>
                   <th className="px-3 py-2.5 text-left">Issued To</th>
                   <th className="px-3 py-2.5 text-right">Issued</th>
-                  <th className="px-3 py-2.5 text-right">Returned</th>
+                  <th className="px-3 py-2.5 text-right">Returned / Split</th>
                   <th className="px-3 py-2.5 text-center">Returnable</th>
                   <th className="px-3 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {toolIssues
-                  .filter((t) => (toolTab === 'PENDING_RETURN' ? t.returnable && t.qty > (t.returnQty || 0) : true))
+                  .filter((t) => (toolTab === 'PENDING_RETURN' ? t.returnable && getPendingStoreReturnQty(t) > 0.001 : true))
                   .filter((t) => !q || `${t.docNo} ${t.itemName} ${t.issuedTo}`.toLowerCase().includes(q))
                   .map((t, idx) => (
                     <tr key={t.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
@@ -1241,13 +1260,20 @@ export const StoreView: React.FC = () => {
                       <td className="px-3 py-2 font-semibold">{t.itemName}</td>
                       <td className="px-3 py-2">{t.issuedTo || '-'}</td>
                       <td className="px-3 py-2 text-right font-mono font-bold">{t.qty}</td>
-                      <td className="px-3 py-2 text-right font-mono text-emerald-600">{t.returnQty || 0}</td>
+                      <td className="px-3 py-2 text-right font-mono text-emerald-600">
+                        <div>{t.returnQty || 0}</div>
+                        {((t.missedQty || 0) > 0 || (t.rejectedQty || 0) > 0 || (t.scrapQty || 0) > 0) && (
+                          <div className="text-[10px] text-[var(--gvpl-text-meta)]">
+                            M:{t.missedQty || 0} B:{t.rejectedQty || 0} S:{t.scrapQty || 0}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-center">
                         <Badge tone={t.returnable ? 'amber' : 'slate'}>{t.returnable ? 'Yes' : 'No'}</Badge>
                       </td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">
-                          {rbac.canModifyStore && t.returnable && t.qty > (t.returnQty || 0) && (
+                          {rbac.canModifyStore && t.returnable && getPendingStoreReturnQty(t) > 0.001 && (
                             <button
                               type="button"
                               onClick={() => setReturnTarget(t)}
@@ -1807,7 +1833,10 @@ export const StoreView: React.FC = () => {
               rbac.canManageOpeningStock ? (
                 <button
                   type="button"
-                  onClick={() => setOpeningModalOpen(true)}
+                  onClick={() => {
+                    setEditingOpening(null);
+                    setOpeningModalOpen(true);
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
                 >
                   <Plus className="w-3.5 h-3.5" /> Add Opening Stock
@@ -1825,7 +1854,7 @@ export const StoreView: React.FC = () => {
                   <th className="px-3 py-2.5 text-left">Store Location / Rack</th>
                   <th className="px-3 py-2.5 text-left">Batch No.</th>
                   <th className="px-3 py-2.5 text-right">Opening Qty</th>
-                  <th className="px-3 py-2.5 text-right">Delete</th>
+                  <th className="px-3 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -1848,14 +1877,27 @@ export const StoreView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2 text-right">
                         {rbac.canManageOpeningStock && (
-                          <button
-                            type="button"
-                            onClick={() => void deleteStoreTxnWithReversal(o, 'Opening Stock')}
-                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                            title="Delete Opening Stock (Reverses Stock)"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingOpening(o);
+                                setOpeningModalOpen(true);
+                              }}
+                              className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
+                              title="Edit Opening Stock (Admin Only)"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteStoreTxnWithReversal(o, 'Opening Stock')}
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                              title="Delete Opening Stock (Reverses Stock)"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -1933,8 +1975,8 @@ export const StoreView: React.FC = () => {
                         </td>
                         <td className="px-3 py-2 text-center">
                           {c.returnable ? (
-                            <Badge tone={Number(c.qty || 0) > Number(c.returnQty || 0) ? 'amber' : 'emerald'}>
-                              {Number(c.qty || 0) > Number(c.returnQty || 0) ? 'Pending Return' : 'Returned'}
+                            <Badge tone={getPendingStoreReturnQty(c) > 0.001 ? 'amber' : 'emerald'}>
+                              {getPendingStoreReturnQty(c) > 0.001 ? 'Pending Return' : 'Returned'}
                             </Badge>
                           ) : (
                             <Badge tone="slate">Non-Ret</Badge>
@@ -1942,7 +1984,7 @@ export const StoreView: React.FC = () => {
                         </td>
                         <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1">
-                            {rbac.canModifyStore && c.returnable && Number(c.qty || 0) > Number(c.returnQty || 0) && (
+                            {rbac.canModifyStore && c.returnable && getPendingStoreReturnQty(c) > 0.001 && (
                               <button
                                 type="button"
                                 onClick={() => setReturnTarget(c)}
@@ -2107,7 +2149,7 @@ export const StoreView: React.FC = () => {
       <StorePurchaseRequestModal open={prModalOpen} onClose={() => setPrModalOpen(false)} />
       <StockVerifyModal item={verifyItem} onClose={() => setVerifyItem(null)} />
       <ManualRejectionModal open={rejectionModalOpen} onClose={() => setRejectionModalOpen(false)} />
-      <OpeningStockModal open={openingModalOpen} onClose={() => setOpeningModalOpen(false)} />
+      <OpeningStockModal open={openingModalOpen} editing={editingOpening} onClose={() => { setOpeningModalOpen(false); setEditingOpening(null); }} />
       <OutChallanModal open={outChallanOpen} editing={editingOutChallan} onClose={() => setOutChallanOpen(false)} />
       <ThermalLabelModal
         open={thermalLabels.length > 0}

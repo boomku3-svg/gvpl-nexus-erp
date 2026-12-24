@@ -337,10 +337,12 @@ export function computeNextPrcCountersAfterStageLog(params: {
   const nextPendingQc = movedToFir
     ? Math.min(openAfter, roundProdQty(Number(prc.pendingQcQty || 0) + acceptedQty))
     : Math.min(openAfter, Math.max(0, roundProdQty(Number(prc.pendingQcQty || 0))));
-  const nextStageStock =
-    actionType === 'ACCEPT' || isMovement
-      ? Math.min(openAfter, Math.max(0, roundProdQty(acceptedQty)))
-      : openAfter;
+  const stageChanged = isMovement && normProdKey(effectiveNext) !== normProdKey(prc.currentStage);
+  const nextStageStock = stageChanged
+    ? Math.min(openAfter, Math.max(0, roundProdQty(acceptedQty)))
+    : actionType === 'ACCEPT' || isMovement
+    ? Math.min(openAfter, roundProdQty(Math.max(0, Number(prc.stageStockQty || 0)) + Math.max(0, acceptedQty)))
+    : Math.min(openAfter, Math.max(0, roundProdQty(Number(prc.stageStockQty || 0))));
   return {
     currentStage: effectiveNext,
     completedQty: newCompleted,
