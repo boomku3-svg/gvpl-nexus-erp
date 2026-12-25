@@ -393,7 +393,8 @@ export async function tryBuildLocalNexusPlanOrClarify(params: {
   }
 
   // 5. Call Contact / Number
-  if (/^\s*(call|dial|phone)\b/i.test(q) || /\b(ko call|call karo|phone lagao)\b/i.test(q)) {
+  const isErpFalsePhoneQuery = /\b(call log|call report|call history|phone list|phone directory|ring joint|ring gasket|o-ring|ring type)\b/i.test(q);
+  if (!isErpFalsePhoneQuery && (/^\s*(?:call|dial)\b/i.test(q) || /\b(?:call|dial|phone)\s+(?:karo|lagao|please|to|\+?\d)/i.test(q) || /\bko\s+call\b/i.test(q))) {
     const resolved = resolvePhoneForCall(q, params.employees, params.parties);
     if (!resolved) {
       return {

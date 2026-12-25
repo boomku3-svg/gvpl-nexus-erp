@@ -13297,11 +13297,16 @@ class ErpViewModel(
         val clarify = msg.clarify ?: return
         viewModelScope.launch {
             val tokenKey = clarify.fields.firstOrNull { it.key.contains("token", ignoreCase = true) || it.type == "password" }?.key
+            var savedGithubUser = ""
             if (tokenKey != null) {
                 val tok = values[tokenKey].orEmpty().trim()
                 if (tok.isNotBlank()) {
                     verifyAndSaveNexusGithubToken(tok).fold(
-                        onSuccess = { login -> showMessage("Connected GitHub as @$login (device-local).") },
+                        onSuccess = { login ->
+                            savedGithubUser = login
+                            showMessage("Connected GitHub as @$login (device-local).")
+                            refreshNexusGithubRepos()
+                        },
                         onFailure = { err ->
                             showMessage(err.message ?: "GitHub token check failed.")
                             return@launch
@@ -13309,20 +13314,37 @@ class ErpViewModel(
                     )
                 }
             }
-            var nextPrompt = clarify.resumePromptTemplate.ifBlank {
-                "Proceed with: " + values.entries
-                    .filter { !it.key.contains("token", ignoreCase = true) && it.value.isNotBlank() }
-                    .joinToString(", ") { "${it.key}=${it.value}" }
+            val optionalRepoBlank = clarify.id.startsWith("clarify_gh_") && values["repoUrl"].orEmpty().isBlank()
+            var nextPrompt = if (optionalRepoBlank) {
+                ""
+            } else {
+                clarify.resumePromptTemplate.ifBlank {
+                    "Proceed with: " + values.entries
+                        .filter { !it.key.contains("token", ignoreCase = true) && it.value.isNotBlank() }
+                        .joinToString(", ") { "${it.key}=${it.value}" }
+                }
             }
             values.forEach { (k, v) ->
-                val replacement = if (k.contains("token", ignoreCase = true)) "[TOKEN_SAVED_LOCALLY]" else v
+                val replacement = if (k.contains("token", ignoreCase = true)) "[TOKEN_SAVED_LOCALLY]" else v.trim()
                 nextPrompt = nextPrompt.replace("{{$k}}", replacement)
             }
+            nextPrompt = nextPrompt.trim()
             _aiMessages.value = _aiMessages.value.map { m ->
                 if (m.id == msgId) m.copy(clarify = null) else m
             }
             if (nextPrompt.isNotBlank()) {
                 sendAiAssistantPrompt(nextPrompt)
+            } else if (savedGithubUser.isNotBlank()) {
+                val replyTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                _aiMessages.value = _aiMessages.value + AiChatMessage(
+                    id = "nexus_gh_ready_${System.currentTimeMillis()}",
+                    isUser = false,
+                    content = "GitHub connected locally for **@$savedGithubUser**. Enter any `owner/repo` URL below or open the **Nexus Hub** to browse your repositories.",
+                    timestamp = replyTime,
+                    modelUsed = "GVPL Nexus Agent",
+                    followUps = listOf("Open Nexus CLI & Devices Hub"),
+                    providerUsed = "NEXUS"
+                )
             }
         }
     }

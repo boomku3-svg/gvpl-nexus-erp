@@ -93,6 +93,7 @@ jobs:
         working-directory: desktop-web
         run: |
           npm install --no-audit --no-fund
+          node --check electron/main.cjs electron/preload.cjs electron/nexusBridge.cjs
           npm test
           npm run build
           cd dist && zip -r ../GVPL-Nexus-ERP-Web.zip .

@@ -40,7 +40,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -101,11 +103,12 @@ fun NexusClarifyCard(
             clarify.fields.forEach { put(it.key, it.defaultValue) }
         }
     }
-    var showGuide by remember(clarify.id) { mutableStateOf(false) }
+    var showGuide by remember(clarify.id) { mutableStateOf(clarify.guideSteps.isNotEmpty()) }
     var revealSecret by remember(clarify.id) { mutableStateOf(false) }
     var verifying by remember(clarify.id) { mutableStateOf(false) }
     var statusText by remember(clarify.id) { mutableStateOf("") }
     var errorText by remember(clarify.id) { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     val tokenFieldKey = clarify.fields.firstOrNull {
         it.key.contains("token", ignoreCase = true) || it.type == "password"
     }?.key
@@ -250,25 +253,25 @@ fun NexusClarifyCard(
                             verifying = true
                             errorText = ""
                             statusText = "Checking token..."
+                            scope.launch {
+                                try {
+                                    val res = onVerifyGithubToken(tok)
+                                    res.fold(
+                                        onSuccess = { user -> statusText = "Verified as @$user" },
+                                        onFailure = { err ->
+                                            statusText = ""
+                                            errorText = err.message ?: "Verification failed."
+                                        }
+                                    )
+                                } finally {
+                                    verifying = false
+                                }
+                            }
                         },
                         enabled = !verifying,
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Text("Verify Format")
-                    }
-                    if (verifying) {
-                        androidx.compose.runtime.LaunchedEffect(verifying) {
-                            val tok = values[tokenFieldKey].orEmpty().trim()
-                            val res = onVerifyGithubToken(tok)
-                            res.fold(
-                                onSuccess = { user -> statusText = "Verified as @$user" },
-                                onFailure = { err ->
-                                    statusText = ""
-                                    errorText = err.message ?: "Verification failed."
-                                }
-                            )
-                            verifying = false
-                        }
+                        Text(if (verifying) "Checking..." else "Verify Token")
                     }
                 }
             }
@@ -641,6 +644,7 @@ fun NexusDeviceHubDialog(
     var verifyingPat by remember { mutableStateOf(false) }
     var tvSearchQuery by remember { mutableStateOf("") }
     var phoneQuery by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
 
     val tabs = listOf("GitHub & Search", "LAN & Smart TV", "Call, Apps & Wi-Fi")
 
@@ -737,12 +741,26 @@ fun NexusDeviceHubDialog(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { verifyingPat = true; githubFeedback = "Verifying token..." },
+                                    onClick = {
+                                        verifyingPat = true
+                                        githubFeedback = "Verifying token..."
+                                        scope.launch {
+                                            try {
+                                                val r = onVerifyAndSaveGithubToken(patInput)
+                                                githubFeedback = r.fold(
+                                                    onSuccess = { "Connected as @$it (saved per-user locally)" },
+                                                    onFailure = { it.message ?: "Verification failed" }
+                                                )
+                                            } finally {
+                                                verifyingPat = false
+                                            }
+                                        }
+                                    },
                                     enabled = !verifyingPat && patInput.isNotBlank(),
                                     modifier = Modifier.heightIn(min = 48.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
                                 ) {
-                                    Text("Verify & Save PAT")
+                                    Text(if (verifyingPat) "Verifying..." else "Verify & Save PAT")
                                 }
                                 if (vault.githubToken.isNotBlank()) {
                                     OutlinedButton(onClick = onRefreshRepos, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -751,16 +769,6 @@ fun NexusDeviceHubDialog(
                                     TextButton(onClick = { patInput = ""; onClearGithubToken() }, modifier = Modifier.heightIn(min = 48.dp)) {
                                         Text("Disconnect", color = MutedCrimson)
                                     }
-                                }
-                            }
-                            if (verifyingPat) {
-                                androidx.compose.runtime.LaunchedEffect(verifyingPat) {
-                                    val r = onVerifyAndSaveGithubToken(patInput)
-                                    githubFeedback = r.fold(
-                                        onSuccess = { "Connected as @$it (saved per-user locally)" },
-                                        onFailure = { it.message ?: "Verification failed" }
-                                    )
-                                    verifyingPat = false
                                 }
                             }
                             if (githubFeedback.isNotBlank()) {
@@ -970,7 +978,7 @@ fun NexusDeviceHubDialog(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            val matches = remember(phoneQuery) { onResolveContacts(phoneQuery) }
+                            val matches = onResolveContacts(phoneQuery)
                             if (matches.isNotEmpty()) {
                                 matches.forEach { c ->
                                     Surface(
@@ -1008,7 +1016,7 @@ fun NexusDeviceHubDialog(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                listOf("WhatsApp", "YouTube", "Chrome", "Termux", "Gmail", "Settings").forEach { app ->
+                                listOf("WhatsApp", "YouTube", "Chrome", "Termux", "Gmail", "Calculator", "Settings").forEach { app ->
                                     OutlinedButton(onClick = { onLaunchApp(app) }, modifier = Modifier.heightIn(min = 48.dp)) {
                                         Text(app)
                                     }

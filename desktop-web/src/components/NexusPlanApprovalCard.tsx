@@ -75,6 +75,9 @@ export const NexusPlanApprovalCard: React.FC<NexusPlanApprovalCardProps> = ({
 
   const runStepsSequence = async (stepsToRun: NexusPlanStep[]) => {
     setDiagnosis(null);
+    setSelectedBlockDevice(null);
+    setLanResult(null);
+    setTvReport(null);
     setPlan((p) => ({ ...p, status: 'RUNNING' }));
 
     for (let i = 0; i < stepsToRun.length; i++) {
@@ -237,7 +240,7 @@ export const NexusPlanApprovalCard: React.FC<NexusPlanApprovalCardProps> = ({
                   <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${RISK_STYLE[step.risk]}`}>
                     {step.risk}
                   </span>
-                  {plan.status === 'AWAITING_APPROVAL' && (step.command || step.target || step.param) && (
+                  {plan.status === 'AWAITING_APPROVAL' && (step.command || step.target || step.filePath || step.param) && (
                     <button
                       type="button"
                       onClick={() => setEditingStepId(isEditing ? null : step.id)}
@@ -249,34 +252,46 @@ export const NexusPlanApprovalCard: React.FC<NexusPlanApprovalCardProps> = ({
                 </div>
               </div>
 
-              {(step.command || step.target || isEditing) && (
+              {(step.command || step.target || step.filePath || isEditing) && (
                 <div className="pl-5">
                   {isEditing ? (
-                    <input
-                      type="text"
-                      value={step.command ?? step.target ?? step.param ?? ''}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setPlan((p) => ({
-                          ...p,
-                          steps: p.steps.map((s) =>
-                            s.id === step.id
-                              ? step.command !== undefined
-                                ? { ...s, command: val }
-                                : step.target !== undefined
-                                  ? { ...s, target: val }
-                                  : { ...s, param: val }
-                              : s
-                          ),
-                        }));
-                      }}
-                      className="w-full rounded border border-[var(--gvpl-accent)] bg-[var(--gvpl-card)] px-2 py-1 font-mono text-[11px] text-[var(--gvpl-text)]"
-                    />
+                    (() => {
+                      const editField: 'command' | 'filePath' | 'target' =
+                        step.kind === 'CLI_COMMAND' || Boolean(step.command)
+                          ? 'command'
+                          : step.kind === 'WRITE_FILE' || step.kind === 'READ_FILE'
+                            ? 'filePath'
+                            : 'target';
+                      const curVal =
+                        editField === 'command'
+                          ? step.command || ''
+                          : editField === 'filePath'
+                            ? step.filePath || ''
+                            : step.target || '';
+                      return (
+                        <input
+                          type="text"
+                          value={curVal}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPlan((p) => ({
+                              ...p,
+                              steps: p.steps.map((s) =>
+                                s.id === step.id ? { ...s, [editField]: val } : s
+                              ),
+                            }));
+                          }}
+                          className="w-full rounded border border-[var(--gvpl-accent)] bg-[var(--gvpl-card)] px-2 py-1 font-mono text-[11px] text-[var(--gvpl-text)]"
+                        />
+                      );
+                    })()
                   ) : (
                     <div className="truncate font-mono text-[10px] text-[var(--gvpl-text-meta)]">
                       {step.command
                         ? step.command.replace(/x-access-token:[^@]+@/g, 'x-access-token:***@')
-                        : `${step.target || ''}${step.param ? ` (${step.param})` : ''}`}
+                        : step.filePath
+                          ? step.filePath
+                          : `${step.target || ''}${step.param ? ` (${step.param})` : ''}`}
                     </div>
                   )}
                 </div>

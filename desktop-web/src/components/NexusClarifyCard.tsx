@@ -29,7 +29,7 @@ export const NexusClarifyCard: React.FC<NexusClarifyCardProps> = ({
   const [values, setValues] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
     request.fields.forEach((f) => {
-      init[f.key] = f.defaultValue || '';
+      init[f.key] = f.defaultValue || (f.type === 'select' && f.options?.[0] ? f.options[0] : '');
     });
     return init;
   });
@@ -82,11 +82,14 @@ export const NexusClarifyCard: React.FC<NexusClarifyCardProps> = ({
       }
 
       let resumePrompt = request.resumePromptTemplate || '';
-      if (resumePrompt) {
+      if (tokenVal && request.id.startsWith('clarify_gh_') && !(values.repoUrl || '').trim()) {
+        resumePrompt = '';
+      } else if (resumePrompt) {
         Object.entries(values).forEach(([k, v]) => {
           const replacement = k.toLowerCase().includes('token') || k.toLowerCase().includes('password') ? '[SAVED_LOCALLY]' : v.trim();
           resumePrompt = resumePrompt.replace(new RegExp(`\\{\\{${k}\\}\\}`, 'g'), replacement);
         });
+        resumePrompt = resumePrompt.trim();
       } else {
         const safePairs = request.fields
           .map((f) => {

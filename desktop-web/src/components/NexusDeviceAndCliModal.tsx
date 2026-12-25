@@ -85,14 +85,22 @@ export const NexusDeviceAndCliModal: React.FC<NexusDeviceAndCliModalProps> = ({
   const vault = loadNexusVault(userScope);
 
   useEffect(() => {
-    if (!open || !isElectron) return;
+    if (!open) return;
+    const latestVault = loadNexusVault(userScope);
+    setGithubUser(latestVault.githubUsername || '');
+    if (latestVault.preferredWorkspacePath) {
+      setWorkspacePath(latestVault.preferredWorkspacePath);
+    }
+    if (!isElectron) return;
     window.gvplDesktop?.nexus?.getWorkspaceInfo().then((info) => {
       if (info.ok) {
-        if (!workspacePath && info.defaultWorkspace) setWorkspacePath(info.defaultWorkspace);
+        if (!latestVault.preferredWorkspacePath && !workspacePath && info.defaultWorkspace) {
+          setWorkspacePath(info.defaultWorkspace);
+        }
         if (info.tools) setToolsInfo(info.tools);
       }
     }).catch(() => {});
-  }, [open, isElectron, workspacePath]);
+  }, [open, isElectron, userScope]);
 
   if (!open) return null;
 
@@ -416,7 +424,13 @@ export const NexusDeviceAndCliModal: React.FC<NexusDeviceAndCliModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => window.open(GITHUB_PAT_GUIDE_URL, '_blank', 'noopener,noreferrer')}
+                    onClick={() => {
+                      if (window.gvplDesktop?.openExternal) {
+                        window.gvplDesktop.openExternal(GITHUB_PAT_GUIDE_URL);
+                      } else {
+                        window.open(GITHUB_PAT_GUIDE_URL, '_blank', 'noopener,noreferrer');
+                      }
+                    }}
                     className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-3 py-1.5 font-bold text-[var(--gvpl-text)]"
                   >
                     Create GitHub Token

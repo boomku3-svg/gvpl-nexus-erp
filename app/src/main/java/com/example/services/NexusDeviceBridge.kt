@@ -789,22 +789,40 @@ class NexusDeviceBridge(private val context: Context) {
         } ?: return@withContext (false to (report.error.ifBlank { "No Smart TV discovered on ${report.subnet}." }))
 
         val dialBase = (applicationUrl.ifBlank { tv.applicationUrl }.ifBlank { "http://${tv.ip}:8008/apps" }).trimEnd('/')
-        val bodyPayload = if (videoQuery.isNotBlank()) "q=${URLEncoder.encode(videoQuery, "UTF-8")}" else ""
+        val endpoints = linkedSetOf(
+            "$dialBase/YouTube",
+            "http://${tv.ip}:8008/apps/YouTube",
+            "http://${tv.ip}:8080/ws/app/YouTube"
+        )
+        val bodies = buildList {
+            if (videoQuery.isNotBlank()) add("q=${URLEncoder.encode(videoQuery, "UTF-8")}")
+            add("")
+        }
         val mediaType = "text/plain; charset=utf-8".toMediaType()
-        val okDial = runCatching {
-            val req = Request.Builder()
-                .url("$dialBase/YouTube")
-                .post(bodyPayload.toRequestBody(mediaType))
-                .build()
-            httpClient.newCall(req).execute().use { res ->
-                res.isSuccessful || res.code == 201
+        var okDial = false
+        for (ep in endpoints) {
+            for (bodyPayload in bodies) {
+                val success = runCatching {
+                    val req = Request.Builder()
+                        .url(ep)
+                        .post(bodyPayload.toRequestBody(mediaType))
+                        .build()
+                    httpClient.newCall(req).execute().use { res ->
+                        res.isSuccessful || res.code in listOf(200, 201, 204)
+                    }
+                }.getOrDefault(false)
+                if (success) {
+                    okDial = true
+                    break
+                }
             }
-        }.getOrDefault(false)
+            if (okDial) break
+        }
 
         if (okDial) {
             true to "YouTube launch signal sent via DIAL to ${tv.friendlyName} (${tv.ip})."
         } else {
-            false to "DIAL endpoint ${dialBase}/YouTube rejected/ignored launch (some TVs require Cast authentication or YouTube TV Link Code)."
+            false to "DIAL endpoint $dialBase/YouTube rejected/ignored launch (some TVs require Cast authentication or YouTube TV Link Code)."
         }
     }
 
@@ -831,32 +849,62 @@ class NexusDeviceBridge(private val context: Context) {
 
     fun openWifiOrHotspotSettings(target: String): Result<String> = runCatching {
         val isHotspot = target.contains("HOTSPOT", ignoreCase = true) || target.contains("TETHER", ignoreCase = true)
-        val intent = if (isHotspot) {
-            Intent(Settings.ACTION_WIRELESS_SETTINGS)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            Intent(Settings.Panel.ACTION_WIFI)
+        val candidates = if (isHotspot) {
+            listOf(
+                Intent(Settings.ACTION_WIRELESS_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
         } else {
-            Intent(Settings.ACTION_WIFI_SETTINGS)
+            buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(Intent(Settings.Panel.ACTION_WIFI))
+                }
+                add(Intent(Settings.ACTION_WIFI_SETTINGS))
+                add(Intent(Settings.ACTION_SETTINGS))
+            }
         }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        appContext.startActivity(intent)
-        if (isHotspot) "Opened Wireless & Hotspot/Tethering settings." else "Opened Android Wi-Fi quick panel."
+        for (candidate in candidates) {
+            candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val launched = runCatching { appContext.startActivity(candidate) }.isSuccess
+            if (launched) {
+                return@runCatching if (isHotspot) "Opened Wireless & Hotspot/Tethering settings." else "Opened Android Wi-Fi settings panel."
+            }
+        }
+        error("No Android connectivity settings screen is available on this device.")
     }
 
     fun launchAppByName(appName: String): Result<String> = runCatching {
-        val pkg = when (appName.trim().lowercase()) {
+        val normalized = appName.trim().lowercase()
+        if (normalized == "settings") {
+            val sIntent = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            appContext.startActivity(sIntent)
+            return@runCatching "Opened Android Settings."
+        }
+        if (normalized == "calculator" || normalized == "calc") {
+            val calcIntents = listOfNotNull(
+                runCatching {
+                    Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR)
+                        .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                }.getOrNull(),
+                appContext.packageManager.getLaunchIntentForPackage("com.google.android.calculator")
+                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                appContext.packageManager.getLaunchIntentForPackage("com.android.calculator2")
+                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            )
+            for (ci in calcIntents) {
+                if (runCatching { appContext.startActivity(ci) }.isSuccess) {
+                    return@runCatching "Launched Calculator."
+                }
+            }
+        }
+        val pkg = when (normalized) {
             "whatsapp" -> "com.whatsapp"
             "youtube", "yt" -> "com.google.android.youtube"
             "chrome", "browser" -> "com.android.chrome"
             "termux", "terminal" -> "com.termux"
             "gmail", "mail" -> "com.google.android.gm"
-            "settings" -> "com.android.settings"
+            "calculator", "calc" -> "com.google.android.calculator"
             else -> ""
-        }
-        if (pkg == "com.android.settings") {
-            val sIntent = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-            appContext.startActivity(sIntent)
-            return@runCatching "Opened Android Settings."
         }
         if (pkg.isNotBlank()) {
             val launch = appContext.packageManager.getLaunchIntentForPackage(pkg)
@@ -866,13 +914,28 @@ class NexusDeviceBridge(private val context: Context) {
                 return@runCatching "Launched $appName ($pkg)."
             }
         }
+        val fallbackWebUrl = when (normalized) {
+            "whatsapp" -> "https://web.whatsapp.com"
+            "youtube", "yt" -> "https://www.youtube.com"
+            "gmail", "mail" -> "https://mail.google.com"
+            "github" -> "https://github.com"
+            else -> ""
+        }
         // Fallback Play Store or web URL if not installed
         if (pkg.isNotBlank()) {
             val storeIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            appContext.startActivity(storeIntent)
-            return@runCatching "$appName is not installed locally; opened Google Play listing."
+            if (runCatching { appContext.startActivity(storeIntent) }.isSuccess) {
+                return@runCatching "$appName is not installed locally; opened Google Play listing."
+            }
+        }
+        if (fallbackWebUrl.isNotBlank()) {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackWebUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(webIntent)
+            return@runCatching "$appName is not installed locally; opened $fallbackWebUrl."
         }
         error("App '$appName' is not mapped for direct launch.")
     }

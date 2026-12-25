@@ -72,10 +72,70 @@ jobs:
             yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
           fi
 
+      - name: Cache Robolectric Android SDK 36 runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7
+          key: robolectric-sdk36-16-13921718-i7-v1
+
+      - name: Pre-fetch & verify Robolectric SDK 36 runtime JAR
+        run: |
+          ROBO_VER="16-robolectric-13921718-i7"
+          ROBO_DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/${ROBO_VER}"
+          ROBO_JAR="android-all-instrumented-${ROBO_VER}.jar"
+          EXPECTED_SHA512="0576318b89abb0a1c9a760a61bb68ccd2d509b33164b8265d6b1fb587a4b7629e1e805b6c7f8fbefab94fc03c8db8100b1d4856a32728803c242d2677aa7ec76"
+          mkdir -p "$ROBO_DIR"
+          if [ -f "${ROBO_DIR}/${ROBO_JAR}" ]; then
+            ACTUAL_SHA512=$(sha512sum "${ROBO_DIR}/${ROBO_JAR}" | awk '{print $1}')
+            if [ "$ACTUAL_SHA512" = "$EXPECTED_SHA512" ]; then
+              echo "Robolectric SDK 36 JAR verified from cache."
+              exit 0
+            fi
+            echo "Cached Robolectric JAR checksum mismatch; re-downloading..."
+            rm -f "${ROBO_DIR}/${ROBO_JAR}"
+          fi
+          BASE_PRIMARY="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/${ROBO_VER}"
+          BASE_MIRROR="https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/${ROBO_VER}"
+          for ARTIFACT in "${ROBO_JAR}" "${ROBO_JAR}.sha512" "android-all-instrumented-${ROBO_VER}.pom" "android-all-instrumented-${ROBO_VER}.pom.sha512"; do
+            TMP_FILE="${ROBO_DIR}/${ARTIFACT}.part"
+            if ! curl -fSL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 25 -o "$TMP_FILE" "${BASE_PRIMARY}/${ARTIFACT}"; then
+              echo "Primary Maven Central failed for ${ARTIFACT}; trying mirror..."
+              curl -fSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 25 -o "$TMP_FILE" "${BASE_MIRROR}/${ARTIFACT}"
+            fi
+            mv -f "$TMP_FILE" "${ROBO_DIR}/${ARTIFACT}"
+          done
+          ACTUAL_SHA512=$(sha512sum "${ROBO_DIR}/${ROBO_JAR}" | awk '{print $1}')
+          if [ "$ACTUAL_SHA512" != "$EXPECTED_SHA512" ]; then
+            echo "::error::Downloaded Robolectric JAR SHA-512 mismatch (${ACTUAL_SHA512} != ${EXPECTED_SHA512})"
+            exit 1
+          fi
+          echo "Verified Robolectric SDK 36 JAR (${ACTUAL_SHA512})."
+
       - name: Run Android unit tests
         run: |
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Print failed unit test details (on failure)
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          print(f"Found {len(files)} JUnit XML report(s).")
+          for f in files:
+              try:
+                  root = ET.parse(f).getroot()
+              except Exception:
+                  continue
+              for tc in root.findall("testcase"):
+                  for child in list(tc):
+                      if child.tag in ("failure", "error"):
+                          print(f"FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')}")
+                          print((child.attrib.get("message") or "")[:400])
+                          print((child.text or "")[:1200])
+                          print("---")
+          PY
 
       - name: Build APK (Signed Release when secrets set, else Debug)
         id: build_apk

@@ -162,4 +162,51 @@ class NexusAgentEngineTest {
         assertEquals("Samsung Smart TV / Mobile", NexusAgentEngine.lookupOuiVendor("CC:6E:A4:11:22:33"))
         assertEquals("LG Living Room TV", NexusAgentEngine.parseXmlTag("<root><friendlyName>LG Living Room TV</friendlyName></root>", "friendlyName"))
     }
+
+    @Test
+    fun industrialValveAndDirectoryQueriesAreNotHijackedAsPhoneCallsAndCalculatorWorks() {
+        val employees = listOf(EmployeeRecord(id = "e1", name = "Ramesh Patel", department = "CNC", phone = "+919876543210"))
+        val parties = emptyList<PartyRecord>()
+
+        val valveQuery = NexusAgentEngine.tryBuildLocalNexusIntent(
+            prompt = "Ring joint flange stock check",
+            vault = NexusVaultState(),
+            employees = employees,
+            parties = parties
+        )
+        assertNull(valveQuery)
+
+        val dirQuery = NexusAgentEngine.tryBuildLocalNexusIntent(
+            prompt = "Phone directory report for suppliers",
+            vault = NexusVaultState(),
+            employees = employees,
+            parties = parties
+        )
+        assertNull(dirQuery)
+
+        val directCall = NexusAgentEngine.tryBuildLocalNexusIntent(
+            prompt = "Call 9876543210",
+            vault = NexusVaultState(),
+            employees = employees,
+            parties = parties
+        )
+        assertEquals(NexusStepKind.OS_CALL, directCall?.plan?.steps?.first()?.kind)
+
+        val hindiCall = NexusAgentEngine.tryBuildLocalNexusIntent(
+            prompt = "Ramesh ko call karo",
+            vault = NexusVaultState(),
+            employees = employees,
+            parties = parties
+        )
+        assertEquals(NexusStepKind.OS_CALL, hindiCall?.plan?.steps?.first()?.kind)
+
+        val calcApp = NexusAgentEngine.tryBuildLocalNexusIntent(
+            prompt = "Open calculator",
+            vault = NexusVaultState(),
+            employees = employees,
+            parties = parties
+        )
+        assertEquals(NexusStepKind.OS_OPEN_APP, calcApp?.plan?.steps?.first()?.kind)
+        assertEquals("calculator", calcApp?.plan?.steps?.first()?.target?.lowercase())
+    }
 }

@@ -177,4 +177,38 @@ test('Electron nexusBridge blocks destructive commands and scrubs secret tokens'
   assert.ok(!scrubbed.includes('nvapi-abcdef1234567890'));
   assert.equal(nexusBridge.lookupOuiVendor('CC:6E:A4:11:22:33'), '');
   assert.equal(nexusBridge.lookupOuiVendor('00:1A:79:11:22:33'), 'Samsung TV / Electronics');
+
+  const resolvedRepoCwd = nexusBridge.resolveWorkspaceTarget('.', 'sample-repo');
+  assert.ok(resolvedRepoCwd.endsWith(path.join('gvpl-nexus-workspace', 'sample-repo')));
+});
+
+test('tryBuildLocalNexusPlanOrClarify ignores ERP valve/directory queries and handles calls and calculator', async () => {
+  const valveMatch = await tryBuildLocalNexusPlanOrClarify({
+    prompt: 'Ring joint flange stock check',
+    employees: [],
+    parties: [],
+  });
+  assert.equal(valveMatch, null);
+
+  const dirMatch = await tryBuildLocalNexusPlanOrClarify({
+    prompt: 'Phone directory report for suppliers',
+    employees: [],
+    parties: [],
+  });
+  assert.equal(dirMatch, null);
+
+  const callMatch = await tryBuildLocalNexusPlanOrClarify({
+    prompt: 'Ramesh ko call karo',
+    employees: [{ name: 'Ramesh Patel', mobile: '+919876543210' }],
+    parties: [],
+  });
+  assert.equal(callMatch?.plan?.steps[0]?.kind, 'OS_CALL');
+
+  const calcMatch = await tryBuildLocalNexusPlanOrClarify({
+    prompt: 'Open calculator',
+    employees: [],
+    parties: [],
+  });
+  assert.equal(calcMatch?.plan?.steps[0]?.kind, 'OS_OPEN_APP');
+  assert.equal(calcMatch?.plan?.steps[0]?.target?.toLowerCase(), 'calculator');
 });

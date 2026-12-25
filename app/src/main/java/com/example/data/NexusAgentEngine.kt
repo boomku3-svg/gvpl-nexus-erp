@@ -810,7 +810,16 @@ object NexusAgentEngine {
         }
 
         // 5. Phone Call Control
-        if (Regex("^\\s*(call|dial|phone|ring)\\b|\\bcall\\s+karo\\b", RegexOption.IGNORE_CASE).containsMatchIn(q)) {
+        val isErpFalsePhoneQuery = Regex(
+            "\\b(call log|call report|call history|phone list|phone directory|ring joint|ring gasket|o-ring|ring type)\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(q)
+        if (!isErpFalsePhoneQuery && (
+                Regex("^\\s*(?:call|dial)\\b", RegexOption.IGNORE_CASE).containsMatchIn(q) ||
+                Regex("\\b(?:call|dial|phone)\\s+(?:karo|lagao|please|to|\\+?\\d)", RegexOption.IGNORE_CASE).containsMatchIn(q) ||
+                Regex("\\bko\\s+call\\b", RegexOption.IGNORE_CASE).containsMatchIn(q)
+            )
+        ) {
             val candidates = resolvePhoneForCall(q, employees, parties)
             if (candidates.isEmpty()) {
                 return NexusLocalIntentMatch(

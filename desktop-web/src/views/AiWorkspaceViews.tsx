@@ -1368,7 +1368,11 @@ export const AiCopilotView: React.FC = () => {
                     request={turn.clarify}
                     userScope={nexusUserScope}
                     onSubmitted={(_vals, resumePrompt) => {
-                      void submitPrompt(resumePrompt);
+                      if (resumePrompt.trim()) {
+                        void submitPrompt(resumePrompt);
+                      } else {
+                        notify('Details verified and saved locally on this device.', 'success');
+                      }
                     }}
                   />
                 </div>

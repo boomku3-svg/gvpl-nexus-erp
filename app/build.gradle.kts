@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
+import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
   alias(libs.plugins.android.application)
@@ -63,7 +65,36 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { test ->
+        val userHomeProvider = providers.systemProperty("user.home")
+        test.jvmArgumentProviders.add(
+          CommandLineArgumentProvider {
+            val home = userHomeProvider.orNull ?: System.getenv("HOME").orEmpty()
+            if (home.isBlank()) {
+              emptyList()
+            } else {
+              val roboDir = File(
+                home,
+                ".m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"
+              )
+              val roboJar = File(roboDir, "android-all-instrumented-16-robolectric-13921718-i7.jar")
+              if (roboJar.isFile && roboJar.length() > 1_000_000L) {
+                listOf(
+                  "-Drobolectric.offline=true",
+                  "-Drobolectric.dependency.dir=${roboDir.absolutePath}"
+                )
+              } else {
+                emptyList()
+              }
+            }
+          }
+        )
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

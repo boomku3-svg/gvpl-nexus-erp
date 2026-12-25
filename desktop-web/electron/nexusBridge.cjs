@@ -63,7 +63,17 @@ function isInsideApprovedWorkspace(candidatePath) {
 }
 
 function resolveWorkspaceTarget(targetPath, baseCwd) {
-  const base = baseCwd && isInsideApprovedWorkspace(baseCwd) ? path.resolve(baseCwd) : ensureDefaultWorkspace();
+  const defaultRoot = ensureDefaultWorkspace();
+  let base = defaultRoot;
+  if (baseCwd && String(baseCwd).trim()) {
+    const rawBase = String(baseCwd).trim();
+    const candidateBase = path.isAbsolute(rawBase)
+      ? path.resolve(rawBase)
+      : path.resolve(defaultRoot, rawBase);
+    if (isInsideApprovedWorkspace(candidateBase)) {
+      base = candidateBase;
+    }
+  }
   const resolved = path.isAbsolute(targetPath || '')
     ? path.resolve(targetPath)
     : path.resolve(base, targetPath || '');
@@ -519,7 +529,18 @@ async function openYoutubeOnTv({ targetIp, applicationUrl, videoQuery, videoId }
   let report = null;
 
   if (targetIp || applicationUrl) {
-    const ip = targetIp || (new URL(applicationUrl).hostname);
+    let parsedHost = '';
+    if (applicationUrl) {
+      try {
+        parsedHost = new URL(applicationUrl).hostname;
+      } catch {
+        parsedHost = '';
+      }
+    }
+    const ip = targetIp || parsedHost;
+    if (!ip) {
+      return { ok: false, error: 'Invalid Smart TV IP or DIAL URL.' };
+    }
     tv = await probeDialLocation(ip, applicationUrl ? `${applicationUrl.replace(/\/apps\/?$/, '')}/ssdp/device-desc.xml` : '');
     if (!tv) {
       tv = {
@@ -557,26 +578,29 @@ async function openYoutubeOnTv({ targetIp, applicationUrl, videoQuery, videoId }
   );
 
   for (const endpoint of dialEndpoints) {
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 3500);
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-        body: launchQuery,
-        signal: ctrl.signal,
-      });
-      clearTimeout(timer);
-      if (res.ok || res.status === 201 || res.status === 204) {
-        return {
-          ok: true,
-          methodUsed: `DIAL (${endpoint})`,
-          tv,
-          message: `YouTube launch signal accepted by ${tv.friendlyName} (${tv.ip}).`,
-        };
+    const bodies = launchQuery ? [launchQuery, ''] : [''];
+    for (const payloadBody of bodies) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 3500);
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          body: payloadBody,
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (res.ok || res.status === 201 || res.status === 204) {
+          return {
+            ok: true,
+            methodUsed: `DIAL (${endpoint})`,
+            tv,
+            message: `YouTube launch signal accepted by ${tv.friendlyName} (${tv.ip}).`,
+          };
+        }
+      } catch {
+        // try next payload/endpoint
       }
-    } catch {
-      // try next endpoint
     }
   }
 
@@ -758,6 +782,10 @@ async function handleOsAction(payload, shell) {
       } else {
         const res = await execBinary('cmd', ['/c', 'start', '', exe], 2500);
         launched = res.ok;
+        if (!launched && (key === 'terminal' || key === 'wt')) {
+          const fallbackRes = await execBinary('cmd', ['/c', 'start', '', 'cmd'], 2500);
+          launched = fallbackRes.ok;
+        }
       }
     } else if (platform === 'darwin') {
       const macAliases = {
