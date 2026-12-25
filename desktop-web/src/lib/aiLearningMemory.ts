@@ -430,7 +430,7 @@ export function generateOfflineBrainReply(params: {
     }
   }
 
-  if (diags.length > 0 || /\b(error|errors|fix|heal|autofix|auto-fix|sync|bug|fail)\b/i.test(prompt || '')) {
+  if (diags.length > 0 || /\b(error|errors|fix|heal|autofix|auto-fix|sync|bug|fail)\b/i.test(params.prompt || '')) {
     lines.push('');
     lines.push(
       diags.length > 0

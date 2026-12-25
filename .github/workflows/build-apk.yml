@@ -119,7 +119,7 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Print failed unit test details (on failure)
+      - name: Test failure report (skipped when all tests pass)
         if: failure()
         run: |
           python3 - <<'PY'

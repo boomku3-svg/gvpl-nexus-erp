@@ -48,14 +48,18 @@ export function collectionToModuleKey(collectionName: string): string | null {
       return 'account_master';
     case 'store_transactions':
     case 'gate_audit':
+    case 'gate_and_audit_records':
       return 'store';
     case 'prcs':
     case 'outsource_challans':
     case 'process_logs':
     case 'tool_assets':
+    case 'tooling_assets':
       return 'production';
     case 'qc_records':
     case 'qa_compliance':
+    case 'qa_compliance_records':
+    case 'capa_records':
     case 'valve_serials':
     case 'ibr_mtcs':
     case 'ibr_logs':
@@ -67,11 +71,13 @@ export function collectionToModuleKey(collectionName: string): string | null {
     case 'sales_docs':
     case 'dispatches':
     case 'crm_service':
+    case 'crm_and_service_records':
       return 'sales';
     case 'finance_vouchers':
     case 'shift_attendance':
     case 'factory_expenses':
     case 'banking_compliance':
+    case 'banking_compliance_records':
       return 'finance_payroll';
     default:
       return null;
