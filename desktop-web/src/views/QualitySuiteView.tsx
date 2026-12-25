@@ -560,7 +560,6 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             FIRESTORE_COLLECTIONS.PRCS,
             matchedPrc.id,
             {
-              ...matchedPrc,
               rejectedQty: restoredRej,
               stageStockQty: restoredStageStock,
             },

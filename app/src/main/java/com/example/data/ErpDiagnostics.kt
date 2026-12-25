@@ -7,9 +7,9 @@ object ErpDiagnostics {
     private fun norm(v: String?): String = v.orEmpty().trim().lowercase()
 
     fun collectionToModuleKey(collectionName: String): String? = when (collectionName.trim().lowercase()) {
-        "purchase_orders" -> "purchase"
+        "purchase_orders", "vendor_rates" -> "purchase"
         "items", "bom_definitions" -> "item_master"
-        "parties", "vendor_rates" -> "account_master"
+        "parties" -> "account_master"
         "store_transactions", "gate_and_audit_records" -> "store"
         "prcs", "outsource_challans", "process_logs", "tooling_assets" -> "production"
         "qc_records",
@@ -23,6 +23,7 @@ object ErpDiagnostics {
         "ibr_orders" -> "quality"
         "machine_downtime" -> "maintenance"
         "sales_docs", "dispatches", "crm_and_service_records" -> "sales"
+        "payroll_records",
         "finance_vouchers",
         "shift_attendance",
         "factory_expenses",
@@ -38,8 +39,10 @@ object ErpDiagnostics {
         if (!GvplUserCatalog.hasAnyWriteAccess(session.member, session.isAdmin)) return false
         if (issue.patches.isEmpty()) return false
         return issue.patches.all { patch ->
-            val mod = collectionToModuleKey(patch.collectionName) ?: return@all false
-            GvplUserCatalog.canPerformModuleAction(session.member, session.isAdmin, mod, 'W')
+            val col = patch.collectionName.trim().lowercase()
+            if (col == "process_logs") return@all false
+            val mod = collectionToModuleKey(col) ?: return@all false
+            GvplUserCatalog.canPerformModuleAction(session.member, session.isAdmin, mod, 'M')
         }
     }
 

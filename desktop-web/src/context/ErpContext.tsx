@@ -1512,6 +1512,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
+  const syncErrorsRef = useRef<Record<string, string>>({});
+  syncErrorsRef.current = syncErrors;
   const [pendingWriteCollections, setPendingWriteCollections] = useState<Record<string, number>>({});
   const [fromCacheCollections, setFromCacheCollections] = useState<Record<string, boolean>>({});
   const [sanitizedCollections, setSanitizedCollections] = useState<Record<string, number>>({});
@@ -1525,6 +1527,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const forceResyncInFlightRef = useRef(false);
+  const lastResumeSyncAtRef = useRef<number>(0);
+  const fyUserSelectedRef = useRef<boolean>(false);
+  const autoRolledTargetFyRef = useRef<string | null>(null);
+  const resyncAllRef = useRef<(manual?: boolean) => Promise<void>>(async () => {});
   const collectionsWithoutUpdatedAtRef = useRef<Set<string>>(new Set());
   const updatedAtProbeAttemptedRef = useRef<Set<string>>(new Set());
   const offlineGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1619,6 +1625,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pushErpToast(text, tone);
   }, []);
 
+  const setFinancialYearUser = useCallback((fy: string) => {
+    const cleanFy = fy.trim();
+    if (!cleanFy) return;
+    fyUserSelectedRef.current = true;
+    setFinancialYear(cleanFy);
+  }, []);
+
   const requestFinancialYearChange = useCallback(
     async (targetFy: string): Promise<boolean> => {
       const cleanFy = targetFy.trim();
@@ -1636,6 +1649,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tone: cleanFy !== calFy ? 'warning' : 'primary',
       });
       if (!ok) return false;
+      fyUserSelectedRef.current = true;
       setFinancialYear(cleanFy);
       notify(`Switched view to FY ${cleanFy} (Masters & Stock remain safe).`, 'info');
       return true;
@@ -2085,19 +2099,33 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
               if (
                 useOrderBy &&
-                snap.docs.length === 0 &&
                 !snap.metadata.fromCache &&
                 !updatedAtProbeAttemptedRef.current.has(colName)
               ) {
-                updatedAtProbeAttemptedRef.current.add(colName);
-                void getDocs(query(wsCol(db, colName), limit(1)))
-                  .then((probe) => {
-                    if (!probe.empty && !collectionsWithoutUpdatedAtRef.current.has(colName)) {
-                      collectionsWithoutUpdatedAtRef.current.add(colName);
-                      attachColListener(false);
-                    }
-                  })
-                  .catch(() => {});
+                if (snap.docs.length === 0) {
+                  updatedAtProbeAttemptedRef.current.add(colName);
+                  void getDocs(query(wsCol(db, colName), limit(1)))
+                    .then((probe) => {
+                      if (!probe.empty && !collectionsWithoutUpdatedAtRef.current.has(colName)) {
+                        collectionsWithoutUpdatedAtRef.current.add(colName);
+                        attachColListener(false);
+                      }
+                    })
+                    .catch(() => {});
+                } else if (snap.docs.length < winLimit) {
+                  updatedAtProbeAttemptedRef.current.add(colName);
+                  serverCountRequestedRef.current.add(colName);
+                  void getCountFromServer(wsCol(db, colName))
+                    .then((countSnap) => {
+                      const c = countSnap.data().count;
+                      collectionServerCountRef.current[colName] = c;
+                      if (c > snap.docs.length && !collectionsWithoutUpdatedAtRef.current.has(colName)) {
+                        collectionsWithoutUpdatedAtRef.current.add(colName);
+                        attachColListener(false);
+                      }
+                    })
+                    .catch(() => {});
+                }
               }
               collectionLiveTailRef.current[colName] = normalized;
               if (!(collectionPagedHistoryRef.current[colName]?.length)) {
@@ -2483,22 +2511,39 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateDoc(ref, { online, lastSeenText: nowDisplayTime(), updatedAt: serverTimestamp() }).catch(() => {});
     };
     const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') markOnline(true);
+      if (document.visibilityState === 'visible') {
+        markOnline(true);
+        const now = Date.now();
+        if (!isDeviceOffline && now - lastResumeSyncAtRef.current > 20_000) {
+          lastResumeSyncAtRef.current = now;
+          const erroredCols = Object.keys(syncErrorsRef.current);
+          erroredCols.forEach((col) => listenerReattachRef.current[col]?.());
+          void resyncAllRef.current(false);
+        }
+      }
+    };
+    const onOnlineResume = () => {
+      markOnline(true);
+      lastResumeSyncAtRef.current = Date.now();
+      Object.keys(syncErrorsRef.current).forEach((col) => listenerReattachRef.current[col]?.());
+      void resyncAllRef.current(false);
     };
     const onPageHide = () => {
       markOnline(false);
     };
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('online', onOnlineResume);
     window.addEventListener('pagehide', onPageHide);
     const timer = window.setInterval(() => markOnline(true), 90000);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('online', onOnlineResume);
       window.removeEventListener('pagehide', onPageHide);
     };
-  }, [handles, user, accessStatus]);
+  }, [handles, user, accessStatus, isDeviceOffline]);
 
   const currentMember = useMemo(
     () => members.find((m) => m.uid === user?.uid || m.id === user?.uid) || null,
@@ -2509,6 +2554,37 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => isBootstrappedAdminUser(user) || (currentMember?.active === true && currentMember?.role === 'admin'),
     [user, currentMember]
   );
+
+  // Align PC Financial Year cleanly with Workspace FY rollover (unless manually overridden by user)
+  useEffect(() => {
+    if (!handles || !user || accessStatus !== 'ACTIVE' || !workspace?.financialYear) return;
+    const wsFy = workspace.financialYear.trim();
+    if (!wsFy) return;
+    if (wsFy < currentIndianFy && isAdmin && autoRolledTargetFyRef.current !== currentIndianFy) {
+      autoRolledTargetFyRef.current = currentIndianFy;
+      if (!fyUserSelectedRef.current) setFinancialYear(currentIndianFy);
+      void updateDoc(wsDoc(handles.db), {
+        financialYear: currentIndianFy,
+        updatedAt: serverTimestamp(),
+      })
+        .then(() =>
+          writeAudit(
+            handles.db,
+            user,
+            'Configuration',
+            'SETTINGS',
+            `FY ${currentIndianFy}`,
+            `Automatic April 1 FY rollover from ${wsFy} to ${currentIndianFy}`
+          )
+        )
+        .catch(() => {});
+    } else if (!fyUserSelectedRef.current) {
+      const targetFy = wsFy < currentIndianFy ? currentIndianFy : wsFy;
+      if (targetFy && targetFy !== financialYear) {
+        setFinancialYear(targetFy);
+      }
+    }
+  }, [handles, user, accessStatus, workspace?.financialYear, currentIndianFy, isAdmin, financialYear]);
 
   // Admin-only listener for ai_config/admin_key so non-admin staff never trigger PERMISSION_DENIED
   useEffect(() => {
@@ -2814,7 +2890,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         prev[colName] ? { ...prev, [colName]: { ...prev[colName], isLoadingMore: true } } : prev
       );
       try {
-        const pageQ = supportsSingleFieldOrderByUpdatedAt(colName)
+        const useOrderBy =
+          supportsSingleFieldOrderByUpdatedAt(colName) && !collectionsWithoutUpdatedAtRef.current.has(colName);
+        const pageQ = useOrderBy
           ? query(wsCol(handles.db, colName), orderBy('updatedAt', 'desc'), startAfter(cursor), limit(HYPERSCALE_LIMITS.PAGE_SIZE))
           : query(wsCol(handles.db, colName), startAfter(cursor), limit(HYPERSCALE_LIMITS.PAGE_SIZE));
         const snap = await getDocs(pageQ);
@@ -3055,7 +3133,19 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const fallbackRes = await getDocsFromServer(query(wsCol(handles.db, c), limit(lim)));
             if (!fallbackRes.empty) {
               collectionsWithoutUpdatedAtRef.current.add(c);
+              listenerReattachRef.current[c]?.();
               res = fallbackRes;
+            }
+          } else if (useOrderBy && res.size < lim) {
+            const agg = await getCountFromServer(wsCol(handles.db, c)).catch(() => null);
+            const cCount = agg?.data()?.count;
+            if (typeof cCount === 'number') {
+              collectionServerCountRef.current[c] = cCount;
+              if (cCount > res.size) {
+                collectionsWithoutUpdatedAtRef.current.add(c);
+                listenerReattachRef.current[c]?.();
+                res = await getDocsFromServer(query(wsCol(handles.db, c), limit(lim)));
+              }
             }
           }
           return res;
@@ -3115,6 +3205,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       forceResyncInFlightRef.current = false;
     }
   };
+  resyncAllRef.current = resyncAll;
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -4440,6 +4531,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           canPerformModuleAction(currentMember, isAdmin, 'Production', 'W')
         : collectionName === FIRESTORE_COLLECTIONS.PRCS && id
         ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'M') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'W') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'D')
@@ -6104,33 +6198,57 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const applyAutoFixBatch = async (issues: DiagnosticIssue[]): Promise<number> => {
     if (!handles || !user || !canWrite) return 0;
     const selected = issues.filter((i) => i.autoFixable && i.patches.length > 0);
-    const fixable = selected.filter((i) => canApplyDiagnosticIssue(i, isAdmin, canWrite, canWriteModule));
+    const fixable = selected.filter((i) => canApplyDiagnosticIssue(i, isAdmin, canWrite, canWriteModule, canModifyModule));
     if (fixable.length === 0) {
       if (selected.length > 0) {
-        notify('Permission denied: You lack write access for the module(s) in the selected fix(es).', 'error');
+        notify('Permission denied: You lack modify access for the module(s) in the selected fix(es).', 'error');
       }
       return 0;
     }
-    const allPatches = fixable.flatMap((i) =>
+    const taggedPatches = fixable.flatMap((i) =>
       i.patches.map((p) => ({
-        ...p,
-        fields: sanitizePatchFields(p.fields),
-        previousFields: sanitizePatchFields(p.previousFields),
+        issueId: i.id,
+        patch: {
+          ...p,
+          fields: sanitizePatchFields(p.fields),
+          previousFields: sanitizePatchFields(p.previousFields),
+        },
       }))
     );
     try {
+      const appliedEntries: typeof taggedPatches = [];
+      let failedCount = 0;
       const CHUNK_SIZE = 350;
-      for (let i = 0; i < allPatches.length; i += CHUNK_SIZE) {
+      for (let i = 0; i < taggedPatches.length; i += CHUNK_SIZE) {
         const batch = writeBatch(handles.db);
-        const chunk = allPatches.slice(i, i + CHUNK_SIZE);
-        for (const patch of chunk) {
-          const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
-          batch.update(ref, { ...patch.fields, updatedAt: serverTimestamp() });
+        const chunk = taggedPatches.slice(i, i + CHUNK_SIZE);
+        for (const entry of chunk) {
+          const ref = doc(wsCol(handles.db, entry.patch.collectionName), entry.patch.docId);
+          batch.update(ref, { ...entry.patch.fields, updatedAt: serverTimestamp() });
         }
-        await batch.commit();
+        try {
+          await batch.commit();
+          appliedEntries.push(...chunk);
+        } catch {
+          for (const entry of chunk) {
+            try {
+              const ref = doc(wsCol(handles.db, entry.patch.collectionName), entry.patch.docId);
+              await updateDoc(ref, { ...entry.patch.fields, updatedAt: serverTimestamp() });
+              appliedEntries.push(entry);
+            } catch {
+              failedCount += 1;
+            }
+          }
+        }
       }
+      const failedIssueIds = new Set(
+        taggedPatches.filter((e) => !appliedEntries.includes(e)).map((e) => e.issueId)
+      );
+      const appliedIssues = fixable.filter((i) => !failedIssueIds.has(i.id));
+      const appliedPatches = appliedEntries.map((e) => e.patch);
+
       let removedLegacy = false;
-      for (const patch of allPatches) {
+      for (const patch of appliedPatches) {
         if (legacyPatchQueueRef.current.delete(`${patch.collectionName}:${patch.docId}`)) {
           removedLegacy = true;
         }
@@ -6138,22 +6256,34 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (removedLegacy) {
         setLegacyPatchVersion((v) => v + 1);
       }
-      persistAutoFixUndo({
-        appliedAt: nowDisplayTime(),
-        issueCount: fixable.length,
-        summary: fixable.map((i) => i.title).slice(0, 3).join('; '),
-        patches: allPatches,
-      });
+      if (appliedPatches.length === 0) {
+        notify('Auto-Fix could not update any selected record (locked, missing, or blocked by rules).', 'error');
+        return 0;
+      }
+      const undoablePatches = appliedPatches.filter((p) => Object.keys(p.previousFields).length > 0);
+      if (undoablePatches.length > 0) {
+        persistAutoFixUndo({
+          appliedAt: nowDisplayTime(),
+          issueCount: appliedIssues.length,
+          summary: appliedIssues.map((i) => i.title).slice(0, 3).join('; '),
+          patches: undoablePatches,
+        });
+      }
       await writeAudit(
         handles.db,
         user,
         'AI Auto-Fix',
         'UPDATE',
-        `${fixable.length} fixes`,
-        `Applied ${allPatches.length} repairs: ${fixable.map((i) => i.title).slice(0, 3).join(', ')}`
+        `${appliedIssues.length} fixes`,
+        `Applied ${appliedPatches.length} repairs (${failedCount} skipped): ${appliedIssues.map((i) => i.title).slice(0, 3).join(', ')}`
       );
-      notify(`Applied ${fixable.length} Auto-Fix repair(s) atomically to GVPL Cloud.`, 'success');
-      return fixable.length;
+      notify(
+        failedCount > 0
+          ? `Applied ${appliedIssues.length} Auto-Fix repair(s) (${failedCount} patch(es) skipped).`
+          : `Applied ${appliedIssues.length} Auto-Fix repair(s) atomically to GVPL Cloud.`,
+        failedCount > 0 ? 'info' : 'success'
+      );
+      return appliedIssues.length;
     } catch (err) {
       const msg = formatCloudError(err, 'Failed to apply Auto-Fix repairs.');
       notify(msg, 'error');
@@ -6175,6 +6305,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let fixedIssues = 0;
     let repairedLegacyDocs = 0;
     let retriedCollections = 0;
+    let hasUndoableChanges = false;
+    let failedPatches = 0;
 
     try {
       const erroredCols = Object.keys(syncErrors);
@@ -6207,61 +6339,92 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         [...healthIssues, ...legacyIssues],
         isAdmin,
         canWrite,
-        canWriteModule
+        canWriteModule,
+        canModifyModule
       );
 
       if (safeToApply.length > 0 && canWrite && !isDeviceOffline) {
-        const allPatches = safeToApply.flatMap((issue) =>
+        const taggedPatches = safeToApply.flatMap((issue) =>
           issue.patches.map((p) => ({
-            ...p,
-            fields: sanitizePatchFields(p.fields),
-            previousFields: sanitizePatchFields(p.previousFields),
+            issueId: issue.id,
+            patch: {
+              ...p,
+              fields: sanitizePatchFields(p.fields),
+              previousFields: sanitizePatchFields(p.previousFields),
+            },
           }))
         );
+        const appliedEntries: typeof taggedPatches = [];
         const CHUNK_SIZE = 350;
-        for (let i = 0; i < allPatches.length; i += CHUNK_SIZE) {
+        for (let i = 0; i < taggedPatches.length; i += CHUNK_SIZE) {
           const batch = writeBatch(handles.db);
-          const chunk = allPatches.slice(i, i + CHUNK_SIZE);
-          for (const patch of chunk) {
-            const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
-            batch.update(ref, { ...patch.fields, updatedAt: serverTimestamp() });
+          const chunk = taggedPatches.slice(i, i + CHUNK_SIZE);
+          for (const entry of chunk) {
+            const ref = doc(wsCol(handles.db, entry.patch.collectionName), entry.patch.docId);
+            batch.update(ref, { ...entry.patch.fields, updatedAt: serverTimestamp() });
           }
-          await batch.commit();
-        }
-        let legacyCleared = false;
-        for (const issue of safeToApply) {
-          if (issue.source === 'LEGACY_SCHEMA') repairedLegacyDocs += 1;
-          for (const patch of issue.patches) {
-            if (legacyPatchQueueRef.current.delete(`${patch.collectionName}:${patch.docId}`)) {
-              legacyCleared = true;
+          try {
+            await batch.commit();
+            appliedEntries.push(...chunk);
+          } catch {
+            for (const entry of chunk) {
+              try {
+                const ref = doc(wsCol(handles.db, entry.patch.collectionName), entry.patch.docId);
+                await updateDoc(ref, { ...entry.patch.fields, updatedAt: serverTimestamp() });
+                appliedEntries.push(entry);
+              } catch {
+                failedPatches += 1;
+              }
             }
+          }
+        }
+        const failedIssueIds = new Set(
+          taggedPatches.filter((e) => !appliedEntries.includes(e)).map((e) => e.issueId)
+        );
+        const appliedIssues = safeToApply.filter((i) => !failedIssueIds.has(i.id));
+        const appliedPatches = appliedEntries.map((e) => e.patch);
+
+        let legacyCleared = false;
+        for (const issue of appliedIssues) {
+          if (issue.source === 'LEGACY_SCHEMA') repairedLegacyDocs += 1;
+        }
+        for (const patch of appliedPatches) {
+          if (legacyPatchQueueRef.current.delete(`${patch.collectionName}:${patch.docId}`)) {
+            legacyCleared = true;
           }
         }
         if (legacyCleared) {
           setLegacyPatchVersion((v) => v + 1);
         }
-        fixedIssues = safeToApply.length;
-        const undoSummary = safeToApply.map((i) => i.title).slice(0, 3).join('; ');
-        persistAutoFixUndo({
-          appliedAt: nowDisplayTime(),
-          issueCount: fixedIssues,
-          summary: undoSummary,
-          patches: allPatches,
-        });
-        await writeAudit(
-          handles.db,
-          user,
-          'AI Auto-Fix (Self-Heal)',
-          'UPDATE',
-          `${fixedIssues} self-healed`,
-          `[${trigger}] Fixed ${fixedIssues} issue(s) (${repairedLegacyDocs} legacy doc(s), ${retriedCollections} listener retries): ${undoSummary}`
-        );
+        fixedIssues = appliedIssues.length;
+        if (appliedPatches.length > 0) {
+          const undoSummary = appliedIssues.map((i) => i.title).slice(0, 3).join('; ');
+          const undoablePatches = appliedPatches.filter((p) => Object.keys(p.previousFields).length > 0);
+          hasUndoableChanges = undoablePatches.length > 0;
+          if (hasUndoableChanges) {
+            persistAutoFixUndo({
+              appliedAt: nowDisplayTime(),
+              issueCount: fixedIssues,
+              summary: undoSummary,
+              patches: undoablePatches,
+            });
+          }
+          await writeAudit(
+            handles.db,
+            user,
+            'AI Auto-Fix (Self-Heal)',
+            'UPDATE',
+            `${fixedIssues} self-healed`,
+            `[${trigger}] Fixed ${fixedIssues} issue(s) (${repairedLegacyDocs} legacy doc(s), ${retriedCollections} listener retries, ${failedPatches} skipped): ${undoSummary}`
+          );
+        }
       }
 
       const parts: string[] = [];
       if (fixedIssues > 0) parts.push(`${fixedIssues} safe fix(es) applied`);
       if (repairedLegacyDocs > 0) parts.push(`${repairedLegacyDocs} legacy doc(s) normalized`);
       if (retriedCollections > 0) parts.push(`${retriedCollections} failed stream(s) retried`);
+      if (failedPatches > 0) parts.push(`${failedPatches} skipped`);
       const summary = parts.length > 0 ? parts.join(' • ') : 'Workspace healthy — no safe auto-repairs needed.';
 
       setSelfHealActivity((prev) =>
@@ -6274,8 +6437,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             repairedLegacyDocs,
             retriedCollections,
             summary,
-            canUndo: fixedIssues > 0,
-            status: fixedIssues > 0 || retriedCollections > 0 ? 'APPLIED' : 'NO_ISSUES',
+            canUndo: hasUndoableChanges,
+            status: failedPatches > 0 ? 'PARTIAL' : fixedIssues > 0 || retriedCollections > 0 ? 'APPLIED' : 'NO_ISSUES',
           })
         )
       );
@@ -6283,10 +6446,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (fixedIssues > 0) {
         setLastSelfHealSummary(summary);
         if (!silent) {
-          notify(`AI Self-Heal: ${summary} (Undo available).`, 'success');
+          notify(hasUndoableChanges ? `AI Self-Heal: ${summary} (Undo available).` : `AI Self-Heal: ${summary}.`, 'success');
         }
       } else if (!silent) {
-        notify(summary, retriedCollections > 0 ? 'info' : 'success');
+        notify(summary, retriedCollections > 0 || failedPatches > 0 ? 'info' : 'success');
       }
       return { fixedIssues, repairedLegacyDocs, retriedCollections, summary };
     } catch (err) {
@@ -6301,7 +6464,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             repairedLegacyDocs,
             retriedCollections,
             summary: msg,
-            canUndo: fixedIssues > 0,
+            canUndo: hasUndoableChanges,
             status: 'PARTIAL',
           })
         )
@@ -6335,7 +6498,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         [...healthIssues, ...legacyIssues],
         isAdmin,
         canWrite,
-        canWriteModule
+        canWriteModule,
+        canModifyModule
       );
       if (
         canRunAutonomousHealSweep({
@@ -6368,33 +6532,61 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const undoLastAutoFix = async (): Promise<number> => {
     if (!handles || !user || !canWrite || !lastAutoFixUndo) return 0;
+    const rollbackPatches = lastAutoFixUndo.patches.filter(
+      (p) => Object.keys(sanitizePatchFields(p.previousFields)).length > 0
+    );
+    if (rollbackPatches.length === 0) {
+      persistAutoFixUndo(null);
+      setLastSelfHealSummary(null);
+      notify('No field-level rollback data exists for this repair.', 'info');
+      return 0;
+    }
     const canUndoAll =
       isAdmin ||
-      lastAutoFixUndo.patches.every((p) => {
-        const mod = diagnosticCollectionToModuleKey(p.collectionName);
-        return mod !== null && canWriteModule(mod);
+      rollbackPatches.every((p) => {
+        const col = (p.collectionName || '').trim().toLowerCase();
+        if (col === 'process_logs') return false;
+        const mod = diagnosticCollectionToModuleKey(col);
+        return mod !== null && canModifyModule(mod);
       });
     if (!canUndoAll) {
-      notify('Permission denied: Admin or module write access required to undo this Auto-Fix.', 'error');
+      notify('Permission denied: Admin or module modify access required to undo this Auto-Fix.', 'error');
       return 0;
     }
     try {
+      let revertedCount = 0;
       const CHUNK_SIZE = 350;
-      for (let i = 0; i < lastAutoFixUndo.patches.length; i += CHUNK_SIZE) {
+      for (let i = 0; i < rollbackPatches.length; i += CHUNK_SIZE) {
         const batch = writeBatch(handles.db);
-        const chunk = lastAutoFixUndo.patches.slice(i, i + CHUNK_SIZE);
+        const chunk = rollbackPatches.slice(i, i + CHUNK_SIZE);
         for (const patch of chunk) {
+          const prevFields = sanitizePatchFields(patch.previousFields);
+          if (Object.keys(prevFields).length === 0) continue;
           const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
-          batch.update(ref, { ...sanitizePatchFields(patch.previousFields), updatedAt: serverTimestamp() });
+          batch.update(ref, { ...prevFields, updatedAt: serverTimestamp() });
         }
-        await batch.commit();
+        try {
+          await batch.commit();
+          revertedCount += chunk.length;
+        } catch {
+          for (const patch of chunk) {
+            const prevFields = sanitizePatchFields(patch.previousFields);
+            if (Object.keys(prevFields).length === 0) continue;
+            try {
+              const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
+              await updateDoc(ref, { ...prevFields, updatedAt: serverTimestamp() });
+              revertedCount += 1;
+            } catch {
+              // ignore deleted/locked doc during rollback
+            }
+          }
+        }
       }
-      const count = lastAutoFixUndo.patches.length;
-      await writeAudit(handles.db, user, 'AI Auto-Fix', 'UPDATE', 'UNDO', `Rolled back ${count} Auto-Fix field(s)`);
+      await writeAudit(handles.db, user, 'AI Auto-Fix', 'UPDATE', 'UNDO', `Rolled back ${revertedCount} Auto-Fix field(s)`);
       persistAutoFixUndo(null);
       setLastSelfHealSummary(null);
-      notify(`Reverted ${count} Auto-Fix change(s).`, 'info');
-      return count;
+      notify(`Reverted ${revertedCount} Auto-Fix change(s).`, 'info');
+      return revertedCount;
     } catch (err) {
       const msg = formatCloudError(err, 'Failed to undo Auto-Fix.');
       notify(msg, 'error');
@@ -8286,7 +8478,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     permissionTargetKey,
     setPermissionTargetKey,
     financialYear,
-    setFinancialYear,
+    setFinancialYear: setFinancialYearUser,
     requestFinancialYearChange,
     confirmAction,
     availableFinancialYears,

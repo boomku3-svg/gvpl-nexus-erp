@@ -324,11 +324,21 @@ class AiAgentAndAutoFixTest {
         )
         assertEquals(listOf("legacy-purchase_orders-po9", "store-safe"), selectedAdmin.map { it.id })
 
-        val selectedStoreOnly = ErpDiagnostics.selectSafeAutoHealIssues(
+        val selectedStoreWriteOnly = ErpDiagnostics.selectSafeAutoHealIssues(
             builtLegacy + storeSafeIssue + unsafeIssue,
             storeOnlySession()
         )
-        assertEquals(listOf("store-safe"), selectedStoreOnly.map { it.id })
+        assertEquals(emptyList<String>(), selectedStoreWriteOnly.map { it.id })
+
+        val storeBase = storeOnlySession()
+        val storeModify = storeBase.copy(
+            member = storeBase.member?.copy(permissions = mapOf("_granular" to "1", "Store" to "RWM"))
+        )
+        val selectedStoreModify = ErpDiagnostics.selectSafeAutoHealIssues(
+            builtLegacy + storeSafeIssue + unsafeIssue,
+            storeModify
+        )
+        assertEquals(listOf("store-safe"), selectedStoreModify.map { it.id })
 
         assertFalse(
             ErpDiagnostics.canRunAutonomousHealSweep(

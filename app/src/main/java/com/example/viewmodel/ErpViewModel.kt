@@ -703,10 +703,10 @@ class ErpViewModel(
             if (fsError == null && error is CancellationException) throw error
             emit(null)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+        .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     val sharedAiConfig: StateFlow<SharedAiConfig?> = repository.observeSharedAiConfig()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+        .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     // Admin-only shared API key vault (never observed for non-admin staff to avoid PERMISSION_DENIED)
     val adminSharedAiKey: StateFlow<String> = _session
@@ -984,7 +984,7 @@ class ErpViewModel(
             .map { it.docId }
             .toSet()
         if (hiddenIds.isEmpty()) list else list.filter { idOf(it) !in hiddenIds }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun clearPendingDeletes() {
         pendingDeleteJobs.values.forEach { it.cancel() }
@@ -1263,7 +1263,7 @@ class ErpViewModel(
         else list.filter { keepPredicate(it) || FinancialYearHelper.belongsToFy(fy, docNoOf(it), dateOf(it)) }
     }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // Financial Year scoped transactional views (Masters & live stockQty remain persistent across all years)
     val purchaseDocs: StateFlow<List<PurchaseDocRecord>> = allPurchaseDocs.filterByFy({ it.docNo }, { it.docDate })
@@ -1328,7 +1328,7 @@ class ErpViewModel(
         FinancialYearHelper.buildAvailableFys(pairs, ws?.financialYear)
     }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ErpConstants.FINANCIAL_YEARS)
+        .stateIn(viewModelScope, SharingStarted.Lazily, ErpConstants.FINANCIAL_YEARS)
 
     private val _lowStockMultiplier = MutableStateFlow(1.0f)
     fun setLowStockMultiplier(value: Float) {
@@ -1581,7 +1581,7 @@ class ErpViewModel(
         )
     }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardKpis())
+        .stateIn(viewModelScope, SharingStarted.Lazily, DashboardKpis())
 
     // AI Settings, Dual-Key Resolution, Integrity & Auto-Fix
     val aiSettings: StateFlow<AiSettingsState> = aiRepository.settingsFlow
@@ -1749,7 +1749,7 @@ class ErpViewModel(
             ibrLogs = ibr.second,
             ibrMoves = ibr.third
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WorkspaceIntegritySnapshot())
+    }.stateIn(viewModelScope, SharingStarted.Lazily, WorkspaceIntegritySnapshot())
 
     val diagnosticIssues: StateFlow<List<DiagnosticIssue>> = combine(
         integritySnapshot,
@@ -1757,7 +1757,7 @@ class ErpViewModel(
         _session
     ) { snap, legacyPatches, _ ->
         ErpDiagnostics.scanErpHealth(snap) + ErpDiagnostics.buildLegacyDiagnosticIssues(legacyPatches, 50)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
         viewModelScope.launch {
@@ -3112,10 +3112,16 @@ class ErpViewModel(
 
     fun deleteTeamMessage(msg: TeamMessageRecord) {
         if (msg.id.isBlank()) return
-        scheduleDeferredDelete("team_messages", msg.id, msg.messageText.take(28).ifBlank { "Team message" }) {
+        val label = msg.messageText.take(28).ifBlank { "Team message" }
+        scheduleDeferredDelete("team_messages", msg.id, label) {
             repository.deleteTeamMessage(msg.id).fold(
-                onSuccess = { showMessage("Message deleted") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("team_messages", msg.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "team_messages"))
+                }
             )
         }
     }
@@ -5718,10 +5724,11 @@ class ErpViewModel(
                 )
         }
         val alreadyReviewed = existingMatch != null
-        if (alreadyReviewed) {
+        if (alreadyReviewed && !adminOverride) {
             showMessage("Rejection Review ${qc.reportNo} is already completed and locked. Use Retry Action only if downstream consequences failed.")
             return
         }
+        val editId = existingMatch?.id ?: qc.id
         val maxAvailable = if (sourceDocId.isNotBlank()) {
             val origQty = when (sourceType.uppercase()) {
                 "MANUFACTURING" -> allProcessLogs.value.firstOrNull { it.id == sourceDocId }?.rejectedQty ?: 0.0
@@ -5735,7 +5742,7 @@ class ErpViewModel(
                     sourceType = sourceType,
                     refDocNo = qc.refDocNo,
                     reviewedRecords = allQcRecords.value,
-                    excludeReviewId = ""
+                    excludeReviewId = editId
                 )
                 QualityValidation.roundQty((origQty - alreadyRev).coerceAtLeast(0.0))
             } else 0.0
@@ -5748,16 +5755,24 @@ class ErpViewModel(
             reviewQty = qc.inspectedQty,
             maxAvailableQty = maxAvailable,
             existingReviews = allQcRecords.value,
-            editingId = ""
+            editingId = editId
         )
         if (!rejCheck.valid) {
             showMessage(rejCheck.errors.first())
             return
         }
         viewModelScope.launch {
-            val targetDocId = qc.id.ifBlank { null }
-            val recordToSave = qc.copy(subStatus = "REVIEWED", consequenceApplied = false)
+            val targetDocId = editId.ifBlank { null }
+            val preserveAlreadyApplied = adminOverride && existingMatch?.consequenceApplied == true
+            val recordToSave = qc.copy(
+                id = targetDocId.orEmpty(),
+                subStatus = "REVIEWED",
+                consequenceApplied = preserveAlreadyApplied
+            )
             val updates = mapOf(
+                "prcNo" to recordToSave.prcNo,
+                "refDocNo" to recordToSave.refDocNo,
+                "partyName" to recordToSave.partyName,
                 "productName" to recordToSave.productName,
                 "inspectedQty" to recordToSave.inspectedQty,
                 "acceptedQty" to recordToSave.acceptedQty,
@@ -5780,6 +5795,14 @@ class ErpViewModel(
             val savedId = res.getOrNull().orEmpty()
             var nextQc = upsertOptimistic(allQcRecords.value, savedId, recordToSave.copy(id = savedId)) { it.id }
 
+            if (preserveAlreadyApplied) {
+                syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                val ovMsg = "Admin Override: Updated Rejection Review ${recordToSave.reportNo} (${recordToSave.decision}) without duplicating downstream entry."
+                showMessage(ovMsg)
+                repository.recordAuditLog("Quality & NDT", "ADMIN_OVERRIDE", recordToSave.reportNo, ovMsg)
+                return@launch
+            }
+
             val (actionNote, nextPrcsOverride) = executeRejectionDownstream(
                 qc = recordToSave.copy(id = savedId),
                 sourceType = sourceType,
@@ -5793,13 +5816,18 @@ class ErpViewModel(
                 syncItemOperationalCounters(qcRecordsOverride = nextQc)
                 val warnMsg = "${recordToSave.reportNo} saved, but $reason. Tap Retry Downstream in Reviewed list."
                 showMessage(warnMsg)
-                repository.recordAuditLog("Quality & NDT", "UPDATE", recordToSave.reportNo, warnMsg)
+                repository.recordAuditLog("Quality & NDT", if (adminOverride) "ADMIN_OVERRIDE" else "UPDATE", recordToSave.reportNo, warnMsg)
             } else {
                 repository.updateFields("qc_records", savedId, mapOf("consequenceApplied" to true))
                 nextQc = upsertOptimistic(nextQc, savedId, recordToSave.copy(id = savedId, consequenceApplied = true)) { it.id }
                 syncItemOperationalCounters(prcsOverride = nextPrcsOverride, qcRecordsOverride = nextQc)
                 showMessage(actionNote)
-                repository.recordAuditLog("Quality & NDT", "CREATE", recordToSave.reportNo, actionNote)
+                repository.recordAuditLog(
+                    "Quality & NDT",
+                    if (adminOverride) "ADMIN_OVERRIDE" else "CREATE",
+                    recordToSave.reportNo,
+                    if (adminOverride) "Admin override completed: $actionNote" else actionNote
+                )
             }
         }
     }
@@ -6395,8 +6423,14 @@ class ErpViewModel(
                         salesDocsOverride = updatedSalesList,
                         reconcileStockItemNames = affectedItems
                     )
-                    showMessage("Deleted ${dsp.dispatchNo}${if (isDc) " & recalculated FG stock" else ""}")
-                    repository.recordAuditLog("Sales", "DELETE", dsp.dispatchNo, "Deleted ${dsp.dispatchNo} with stock & SO recalculation")
+                    val label = dsp.dispatchNo.ifBlank { dsp.productName }
+                    val deleteStatus = repository.verifyDeleteOnServer("dispatches", dsp.id)
+                    if (deleteStatus == ServerDeleteStatus.VERIFIED_DELETED) {
+                        showMessage("Deleted ${dsp.dispatchNo}${if (isDc) " & recalculated FG stock" else ""} & verified on Cloud.")
+                    } else {
+                        showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    }
+                    repository.recordAuditLog("Sales", "DELETE", dsp.dispatchNo, "Deleted ${dsp.dispatchNo} (${deleteStatus.name}) with stock & SO recalculation")
                 },
                 onFailure = { err ->
                     val role = _session.value.member?.role
@@ -6553,10 +6587,14 @@ class ErpViewModel(
                         if (doc.docType.equals("SALES_ORDER", ignoreCase = true)) {
                             syncItemOperationalCounters(salesDocsOverride = nextSales)
                         }
-                        showMessage("Deleted ${doc.docNo}")
-                        repository.recordAuditLog("Sales", "DELETE", doc.docNo, "Deleted ${doc.docType} ${doc.docNo}")
+                        val label = doc.docNo.ifBlank { doc.customerName }
+                        val deleteStatus = repository.verifyDeleteOnServer("sales_docs", doc.id)
+                        showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                        repository.recordAuditLog("Sales", "DELETE", doc.docNo, "Deleted ${doc.docType} ${doc.docNo} (${deleteStatus.name})")
                     },
-                    onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                    onFailure = { err ->
+                        showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "sales_docs"))
+                    }
                 )
         }
     }
@@ -8966,15 +9004,18 @@ class ErpViewModel(
         scheduleDeferredDelete("shift_attendance", record.id, label) {
             repository.deleteDocument("shift_attendance", record.id).fold(
                 onSuccess = {
-                    showMessage("Deleted attendance entry for $label")
+                    val deleteStatus = repository.verifyDeleteOnServer("shift_attendance", record.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
                     repository.recordAuditLog(
                         module = "Shift Attendance",
                         action = "DELETE",
                         docRef = record.empCode.ifBlank { record.employeeName },
-                        summary = "Deleted ${record.shift} attendance on ${record.attendanceDate}"
+                        summary = "Deleted ${record.shift} attendance on ${record.attendanceDate} (${deleteStatus.name})"
                     )
                 },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "shift_attendance"))
+                }
             )
         }
     }
@@ -9281,19 +9322,35 @@ class ErpViewModel(
             return
         }
         if (record.id.isBlank()) return
-        scheduleDeferredDelete("machine_downtime", record.id, record.logNo.ifBlank { record.machineName }) {
+        val label = record.logNo.ifBlank { record.machineName }
+        scheduleDeferredDelete("machine_downtime", record.id, label) {
             repository.deleteDocument("machine_downtime", record.id)
                 .fold(
                     onSuccess = {
-                        showMessage("Deleted maintenance entry ${record.logNo}")
+                        if (record.recordType == "PM_PLAN" &&
+                            (record.status == "RESOLVED" || record.workflowStage == "COMPLETED") &&
+                            record.linkedGaugeCode.isNotBlank()
+                        ) {
+                            allMachineDowntime.value.filter {
+                                it.id != record.id &&
+                                    it.recordType == "PM_PLAN" &&
+                                    it.workflowStage == "PLANNED" &&
+                                    it.linkedGaugeCode.equals(record.linkedGaugeCode, true) &&
+                                    it.remark.contains(record.logNo, ignoreCase = true)
+                            }.forEach { fm -> repository.deleteDocument("machine_downtime", fm.id) }
+                        }
+                        val deleteStatus = repository.verifyDeleteOnServer("machine_downtime", record.id)
+                        showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
                         repository.recordAuditLog(
                             module = "Maintenance",
                             action = "DELETE",
                             docRef = record.logNo,
-                            summary = "Deleted ${record.recordType} for ${record.machineName}"
+                            summary = "Deleted ${record.recordType} for ${record.machineName} (${deleteStatus.name})"
                         )
                     },
-                    onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                    onFailure = { err ->
+                        showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "machine_downtime"))
+                    }
                 )
         }
     }
@@ -11697,14 +11754,18 @@ class ErpViewModel(
             showMessage("Admin override reason is required to delete locked voucher ${voucher.voucherNo}.")
             return
         }
-        scheduleDeferredDelete("finance_vouchers", voucher.id, voucher.voucherNo.ifBlank { voucher.partyName }) {
+        val label = voucher.voucherNo.ifBlank { voucher.partyName }
+        scheduleDeferredDelete("finance_vouchers", voucher.id, label) {
             repository.deleteDocument("finance_vouchers", voucher.id).fold(
                 onSuccess = {
-                    showMessage("Deleted voucher ${voucher.voucherNo}")
+                    val deleteStatus = repository.verifyDeleteOnServer("finance_vouchers", voucher.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
                     val note = if (overrideReason.isNotBlank()) " | Override: ${overrideReason.trim()}" else ""
-                    repository.recordAuditLog("Accounts & Billing", "DELETE", voucher.voucherNo, "Deleted ${voucher.voucherType}$note")
+                    repository.recordAuditLog("Accounts & Billing", "DELETE", voucher.voucherNo, "Deleted ${voucher.voucherType} (${deleteStatus.name})$note")
                 },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "finance_vouchers"))
+                }
             )
         }
     }
@@ -11795,10 +11856,17 @@ class ErpViewModel(
 
     fun deleteValveSerial(serial: ValveSerialRecord) {
         if (serial.id.isBlank() || !requireModuleAction("Quality & NDT", 'D')) return
-        scheduleDeferredDelete("valve_serials", serial.id, serial.serialNo.ifBlank { serial.prcNo }) {
+        val label = serial.serialNo.ifBlank { serial.prcNo }
+        scheduleDeferredDelete("valve_serials", serial.id, label) {
             repository.deleteDocument("valve_serials", serial.id).fold(
-                onSuccess = { showMessage("Deleted serial ${serial.serialNo}") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("valve_serials", serial.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Quality & MTC", "DELETE", serial.serialNo, "Deleted serial $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "valve_serials"))
+                }
             )
         }
     }
@@ -11844,10 +11912,17 @@ class ErpViewModel(
 
     fun deleteBomDefinition(bom: BomDefinitionRecord) {
         if (bom.id.isBlank() || !requireModuleAction("Item Master", 'D')) return
-        scheduleDeferredDelete("bom_definitions", bom.id, bom.drawingNo.ifBlank { bom.parentItemName }) {
+        val label = bom.drawingNo.ifBlank { bom.parentItemName }
+        scheduleDeferredDelete("bom_definitions", bom.id, label) {
             repository.deleteDocument("bom_definitions", bom.id).fold(
-                onSuccess = { showMessage("Deleted BOM ${bom.drawingNo}") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("bom_definitions", bom.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Item Master", "DELETE", bom.drawingNo, "Deleted BOM $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "bom_definitions"))
+                }
             )
         }
     }
@@ -12000,10 +12075,17 @@ class ErpViewModel(
 
     fun deleteCapaRecord(capa: CapaRecord) {
         if (capa.id.isBlank() || !requireModuleAction("Quality & NDT", 'D')) return
-        scheduleDeferredDelete("capa_records", capa.id, capa.capaNo.ifBlank { capa.customerName }) {
+        val label = capa.capaNo.ifBlank { capa.customerName }
+        scheduleDeferredDelete("capa_records", capa.id, label) {
             repository.deleteDocument("capa_records", capa.id).fold(
-                onSuccess = { showMessage("Deleted CAPA ${capa.capaNo}") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("capa_records", capa.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Quality & NDT", "DELETE", capa.capaNo, "Deleted CAPA $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "capa_records"))
+                }
             )
         }
     }
@@ -12040,10 +12122,17 @@ class ErpViewModel(
         if (rate.id.isBlank()) return
         val hasPurchase = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'D')
         if (!hasPurchase && !requireModuleAction("Production", 'D')) return
-        scheduleDeferredDelete("vendor_rates", rate.id, rate.vendorName.ifBlank { rate.processName }) {
+        val label = rate.vendorName.ifBlank { rate.processName }
+        scheduleDeferredDelete("vendor_rates", rate.id, label) {
             repository.deleteDocument("vendor_rates", rate.id).fold(
-                onSuccess = { showMessage("Deleted rate contract for ${rate.vendorName}") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("vendor_rates", rate.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Purchase", "DELETE", rate.vendorName, "Deleted rate contract $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "vendor_rates"))
+                }
             )
         }
     }
@@ -12162,13 +12251,17 @@ class ErpViewModel(
     fun deleteFactoryExpense(expense: FactoryExpenseRecord) {
         if (!requireModuleAction("Account Master", 'D')) return
         if (expense.id.isBlank()) return
-        scheduleDeferredDelete("factory_expenses", expense.id, expense.expenseNo.ifBlank { expense.category }) {
+        val label = expense.expenseNo.ifBlank { expense.category }
+        scheduleDeferredDelete("factory_expenses", expense.id, label) {
             repository.deleteDocument("factory_expenses", expense.id).fold(
                 onSuccess = {
-                    showMessage("Deleted expense ${expense.expenseNo}")
-                    repository.recordAuditLog("Accounts & Billing", "DELETE", expense.expenseNo, "Deleted factory expense")
+                    val deleteStatus = repository.verifyDeleteOnServer("factory_expenses", expense.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Accounts & Billing", "DELETE", expense.expenseNo, "Deleted factory expense (${deleteStatus.name})")
                 },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "factory_expenses"))
+                }
             )
         }
     }
@@ -12490,10 +12583,17 @@ class ErpViewModel(
             return
         }
         if (rec.id.isBlank()) return
-        scheduleDeferredDelete("payroll_records", rec.id, rec.docNo.ifBlank { rec.employeeName }) {
+        val label = rec.docNo.ifBlank { rec.employeeName }
+        scheduleDeferredDelete("payroll_records", rec.id, label) {
             repository.deleteDocument("payroll_records", rec.id).fold(
-                onSuccess = { showMessage("Deleted ${rec.docNo}") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("payroll_records", rec.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("HR & Payroll", "DELETE", rec.docNo, "Deleted ${rec.recordType} $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "payroll_records"))
+                }
             )
         }
     }
@@ -12693,10 +12793,35 @@ class ErpViewModel(
     fun deleteGateAuditRecord(rec: GateAndAuditRecord) {
         if (rec.id.isBlank()) return
         if (!requireModuleAction("Store", 'D')) return
-        scheduleDeferredDelete("gate_and_audit_records", rec.id, rec.docNo.ifBlank { rec.partyName }) {
+        val label = rec.docNo.ifBlank { rec.partyName }
+        scheduleDeferredDelete("gate_and_audit_records", rec.id, label) {
             repository.deleteDocument("gate_and_audit_records", rec.id).fold(
-                onSuccess = { showMessage("Deleted ${rec.docNo}") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    var nextQc = allQcRecords.value
+                    if (rec.recordType == "SCRAP_REGISTER") {
+                        val rejNo = rec.refDocNo.takeIf { it.startsWith("REJ/", true) }
+                            ?: Regex("REJ/[\\w/-]+", RegexOption.IGNORE_CASE).find(rec.remark)?.value
+                        if (!rejNo.isNullOrBlank()) {
+                            val linked = nextQc.filter {
+                                GvplQualityCatalog.effectiveModule(it) == "REJECTION_REVIEW" &&
+                                    it.consequenceApplied &&
+                                    (it.reportNo.equals(rejNo, true) || it.refDocNo.equals(rejNo, true))
+                            }
+                            linked.forEach { rev ->
+                                repository.updateFields("qc_records", rev.id, mapOf("subStatus" to "PARTIAL_PENDING", "consequenceApplied" to false))
+                            }
+                            val linkedIds = linked.map { it.id }.toSet()
+                            nextQc = nextQc.map { if (it.id in linkedIds) it.copy(subStatus = "PARTIAL_PENDING", consequenceApplied = false) else it }
+                        }
+                    }
+                    syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                    val deleteStatus = repository.verifyDeleteOnServer("gate_and_audit_records", rec.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Store", "DELETE", rec.docNo, "Deleted ${rec.recordType} $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "gate_and_audit_records"))
+                }
             )
         }
     }
@@ -12775,10 +12900,17 @@ class ErpViewModel(
     fun deleteToolingAsset(asset: ToolingAssetRecord) {
         if (!requireModuleAction("Production", 'D')) return
         if (asset.id.isBlank()) return
-        scheduleDeferredDelete("tooling_assets", asset.id, asset.assetCode.ifBlank { asset.assetName }) {
+        val label = asset.assetCode.ifBlank { asset.assetName }
+        scheduleDeferredDelete("tooling_assets", asset.id, label) {
             repository.deleteDocument("tooling_assets", asset.id).fold(
-                onSuccess = { showMessage("Deleted ${asset.assetCode}") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("tooling_assets", asset.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Production", "DELETE", asset.assetCode, "Deleted tooling $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "tooling_assets"))
+                }
             )
         }
     }
@@ -12837,10 +12969,17 @@ class ErpViewModel(
 
     fun deleteQaComplianceRecord(rec: QaComplianceRecord) {
         if (rec.id.isBlank() || !requireModuleAction("Quality & NDT", 'D')) return
-        scheduleDeferredDelete("qa_compliance_records", rec.id, rec.docNo.ifBlank { rec.title }) {
+        val label = rec.docNo.ifBlank { rec.title }
+        scheduleDeferredDelete("qa_compliance_records", rec.id, label) {
             repository.deleteDocument("qa_compliance_records", rec.id).fold(
-                onSuccess = { showMessage("Deleted ${rec.docNo}") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("qa_compliance_records", rec.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("QA Compliance", "DELETE", rec.docNo, "Deleted ${rec.recordType} $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "qa_compliance_records"))
+                }
             )
         }
     }
@@ -12920,10 +13059,17 @@ class ErpViewModel(
             showMessage(delRes.errors.joinToString(" "))
             return
         }
-        scheduleDeferredDelete("crm_and_service_records", rec.id, rec.docNo.ifBlank { rec.customerName }) {
+        val label = rec.docNo.ifBlank { rec.customerName }
+        scheduleDeferredDelete("crm_and_service_records", rec.id, label) {
             repository.deleteDocument("crm_and_service_records", rec.id).fold(
-                onSuccess = { showMessage("Deleted ${rec.docNo}") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("crm_and_service_records", rec.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Sales & CRM", "DELETE", rec.docNo, "Deleted ${rec.recordType} $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "crm_and_service_records"))
+                }
             )
         }
     }
@@ -13012,13 +13158,17 @@ class ErpViewModel(
             showMessage("${rec.docNo} is ${rec.status} and locked. Admin override required to delete.")
             return
         }
-        scheduleDeferredDelete("banking_compliance_records", rec.id, rec.docNo.ifBlank { rec.partyName }) {
+        val label = rec.docNo.ifBlank { rec.partyName }
+        scheduleDeferredDelete("banking_compliance_records", rec.id, label) {
             repository.deleteDocument("banking_compliance_records", rec.id).fold(
                 onSuccess = {
-                    showMessage("Deleted ${rec.docNo}")
-                    repository.recordAuditLog("Banking & TDS", "DELETE", rec.docNo, "Deleted ${rec.recordType}")
+                    val deleteStatus = repository.verifyDeleteOnServer("banking_compliance_records", rec.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Banking & TDS", "DELETE", rec.docNo, "Deleted ${rec.recordType} (${deleteStatus.name})")
                 },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "banking_compliance_records"))
+                }
             )
         }
     }
@@ -13223,13 +13373,17 @@ class ErpViewModel(
             showMessage(guard.reason ?: "MTC cannot be deleted.")
             return
         }
-        scheduleDeferredDelete("ibr_mtcs", mtc.id, "IBR MTC ${mtc.no}") {
+        val label = "IBR MTC ${mtc.no}"
+        scheduleDeferredDelete("ibr_mtcs", mtc.id, label) {
             repository.deleteDocument("ibr_mtcs", mtc.id).fold(
                 onSuccess = {
-                    showMessage("Deleted IBR MTC ${mtc.no}.")
-                    repository.recordAuditLog("Quality -> IBR", "DELETE", mtc.no, "Deleted MTC ${mtc.no}")
+                    val deleteStatus = repository.verifyDeleteOnServer("ibr_mtcs", mtc.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Quality -> IBR", "DELETE", mtc.no, "Deleted MTC ${mtc.no} (${deleteStatus.name})")
                 },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "ibr_mtcs"))
+                }
             )
         }
     }
@@ -13346,7 +13500,8 @@ class ErpViewModel(
     fun deleteIbrLogWithReversal(log: IbrLogRecord) {
         if (log.id.isBlank()) return
         if (!requireModuleAction("Quality & NDT", 'D')) return
-        scheduleDeferredDelete("ibr_logs", log.id, "IBR Log ${log.mtcNo} (${IbrEngine.fmtQty(log.qty)})") {
+        val label = "IBR Log ${log.mtcNo} (${IbrEngine.fmtQty(log.qty)})"
+        scheduleDeferredDelete("ibr_logs", log.id, label) {
             repository.deleteDocument("ibr_logs", log.id).fold(
                 onSuccess = {
                     val mtc = ibrMtcs.value.firstOrNull { it.id == log.mtcId }
@@ -13367,10 +13522,17 @@ class ErpViewModel(
                             )
                         }
                     }
-                    showMessage("Deleted log and restored ${IbrEngine.fmtQty(log.qty)} sets to ${log.mtcNo}.")
-                    repository.recordAuditLog("Quality -> IBR", "DELETE", log.mtcNo, "Reversed ${IbrEngine.fmtQty(log.qty)} sets from log")
+                    val deleteStatus = repository.verifyDeleteOnServer("ibr_logs", log.id)
+                    if (deleteStatus == ServerDeleteStatus.VERIFIED_DELETED) {
+                        showMessage("Deleted log, restored ${IbrEngine.fmtQty(log.qty)} sets to ${log.mtcNo}, & verified on Cloud.")
+                    } else {
+                        showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    }
+                    repository.recordAuditLog("Quality -> IBR", "DELETE", log.mtcNo, "Reversed ${IbrEngine.fmtQty(log.qty)} sets from log (${deleteStatus.name})")
                 },
-                onFailure = { showMessage("Log deletion failed: ${it.localizedMessage}") }
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Log deletion failed", role = _session.value.member?.role, collectionName = "ibr_logs"))
+                }
             )
         }
     }
@@ -13516,10 +13678,17 @@ class ErpViewModel(
     fun deleteIbrOrder(order: IbrOrderRecord) {
         if (order.id.isBlank()) return
         if (!requireModuleAction("Quality & NDT", 'D')) return
-        scheduleDeferredDelete("ibr_orders", order.id, "IBR Order ${order.orderNo}") {
+        val label = "IBR Order ${order.orderNo}"
+        scheduleDeferredDelete("ibr_orders", order.id, label) {
             repository.deleteDocument("ibr_orders", order.id).fold(
-                onSuccess = { showMessage("Deleted IBR Order ${order.orderNo}.") },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onSuccess = {
+                    val deleteStatus = repository.verifyDeleteOnServer("ibr_orders", order.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Quality -> IBR", "DELETE", order.orderNo, "Deleted IBR Order $label (${deleteStatus.name})")
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "ibr_orders"))
+                }
             )
         }
     }
@@ -13527,7 +13696,8 @@ class ErpViewModel(
     fun deleteIbrMove(move: IbrMoveRecord) {
         if (move.id.isBlank()) return
         if (!requireModuleAction("Quality & NDT", 'D')) return
-        scheduleDeferredDelete("ibr_moves", move.id, "IBR Custody ${move.mtcNo}") {
+        val label = "IBR Custody ${move.mtcNo}"
+        scheduleDeferredDelete("ibr_moves", move.id, label) {
             repository.deleteDocument("ibr_moves", move.id).fold(
                 onSuccess = {
                     if (!move.returned) {
@@ -13538,9 +13708,13 @@ class ErpViewModel(
                             repository.updateFields("ibr_mtcs", move.mtcId, mapOf("custodyLocation" to "OFFICE"))
                         }
                     }
-                    showMessage("Deleted custody move for ${move.mtcNo}.")
+                    val deleteStatus = repository.verifyDeleteOnServer("ibr_moves", move.id)
+                    showMessage(CloudSyncParity.formatDeleteStatusMessage(label, deleteStatus))
+                    repository.recordAuditLog("Quality -> IBR", "DELETE", move.mtcNo, "Deleted custody move $label (${deleteStatus.name})")
                 },
-                onFailure = { showMessage("Delete failed: ${it.localizedMessage}") }
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Delete failed", role = _session.value.member?.role, collectionName = "ibr_moves"))
+                }
             )
         }
     }

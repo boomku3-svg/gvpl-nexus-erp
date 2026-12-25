@@ -73,6 +73,7 @@ export function collectionToModuleKey(collectionName: string): string | null {
     case 'crm_service':
     case 'crm_and_service_records':
       return 'sales';
+    case 'payroll_records':
     case 'finance_vouchers':
     case 'shift_attendance':
     case 'factory_expenses':
@@ -98,13 +99,17 @@ export function canApplyDiagnosticIssue(
   issue: DiagnosticIssue,
   isAdmin: boolean,
   canWrite: boolean,
-  canWriteModule: (moduleKey: string) => boolean
+  canWriteModule: (moduleKey: string) => boolean,
+  canModifyModule?: (moduleKey: string) => boolean
 ): boolean {
   if (isAdmin) return true;
   if (!canWrite || issue.patches.length === 0) return false;
+  const permCheck = canModifyModule ?? canWriteModule;
   return issue.patches.every((p) => {
-    const mod = collectionToModuleKey(p.collectionName);
-    return mod !== null && canWriteModule(mod);
+    const col = (p.collectionName || '').trim().toLowerCase();
+    if (col === 'process_logs') return false;
+    const mod = collectionToModuleKey(col);
+    return mod !== null && permCheck(mod);
   });
 }
 

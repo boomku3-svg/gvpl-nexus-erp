@@ -393,6 +393,7 @@ service cloud.firestore {
           r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
             permMatchesAny(perms, isGranular, 'Quality & NDT', 'M') ||
             (testCategory == 'INWARD_QC' && permMatchesAny(perms, isGranular, 'Store', 'WM')) ||
+            (testCategory in ['FINAL_INSPECTION', 'VENDOR_INSPECTION'] && permMatchesAny(perms, isGranular, 'Production', 'WM')) ||
             (existingQcModule == 'GAUGE_STOCK' && permMatchesAny(perms, isGranular, 'Maintenance', 'WM'))
           )
         )

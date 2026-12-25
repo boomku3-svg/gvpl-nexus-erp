@@ -381,3 +381,97 @@ test('selectSafeAutoHealIssues deduplicates overlapping docs and respects RBAC +
   assert.equal(logs[0].summary, 'Sweep 34');
 });
 
+test('Self-Heal excludes immutable collections, enforces Modify permission + process_logs admin restriction, and maps vendor_rates/payroll_records', () => {
+  assert.equal(collectionToModuleKey('vendor_rates'), 'purchase');
+  assert.equal(collectionToModuleKey('payroll_records'), 'finance_payroll');
+
+  // Immutable collections must never be queued for legacy schema update
+  for (const immutableCol of ['audit_logs', 'team_messages', 'erp_rollups', 'unknown_col']) {
+    const skipped = extractLegacySchemaPatch(
+      immutableCol,
+      'doc-1',
+      { messageText: 123, createdBy: 'u1' },
+      { id: 'doc-1', messageText: '123', createdBy: 'u1' },
+      true,
+      true
+    );
+    assert.equal(skipped, null, `expected ${immutableCol} to be excluded from legacy repair queue`);
+  }
+
+  const processLogIssue: DiagnosticIssue = {
+    id: 'proc-log-1',
+    severity: 'INFO',
+    category: 'LEGACY_SCHEMA',
+    title: 'Normalize process_logs',
+    description: '',
+    beforeSummary: '',
+    afterSummary: '',
+    autoFixable: true,
+    safeAutoApply: true,
+    patches: [
+      {
+        collectionName: 'process_logs',
+        docId: 'pl-1',
+        docRef: 'PRC-10',
+        fields: { pendingQty: 0 },
+        previousFields: { pendingQty: '0' },
+      },
+    ],
+  };
+
+  // Non-admin with Production Write + Modify still cannot patch process_logs (Admin-only in firestore.rules)
+  assert.equal(
+    canApplyDiagnosticIssue(processLogIssue, false, true, () => true, () => true),
+    false
+  );
+  assert.equal(
+    canApplyDiagnosticIssue(processLogIssue, true, true, () => true, () => true),
+    true
+  );
+
+  const storeIssue: DiagnosticIssue = {
+    id: 'store-m-1',
+    severity: 'WARNING',
+    category: 'LEGACY_SCHEMA',
+    title: 'Store repair',
+    description: '',
+    beforeSummary: '',
+    afterSummary: '',
+    autoFixable: true,
+    safeAutoApply: true,
+    patches: [
+      {
+        collectionName: 'store_transactions',
+        docId: 'st-1',
+        docRef: 'GRN-1',
+        fields: { qty: 10 },
+        previousFields: { qty: '10' },
+      },
+    ],
+  };
+
+  // Write-only operator (W=true, M=false) must be blocked by canModifyModule
+  const selectedWriteOnly = selectSafeAutoHealIssues(
+    [storeIssue, processLogIssue],
+    false,
+    true,
+    (mod) => mod === 'store',
+    () => false
+  );
+  assert.deepEqual(selectedWriteOnly, []);
+
+  // Operator with Modify on Store can patch store_transactions, still excluding process_logs
+  const selectedModifyStore = selectSafeAutoHealIssues(
+    [storeIssue, processLogIssue],
+    false,
+    true,
+    (mod) => mod === 'store' || mod === 'production',
+    (mod) => mod === 'store' || mod === 'production'
+  );
+  assert.deepEqual(
+    selectedModifyStore.map((i) => i.id),
+    ['store-m-1']
+  );
+});
+
+

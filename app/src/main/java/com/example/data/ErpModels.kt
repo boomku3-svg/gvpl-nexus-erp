@@ -471,7 +471,6 @@ data class PurchaseDocRecord(
 
         fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): PurchaseDocRecord {
             val d = doc.data ?: return PurchaseDocRecord(id = doc.id)
-            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             @Suppress("UNCHECKED_CAST")
             val members = (d["memberUids"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
             return PurchaseDocRecord(
@@ -518,8 +517,8 @@ data class PurchaseDocRecord(
                 updatedByName = d["updatedByName"].asSafeString(),
                 memberUids = members,
                 createdBy = d["createdBy"].asSafeString(),
-                createdAt = doc.getTimestamp("createdAt", est),
-                updatedAt = doc.getTimestamp("updatedAt", est)
+                createdAt = SnapshotCoercion.ts(doc, "createdAt"),
+                updatedAt = SnapshotCoercion.ts(doc, "updatedAt")
             )
         }
     }
@@ -761,7 +760,6 @@ data class DispatchRecord(
     companion object {
         fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): DispatchRecord {
             val d = doc.data ?: return DispatchRecord(id = doc.id)
-            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             return DispatchRecord(
                 id = doc.id,
                 dispatchNo = SnapshotCoercion.str(d["dispatchNo"]),
@@ -796,8 +794,8 @@ data class DispatchRecord(
                 photoCaption = SnapshotCoercion.str(d["photoCaption"]),
                 memberUids = SnapshotCoercion.members(d["memberUids"]),
                 createdBy = SnapshotCoercion.str(d["createdBy"]),
-                createdAt = doc.getTimestamp("createdAt", est),
-                updatedAt = doc.getTimestamp("updatedAt", est)
+                createdAt = SnapshotCoercion.ts(doc, "createdAt"),
+                updatedAt = SnapshotCoercion.ts(doc, "updatedAt")
             )
         }
     }
@@ -845,7 +843,6 @@ data class SalesDocRecord(
     companion object {
         fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): SalesDocRecord {
             val d = doc.data ?: return SalesDocRecord(id = doc.id)
-            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             return SalesDocRecord(
                 id = doc.id,
                 docType = SnapshotCoercion.str(d["docType"], "ENQUIRY").ifBlank { "ENQUIRY" },
@@ -880,31 +877,49 @@ data class SalesDocRecord(
                 remark = SnapshotCoercion.str(d["remark"]),
                 memberUids = SnapshotCoercion.members(d["memberUids"]),
                 createdBy = SnapshotCoercion.str(d["createdBy"]),
-                createdAt = doc.getTimestamp("createdAt", est),
-                updatedAt = doc.getTimestamp("updatedAt", est)
+                createdAt = SnapshotCoercion.ts(doc, "createdAt"),
+                updatedAt = SnapshotCoercion.ts(doc, "updatedAt")
             )
         }
     }
 }
 
 object SnapshotCoercion {
+    fun ts(
+        doc: com.google.firebase.firestore.DocumentSnapshot,
+        field: String
+    ): Timestamp? = try {
+        doc.getTimestamp(field, com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    } catch (_: RuntimeException) {
+        null
+    }
+
     fun str(raw: Any?, default: String = ""): String = when (raw) {
         null -> default
         is String -> raw
         is Boolean -> if (raw) "true" else "false"
         is Number -> raw.toString()
-        else -> raw.toString()
+        else -> runCatching { raw.toString() }.getOrDefault(default)
     }
 
     fun dbl(raw: Any?, default: Double = 0.0): Double = when (raw) {
         is Number -> raw.toDouble().takeIf { it.isFinite() } ?: default
         is String -> raw.trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: default
+        is Boolean -> if (raw) 1.0 else 0.0
         else -> default
     }
 
     fun intVal(raw: Any?, default: Int = 0): Int = when (raw) {
         is Number -> raw.toInt()
         is String -> raw.trim().toDoubleOrNull()?.toInt() ?: default
+        is Boolean -> if (raw) 1 else 0
+        else -> default
+    }
+
+    fun longVal(raw: Any?, default: Long = 0L): Long = when (raw) {
+        is Number -> raw.toLong()
+        is String -> raw.trim().toDoubleOrNull()?.toLong() ?: default
+        is Boolean -> if (raw) 1L else 0L
         else -> default
     }
 
@@ -919,11 +934,96 @@ object SnapshotCoercion {
         else -> default
     }
 
+    private fun appendJsonEscaped(sb: StringBuilder, text: String) {
+        sb.append('"')
+        for (ch in text) {
+            when (ch) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (ch.code < 0x20) {
+                    sb.append(String.format(java.util.Locale.US, "\\u%04x", ch.code))
+                } else {
+                    sb.append(ch)
+                }
+            }
+        }
+        sb.append('"')
+    }
+
+    private fun appendJsonValue(sb: StringBuilder, raw: Any?) {
+        when (raw) {
+            null -> sb.append("null")
+            is Boolean -> sb.append(if (raw) "true" else "false")
+            is Number -> {
+                val d = raw.toDouble()
+                if (!d.isFinite()) sb.append("null")
+                else if (raw is Int || raw is Long || raw is Short || raw is Byte) sb.append(raw.toString())
+                else if (d == d.toLong().toDouble()) sb.append(d.toLong().toString())
+                else sb.append(raw.toString())
+            }
+            is String -> appendJsonEscaped(sb, raw)
+            is Map<*, *> -> {
+                sb.append('{')
+                var first = true
+                raw.forEach { (k, v) ->
+                    val ks = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                    if (!first) sb.append(',')
+                    first = false
+                    appendJsonEscaped(sb, ks)
+                    sb.append(':')
+                    appendJsonValue(sb, v)
+                }
+                sb.append('}')
+            }
+            is Iterable<*> -> {
+                sb.append('[')
+                var first = true
+                raw.forEach { item ->
+                    if (!first) sb.append(',')
+                    first = false
+                    appendJsonValue(sb, item)
+                }
+                sb.append(']')
+            }
+            else -> appendJsonEscaped(sb, raw.toString())
+        }
+    }
+
     fun jsonArrayStr(raw: Any?, default: String = ""): String = when (raw) {
         null -> default
         is String -> raw
-        is List<*> -> org.json.JSONArray(raw).toString()
+        is List<*>, is Map<*, *> -> StringBuilder().apply { appendJsonValue(this, raw) }.toString()
         else -> default
+    }
+
+    fun strMap(raw: Any?): Map<String, String> {
+        val m = raw as? Map<*, *> ?: return emptyMap()
+        val out = LinkedHashMap<String, String>(m.size)
+        m.forEach { (k, v) ->
+            val keyStr = k?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
+            val valStr = when (v) {
+                null -> ""
+                is String -> v
+                else -> v.toString()
+            }
+            out[keyStr] = valStr
+        }
+        return out
+    }
+
+    fun legacyFlags(raw: Any?): LegacyFeatureFlags {
+        val m = raw as? Map<*, *> ?: return LegacyFeatureFlags()
+        return LegacyFeatureFlags(
+            legacyAllYearsUnfiltered = boolVal(m["legacyAllYearsUnfiltered"], false),
+            legacySubstringMrpMatch = boolVal(m["legacySubstringMrpMatch"], false),
+            legacyAdminDeleteBypass = boolVal(m["legacyAdminDeleteBypass"], false),
+            legacyStaticAiMode = boolVal(m["legacyStaticAiMode"], false)
+        )
     }
 
     fun members(raw: Any?): List<String> =
@@ -2551,6 +2651,1097 @@ fun AiLearningRuleRecord.toUpdateMap(actorName: String): Map<String, Any> = mapO
     "unhelpfulCount" to unhelpfulCount.coerceAtLeast(0L),
     "updatedByName" to actorName.trim().take(120)
 )
+
+/**
+ * Null-safe & type-tolerant snapshot decoders for EVERY ERP collection and workspace document.
+ * Prevents Android's Firestore `.toObject(...)` from silently dropping Web/legacy docs on minor type
+ * variances (Long vs Double, Boolean vs String, List vs JSON string, Timestamp vs blank, null values).
+ */
+object ErpSnapshotMappers {
+    fun workspaceMeta(doc: com.google.firebase.firestore.DocumentSnapshot): WorkspaceMeta {
+        val d = doc.data ?: return WorkspaceMeta(id = doc.id)
+        return workspaceMetaFromMap(doc.id, d, SnapshotCoercion.ts(doc, "createdAt"), SnapshotCoercion.ts(doc, "updatedAt"))
+    }
+
+    fun workspaceMetaFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): WorkspaceMeta = WorkspaceMeta(
+        id = id,
+        name = SnapshotCoercion.str(d["name"], "Ghanshyam Valves Private Limited").ifBlank { "Ghanshyam Valves Private Limited" },
+        companyCode = SnapshotCoercion.str(d["companyCode"], "GVPL").ifBlank { "GVPL" },
+        financialYear = SnapshotCoercion.str(d["financialYear"], FinancialYearHelper.computeIndianFy()).ifBlank { FinancialYearHelper.computeIndianFy() },
+        ownerUid = SnapshotCoercion.str(d["ownerUid"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        seeded = SnapshotCoercion.boolVal(d["seeded"], false),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun workspaceMember(doc: com.google.firebase.firestore.DocumentSnapshot): WorkspaceMember {
+        val d = doc.data ?: return WorkspaceMember(id = doc.id)
+        return workspaceMemberFromMap(doc.id, d, SnapshotCoercion.ts(doc, "createdAt"), SnapshotCoercion.ts(doc, "updatedAt"))
+    }
+
+    fun workspaceMemberFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): WorkspaceMember = WorkspaceMember(
+        id = id,
+        uid = SnapshotCoercion.str(d["uid"], id).ifBlank { id },
+        empCode = SnapshotCoercion.str(d["empCode"]),
+        displayName = SnapshotCoercion.str(d["displayName"]),
+        email = SnapshotCoercion.str(d["email"]),
+        role = SnapshotCoercion.str(d["role"], "pending").ifBlank { "pending" },
+        department = SnapshotCoercion.str(d["department"]),
+        designation = SnapshotCoercion.str(d["designation"]),
+        active = SnapshotCoercion.boolVal(d["active"], false),
+        online = SnapshotCoercion.boolVal(d["online"], false),
+        lastSeenText = SnapshotCoercion.str(d["lastSeenText"]),
+        permissions = SnapshotCoercion.strMap(d["permissions"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun sharedAiConfig(doc: com.google.firebase.firestore.DocumentSnapshot): SharedAiConfig {
+        val d = doc.data ?: return SharedAiConfig(id = doc.id)
+        return sharedAiConfigFromMap(doc.id, d, SnapshotCoercion.ts(doc, "createdAt"), SnapshotCoercion.ts(doc, "updatedAt"))
+    }
+
+    fun sharedAiConfigFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): SharedAiConfig = SharedAiConfig(
+        id = id,
+        sharedApiKey = SnapshotCoercion.str(d["sharedApiKey"]),
+        defaultModel = SnapshotCoercion.str(d["defaultModel"], ErpConstants.AI_MODELS.first()).ifBlank { ErpConstants.AI_MODELS.first() },
+        workspaceKeyEnabled = SnapshotCoercion.boolVal(d["workspaceKeyEnabled"], false),
+        aiAgentEnabled = SnapshotCoercion.boolVal(d["aiAgentEnabled"], true),
+        legacyFeatureFlags = SnapshotCoercion.legacyFlags(d["legacyFeatureFlags"]),
+        updatedByName = SnapshotCoercion.str(d["updatedByName"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun companyInfoFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): CompanyInfo {
+        val def = CompanyInfo()
+        return CompanyInfo(
+            id = id,
+            companyName = SnapshotCoercion.str(d["companyName"], def.companyName).ifBlank { def.companyName },
+            slogan = SnapshotCoercion.str(d["slogan"], def.slogan),
+            contactPerson = SnapshotCoercion.str(d["contactPerson"], def.contactPerson),
+            email = SnapshotCoercion.str(d["email"], def.email),
+            phone = SnapshotCoercion.str(d["phone"], def.phone),
+            country = SnapshotCoercion.str(d["country"], def.country),
+            state = SnapshotCoercion.str(d["state"], def.state),
+            city = SnapshotCoercion.str(d["city"], def.city),
+            pincode = SnapshotCoercion.str(d["pincode"], def.pincode),
+            address = SnapshotCoercion.str(d["address"], def.address),
+            deliveryCountry = SnapshotCoercion.str(d["deliveryCountry"], def.deliveryCountry),
+            deliveryState = SnapshotCoercion.str(d["deliveryState"], def.deliveryState),
+            deliveryCity = SnapshotCoercion.str(d["deliveryCity"], def.deliveryCity),
+            deliveryPincode = SnapshotCoercion.str(d["deliveryPincode"], def.deliveryPincode),
+            deliveryAddress = SnapshotCoercion.str(d["deliveryAddress"], def.deliveryAddress),
+            udyamRegNo = SnapshotCoercion.str(d["udyamRegNo"], def.udyamRegNo),
+            cinNo = SnapshotCoercion.str(d["cinNo"], def.cinNo),
+            msmeRegNo = SnapshotCoercion.str(d["msmeRegNo"], def.msmeRegNo),
+            iecNo = SnapshotCoercion.str(d["iecNo"], def.iecNo),
+            gstin = SnapshotCoercion.str(d["gstin"], def.gstin),
+            panNo = SnapshotCoercion.str(d["panNo"], def.panNo),
+            bankName = SnapshotCoercion.str(d["bankName"], def.bankName),
+            bankBranch = SnapshotCoercion.str(d["bankBranch"], def.bankBranch),
+            accountName = SnapshotCoercion.str(d["accountName"], def.accountName),
+            accountNo = SnapshotCoercion.str(d["accountNo"], def.accountNo),
+            ifscCode = SnapshotCoercion.str(d["ifscCode"], def.ifscCode),
+            swiftCode = SnapshotCoercion.str(d["swiftCode"], def.swiftCode),
+            financialYear = SnapshotCoercion.str(d["financialYear"], def.financialYear).ifBlank { def.financialYear },
+            authorizedSignatoryName = SnapshotCoercion.str(d["authorizedSignatoryName"], def.authorizedSignatoryName),
+            authorizedSignatoryTitle = SnapshotCoercion.str(d["authorizedSignatoryTitle"], def.authorizedSignatoryTitle),
+            signatureImageDataUrl = SnapshotCoercion.str(d["signatureImageDataUrl"]),
+            stampImageDataUrl = SnapshotCoercion.str(d["stampImageDataUrl"]),
+            useBuiltInDigitalSeal = SnapshotCoercion.boolVal(d["useBuiltInDigitalSeal"], true),
+            exportLutNo = SnapshotCoercion.str(d["exportLutNo"]),
+            defaultPortOfLoading = SnapshotCoercion.str(d["defaultPortOfLoading"], def.defaultPortOfLoading),
+            driveRelayUrl = SnapshotCoercion.str(d["driveRelayUrl"]),
+            driveRelaySecret = SnapshotCoercion.str(d["driveRelaySecret"]),
+            driveRelayOwnerEmail = SnapshotCoercion.str(d["driveRelayOwnerEmail"]),
+            memberUids = SnapshotCoercion.members(d["memberUids"]),
+            createdBy = SnapshotCoercion.str(d["createdBy"]),
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
+    }
+
+    fun configMasterFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): ConfigMasterRecord = ConfigMasterRecord(
+        id = id,
+        masterType = SnapshotCoercion.str(d["masterType"], "HSN").ifBlank { "HSN" },
+        code = SnapshotCoercion.str(d["code"]),
+        name = SnapshotCoercion.str(d["name"]),
+        subtitle = SnapshotCoercion.str(d["subtitle"]),
+        category = SnapshotCoercion.str(d["category"]),
+        status = SnapshotCoercion.str(d["status"], "ACTIVE").ifBlank { "ACTIVE" },
+        numericA = SnapshotCoercion.dbl(d["numericA"], 0.0),
+        numericB = SnapshotCoercion.dbl(d["numericB"], 0.0),
+        numericC = SnapshotCoercion.dbl(d["numericC"], 0.0),
+        flagA = SnapshotCoercion.boolVal(d["flagA"], false),
+        flagB = SnapshotCoercion.boolVal(d["flagB"], false),
+        colorCode = SnapshotCoercion.str(d["colorCode"]),
+        refCode = SnapshotCoercion.str(d["refCode"]),
+        details = SnapshotCoercion.str(d["details"]),
+        entryType = SnapshotCoercion.str(d["entryType"]),
+        calcType = SnapshotCoercion.str(d["calcType"]),
+        calcOn = SnapshotCoercion.str(d["calcOn"]),
+        amountEffect = SnapshotCoercion.str(d["amountEffect"]),
+        position = SnapshotCoercion.str(d["position"]),
+        ledgerName = SnapshotCoercion.str(d["ledgerName"]),
+        parentGroup = SnapshotCoercion.str(d["parentGroup"]),
+        nature = SnapshotCoercion.str(d["nature"]),
+        effectIn = SnapshotCoercion.str(d["effectIn"]),
+        taxNames = SnapshotCoercion.str(d["taxNames"]),
+        expenseNames = SnapshotCoercion.str(d["expenseNames"]),
+        symbol = SnapshotCoercion.str(d["symbol"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun employeeFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): EmployeeRecord = EmployeeRecord(
+        id = id,
+        empCode = SnapshotCoercion.str(d["empCode"]),
+        name = SnapshotCoercion.str(d["name"]),
+        category = SnapshotCoercion.str(d["category"], "Office Staff").ifBlank { "Office Staff" },
+        department = SnapshotCoercion.str(d["department"], "Administration").ifBlank { "Administration" },
+        designation = SnapshotCoercion.str(d["designation"]),
+        shift = SnapshotCoercion.str(d["shift"], "Day Shift").ifBlank { "Day Shift" },
+        phone = SnapshotCoercion.str(d["phone"]),
+        emergencyContact = SnapshotCoercion.str(d["emergencyContact"]),
+        email = SnapshotCoercion.str(d["email"]),
+        joiningDate = SnapshotCoercion.str(d["joiningDate"]),
+        gender = SnapshotCoercion.str(d["gender"], "Male").ifBlank { "Male" },
+        address = SnapshotCoercion.str(d["address"]),
+        active = SnapshotCoercion.boolVal(d["active"], true),
+        linkedUid = SnapshotCoercion.str(d["linkedUid"]),
+        role = SnapshotCoercion.str(d["role"], "staff").ifBlank { "staff" },
+        permissions = SnapshotCoercion.strMap(d["permissions"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun partyFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): PartyRecord = PartyRecord(
+        id = id,
+        partyType = SnapshotCoercion.str(d["partyType"], "CUSTOMER").ifBlank { "CUSTOMER" },
+        partyCode = SnapshotCoercion.str(d["partyCode"]),
+        companyName = SnapshotCoercion.str(d["companyName"]),
+        salesExecutive = SnapshotCoercion.str(d["salesExecutive"]),
+        contactPerson = SnapshotCoercion.str(d["contactPerson"]),
+        designation = SnapshotCoercion.str(d["designation"]),
+        mobile = SnapshotCoercion.str(d["mobile"]),
+        whatsapp = SnapshotCoercion.str(d["whatsapp"]),
+        email = SnapshotCoercion.str(d["email"]),
+        gstin = SnapshotCoercion.str(d["gstin"]),
+        pan = SnapshotCoercion.str(d["pan"]),
+        creditDays = SnapshotCoercion.intVal(d["creditDays"], 30),
+        registrationType = SnapshotCoercion.str(d["registrationType"], "Registered").ifBlank { "Registered" },
+        currency = SnapshotCoercion.str(d["currency"], "INR").ifBlank { "INR" },
+        distanceKm = SnapshotCoercion.dbl(d["distanceKm"], 0.0),
+        country = SnapshotCoercion.str(d["country"], "India").ifBlank { "India" },
+        state = SnapshotCoercion.str(d["state"], "Gujarat").ifBlank { "Gujarat" },
+        city = SnapshotCoercion.str(d["city"], "Rajkot").ifBlank { "Rajkot" },
+        pincode = SnapshotCoercion.str(d["pincode"], "360024"),
+        address = SnapshotCoercion.str(d["address"]),
+        extraContacts = SnapshotCoercion.jsonArrayStr(d["extraContacts"]),
+        gstDetails = SnapshotCoercion.jsonArrayStr(d["gstDetails"]),
+        vendorProcesses = SnapshotCoercion.jsonArrayStr(d["vendorProcesses"]),
+        ledgerGroup = SnapshotCoercion.str(d["ledgerGroup"]),
+        tdsApplicable = SnapshotCoercion.boolVal(d["tdsApplicable"], false),
+        tdsPercent = SnapshotCoercion.dbl(d["tdsPercent"], 0.0),
+        tcsApplicable = SnapshotCoercion.boolVal(d["tcsApplicable"], false),
+        tcsPercent = SnapshotCoercion.dbl(d["tcsPercent"], 0.0),
+        active = SnapshotCoercion.boolVal(d["active"], true),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun itemFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): ItemRecord = ItemRecord(
+        id = id,
+        itemType = SnapshotCoercion.str(d["itemType"], "FINISH_GOODS").ifBlank { "FINISH_GOODS" },
+        itemCode = SnapshotCoercion.str(d["itemCode"]),
+        itemName = SnapshotCoercion.str(d["itemName"]),
+        category = SnapshotCoercion.str(d["category"]),
+        groupName = SnapshotCoercion.str(d["groupName"]),
+        customerName = SnapshotCoercion.str(d["customerName"]),
+        enquiryStatus = SnapshotCoercion.str(d["enquiryStatus"], "EXISTING").ifBlank { "EXISTING" },
+        materialGrade = SnapshotCoercion.str(d["materialGrade"]),
+        uom = SnapshotCoercion.str(d["uom"], "NOS").ifBlank { "NOS" },
+        hsnCode = SnapshotCoercion.str(d["hsnCode"], "84818030"),
+        gstPercent = SnapshotCoercion.dbl(d["gstPercent"], 18.0),
+        price = SnapshotCoercion.dbl(d["price"], 0.0),
+        weightKg = SnapshotCoercion.dbl(d["weightKg"], 0.0),
+        minStockQty = SnapshotCoercion.dbl(d["minStockQty"], 0.0),
+        stockQty = SnapshotCoercion.dbl(d["stockQty"], 0.0),
+        wipQty = SnapshotCoercion.dbl(d["wipQty"], 0.0),
+        demandQty = SnapshotCoercion.dbl(d["demandQty"], 0.0),
+        poQty = SnapshotCoercion.dbl(d["poQty"], 0.0),
+        pendingQcQty = SnapshotCoercion.dbl(d["pendingQcQty"], 0.0),
+        mfgStatus = SnapshotCoercion.str(d["mfgStatus"], "Regular").ifBlank { "Regular" },
+        makeBrand = SnapshotCoercion.str(d["makeBrand"]),
+        packingType = SnapshotCoercion.str(d["packingType"], "Box").ifBlank { "Box" },
+        bomSummary = SnapshotCoercion.str(d["bomSummary"]),
+        imageThumb = SnapshotCoercion.str(d["imageThumb"]),
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun storeTxnFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): StoreTxnRecord = StoreTxnRecord(
+        id = id,
+        txnType = SnapshotCoercion.str(d["txnType"], "GRN").ifBlank { "GRN" },
+        docNo = SnapshotCoercion.str(d["docNo"]),
+        txnDate = SnapshotCoercion.str(d["txnDate"]),
+        grnType = SnapshotCoercion.str(d["grnType"]),
+        partyName = SnapshotCoercion.str(d["partyName"]),
+        poNo = SnapshotCoercion.str(d["poNo"]),
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        challanInvNo = SnapshotCoercion.str(d["challanInvNo"]),
+        challanInvDate = SnapshotCoercion.str(d["challanInvDate"]),
+        itemName = SnapshotCoercion.str(d["itemName"]),
+        itemCategory = SnapshotCoercion.str(d["itemCategory"]),
+        uom = SnapshotCoercion.str(d["uom"], "NOS").ifBlank { "NOS" },
+        location = SnapshotCoercion.str(d["location"], "Main Store").ifBlank { "Main Store" },
+        rack = SnapshotCoercion.str(d["rack"], "RM A-1"),
+        heatBatchNo = SnapshotCoercion.str(d["heatBatchNo"]),
+        qty = SnapshotCoercion.dbl(d["qty"], 0.0),
+        returnQty = SnapshotCoercion.dbl(d["returnQty"], 0.0),
+        acceptedQty = SnapshotCoercion.dbl(d["acceptedQty"], 0.0),
+        rejectedQty = SnapshotCoercion.dbl(d["rejectedQty"], 0.0),
+        missedQty = SnapshotCoercion.dbl(d["missedQty"], 0.0),
+        scrapQty = SnapshotCoercion.dbl(d["scrapQty"], 0.0),
+        returnedDate = SnapshotCoercion.str(d["returnedDate"]),
+        stockBefore = SnapshotCoercion.dbl(d["stockBefore"], 0.0),
+        price = SnapshotCoercion.dbl(d["price"], 0.0),
+        returnable = SnapshotCoercion.boolVal(d["returnable"], false),
+        finalStore = SnapshotCoercion.boolVal(d["finalStore"], false),
+        issuedTo = SnapshotCoercion.str(d["issuedTo"]),
+        lineItemsText = SnapshotCoercion.jsonArrayStr(d["lineItemsText"]),
+        status = SnapshotCoercion.str(d["status"], "COMPLETED").ifBlank { "COMPLETED" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun prcFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): PrcRecord = PrcRecord(
+        id = id,
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        prcDate = SnapshotCoercion.str(d["prcDate"]),
+        targetDate = SnapshotCoercion.str(d["targetDate"]),
+        customerName = SnapshotCoercion.str(d["customerName"], "SELF").ifBlank { "SELF" },
+        soNo = SnapshotCoercion.str(d["soNo"]),
+        soDate = SnapshotCoercion.str(d["soDate"]),
+        custPoNo = SnapshotCoercion.str(d["custPoNo"]),
+        productName = SnapshotCoercion.str(d["productName"]),
+        valveCategory = SnapshotCoercion.str(d["valveCategory"], "FORGED").ifBlank { "FORGED" },
+        mfgRoute = SnapshotCoercion.str(d["mfgRoute"], "REGULAR").ifBlank { "REGULAR" },
+        prcType = SnapshotCoercion.str(d["prcType"], "REGULAR").ifBlank { "REGULAR" },
+        batchNo = SnapshotCoercion.str(d["batchNo"]),
+        heatNo = SnapshotCoercion.str(d["heatNo"]),
+        qty = SnapshotCoercion.dbl(d["qty"], 0.0),
+        completedQty = SnapshotCoercion.dbl(d["completedQty"], 0.0),
+        rejectedQty = SnapshotCoercion.dbl(d["rejectedQty"], 0.0),
+        currentStage = SnapshotCoercion.str(d["currentStage"], "Cutting").ifBlank { "Cutting" },
+        pendingQcQty = SnapshotCoercion.dbl(d["pendingQcQty"], 0.0),
+        stageStockQty = SnapshotCoercion.dbl(d["stageStockQty"], 0.0),
+        status = SnapshotCoercion.str(d["status"], "PLANNING").ifBlank { "PLANNING" },
+        revisionNo = SnapshotCoercion.str(d["revisionNo"], "R0").ifBlank { "R0" },
+        instruction = SnapshotCoercion.str(d["instruction"]),
+        remark = SnapshotCoercion.str(d["remark"]),
+        orderValue = SnapshotCoercion.dbl(d["orderValue"], 0.0),
+        requiredMaterialsJson = SnapshotCoercion.jsonArrayStr(d["requiredMaterialsJson"]),
+        processRouteJson = SnapshotCoercion.jsonArrayStr(d["processRouteJson"]),
+        issuedQty = SnapshotCoercion.dbl(d["issuedQty"], 0.0),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun processLogFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): ProcessLogRecord = ProcessLogRecord(
+        id = id,
+        prcId = SnapshotCoercion.str(d["prcId"]),
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        productName = SnapshotCoercion.str(d["productName"]),
+        batchNo = SnapshotCoercion.str(d["batchNo"]),
+        stageName = SnapshotCoercion.str(d["stageName"], "Cutting").ifBlank { "Cutting" },
+        processFrom = SnapshotCoercion.str(d["processFrom"]),
+        nextStage = SnapshotCoercion.str(d["nextStage"]),
+        actionType = SnapshotCoercion.str(d["actionType"], "ACCEPT").ifBlank { "ACCEPT" },
+        logDate = SnapshotCoercion.str(d["logDate"]),
+        acceptedQty = SnapshotCoercion.dbl(d["acceptedQty"], 0.0),
+        rejectedQty = SnapshotCoercion.dbl(d["rejectedQty"], 0.0),
+        pendingQty = SnapshotCoercion.dbl(d["pendingQty"], 0.0),
+        operatorName = SnapshotCoercion.str(d["operatorName"]),
+        machineName = SnapshotCoercion.str(d["machineName"]),
+        shiftName = SnapshotCoercion.str(d["shiftName"]),
+        reasonCode = SnapshotCoercion.str(d["reasonCode"]),
+        reasonText = SnapshotCoercion.str(d["reasonText"]),
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun outsourceChallanFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): OutsourceChallanRecord = OutsourceChallanRecord(
+        id = id,
+        challanNo = SnapshotCoercion.str(d["challanNo"]),
+        challanDate = SnapshotCoercion.str(d["challanDate"]),
+        deliveryDate = SnapshotCoercion.str(d["deliveryDate"]),
+        vendorName = SnapshotCoercion.str(d["vendorName"]),
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        productName = SnapshotCoercion.str(d["productName"]),
+        processName = SnapshotCoercion.str(d["processName"], "Cutting").ifBlank { "Cutting" },
+        batchNo = SnapshotCoercion.str(d["batchNo"]),
+        hsnCode = SnapshotCoercion.str(d["hsnCode"], "73261990"),
+        materialGrade = SnapshotCoercion.str(d["materialGrade"], "ASTM A 105"),
+        descriptionOfGoods = SnapshotCoercion.str(d["descriptionOfGoods"], "Forged Artical"),
+        challanQty = SnapshotCoercion.dbl(d["challanQty"], 0.0),
+        okQty = SnapshotCoercion.dbl(d["okQty"], 0.0),
+        rejQty = SnapshotCoercion.dbl(d["rejQty"], 0.0),
+        wpReturnQty = SnapshotCoercion.dbl(d["wpReturnQty"], 0.0),
+        pendingQty = SnapshotCoercion.dbl(d["pendingQty"], 0.0),
+        rate = SnapshotCoercion.dbl(d["rate"], 0.0),
+        approxRate = SnapshotCoercion.dbl(d["approxRate"], 0.0),
+        materialWeight = SnapshotCoercion.dbl(d["materialWeight"], 0.0),
+        materialPrice = SnapshotCoercion.dbl(d["materialPrice"], 0.0),
+        preProcessCost = SnapshotCoercion.dbl(d["preProcessCost"], 0.0),
+        materialValue = SnapshotCoercion.dbl(d["materialValue"], 0.0),
+        nextProcess = SnapshotCoercion.str(d["nextProcess"]),
+        nextProcessQty = SnapshotCoercion.dbl(d["nextProcessQty"], 0.0),
+        netWeightBefore = SnapshotCoercion.dbl(d["netWeightBefore"], 0.0),
+        scrapWeight = SnapshotCoercion.dbl(d["scrapWeight"], 0.0),
+        processLost = SnapshotCoercion.dbl(d["processLost"], 0.0),
+        netWeightAfter = SnapshotCoercion.dbl(d["netWeightAfter"], 0.0),
+        transportName = SnapshotCoercion.str(d["transportName"]),
+        vehicleNo = SnapshotCoercion.str(d["vehicleNo"]),
+        status = SnapshotCoercion.str(d["status"], "PENDING").ifBlank { "PENDING" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun qcFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): QcRecord = QcRecord(
+        id = id,
+        reportNo = SnapshotCoercion.str(d["reportNo"]),
+        inspectionDate = SnapshotCoercion.str(d["inspectionDate"]),
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        batchNo = SnapshotCoercion.str(d["batchNo"]),
+        heatNo = SnapshotCoercion.str(d["heatNo"]),
+        productName = SnapshotCoercion.str(d["productName"]),
+        customerName = SnapshotCoercion.str(d["customerName"]),
+        testCategory = SnapshotCoercion.str(d["testCategory"], "HYDRO_PNEUMATIC").ifBlank { "HYDRO_PNEUMATIC" },
+        testMethod = SnapshotCoercion.str(d["testMethod"], "HYDROSTATIC_SHELL").ifBlank { "HYDROSTATIC_SHELL" },
+        standardSpec = SnapshotCoercion.str(d["standardSpec"], "API 598 / ASME B16.34"),
+        shellPressureBar = SnapshotCoercion.dbl(d["shellPressureBar"], 207.0),
+        seatPressureBar = SnapshotCoercion.dbl(d["seatPressureBar"], 152.0),
+        pneumaticPressureBar = SnapshotCoercion.dbl(d["pneumaticPressureBar"], 6.0),
+        holdTimeSec = SnapshotCoercion.intVal(d["holdTimeSec"], 60),
+        inspectedQty = SnapshotCoercion.dbl(d["inspectedQty"], 0.0),
+        acceptedQty = SnapshotCoercion.dbl(d["acceptedQty"], 0.0),
+        rejectedQty = SnapshotCoercion.dbl(d["rejectedQty"], 0.0),
+        inspectorName = SnapshotCoercion.str(d["inspectorName"]),
+        result = SnapshotCoercion.str(d["result"], "PASS").ifBlank { "PASS" },
+        remarks = SnapshotCoercion.str(d["remarks"]),
+        qcModule = SnapshotCoercion.str(d["qcModule"], "HYDRO_NDT").ifBlank { "HYDRO_NDT" },
+        subStatus = SnapshotCoercion.str(d["subStatus"]),
+        refDocNo = SnapshotCoercion.str(d["refDocNo"]),
+        partyName = SnapshotCoercion.str(d["partyName"]),
+        processName = SnapshotCoercion.str(d["processName"]),
+        machineName = SnapshotCoercion.str(d["machineName"]),
+        operatorName = SnapshotCoercion.str(d["operatorName"]),
+        inspectionTime = SnapshotCoercion.str(d["inspectionTime"]),
+        samplingQty = SnapshotCoercion.dbl(d["samplingQty"], 0.0),
+        decision = SnapshotCoercion.str(d["decision"]),
+        detailsJson = SnapshotCoercion.jsonArrayStr(d["detailsJson"]),
+        reportImageThumb = SnapshotCoercion.str(d["reportImageThumb"]),
+        photoProofDataUrl = SnapshotCoercion.str(d["photoProofDataUrl"]),
+        photoCaption = SnapshotCoercion.str(d["photoCaption"]),
+        consequenceApplied = SnapshotCoercion.boolVal(d["consequenceApplied"], false),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun payrollFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): PayrollRecord = PayrollRecord(
+        id = id,
+        recordType = SnapshotCoercion.str(d["recordType"], "PAYROLL_SLIP").ifBlank { "PAYROLL_SLIP" },
+        docNo = SnapshotCoercion.str(d["docNo"]),
+        monthKey = SnapshotCoercion.str(d["monthKey"]),
+        recordDate = SnapshotCoercion.str(d["recordDate"]),
+        empCode = SnapshotCoercion.str(d["empCode"]),
+        employeeName = SnapshotCoercion.str(d["employeeName"]),
+        department = SnapshotCoercion.str(d["department"]),
+        presentDays = SnapshotCoercion.dbl(d["presentDays"], 0.0),
+        absentDays = SnapshotCoercion.dbl(d["absentDays"], 0.0),
+        leaveDays = SnapshotCoercion.dbl(d["leaveDays"], 0.0),
+        otHours = SnapshotCoercion.dbl(d["otHours"], 0.0),
+        basicSalary = SnapshotCoercion.dbl(d["basicSalary"], 0.0),
+        otAmount = SnapshotCoercion.dbl(d["otAmount"], 0.0),
+        allowances = SnapshotCoercion.dbl(d["allowances"], 0.0),
+        grossSalary = SnapshotCoercion.dbl(d["grossSalary"], 0.0),
+        advanceAmount = SnapshotCoercion.dbl(d["advanceAmount"], 0.0),
+        advanceDeducted = SnapshotCoercion.dbl(d["advanceDeducted"], 0.0),
+        pfAmount = SnapshotCoercion.dbl(d["pfAmount"], 0.0),
+        esicAmount = SnapshotCoercion.dbl(d["esicAmount"], 0.0),
+        ptAmount = SnapshotCoercion.dbl(d["ptAmount"], 0.0),
+        otherDeductions = SnapshotCoercion.dbl(d["otherDeductions"], 0.0),
+        netPayable = SnapshotCoercion.dbl(d["netPayable"], 0.0),
+        paymentMode = SnapshotCoercion.str(d["paymentMode"], "BANK").ifBlank { "BANK" },
+        paymentRef = SnapshotCoercion.str(d["paymentRef"]),
+        leaveType = SnapshotCoercion.str(d["leaveType"]),
+        fromDate = SnapshotCoercion.str(d["fromDate"]),
+        toDate = SnapshotCoercion.str(d["toDate"]),
+        status = SnapshotCoercion.str(d["status"], "GENERATED").ifBlank { "GENERATED" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun gateAuditFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): GateAndAuditRecord = GateAndAuditRecord(
+        id = id,
+        recordType = SnapshotCoercion.str(d["recordType"], "GATE_INWARD").ifBlank { "GATE_INWARD" },
+        docNo = SnapshotCoercion.str(d["docNo"]),
+        entryDate = SnapshotCoercion.str(d["entryDate"]),
+        entryTime = SnapshotCoercion.str(d["entryTime"]),
+        partyName = SnapshotCoercion.str(d["partyName"]),
+        vehicleNo = SnapshotCoercion.str(d["vehicleNo"]),
+        driverName = SnapshotCoercion.str(d["driverName"]),
+        driverPhone = SnapshotCoercion.str(d["driverPhone"]),
+        lrNo = SnapshotCoercion.str(d["lrNo"]),
+        refDocNo = SnapshotCoercion.str(d["refDocNo"]),
+        itemName = SnapshotCoercion.str(d["itemName"]),
+        alloyGrade = SnapshotCoercion.str(d["alloyGrade"]),
+        qty = SnapshotCoercion.dbl(d["qty"], 0.0),
+        uom = SnapshotCoercion.str(d["uom"], "NOS").ifBlank { "NOS" },
+        grossWeightKg = SnapshotCoercion.dbl(d["grossWeightKg"], 0.0),
+        tareWeightKg = SnapshotCoercion.dbl(d["tareWeightKg"], 0.0),
+        netWeightKg = SnapshotCoercion.dbl(d["netWeightKg"], 0.0),
+        ratePerUnit = SnapshotCoercion.dbl(d["ratePerUnit"], 0.0),
+        totalValue = SnapshotCoercion.dbl(d["totalValue"], 0.0),
+        expectedReturnDate = SnapshotCoercion.str(d["expectedReturnDate"]),
+        actualReturnDate = SnapshotCoercion.str(d["actualReturnDate"]),
+        systemQty = SnapshotCoercion.dbl(d["systemQty"], 0.0),
+        physicalQty = SnapshotCoercion.dbl(d["physicalQty"], 0.0),
+        varianceQty = SnapshotCoercion.dbl(d["varianceQty"], 0.0),
+        approvalStatus = SnapshotCoercion.str(d["approvalStatus"], "NA").ifBlank { "NA" },
+        approvedBy = SnapshotCoercion.str(d["approvedBy"]),
+        status = SnapshotCoercion.str(d["status"], "OPEN").ifBlank { "OPEN" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun toolingAssetFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): ToolingAssetRecord = ToolingAssetRecord(
+        id = id,
+        assetType = SnapshotCoercion.str(d["assetType"], "FOUNDRY_PATTERN").ifBlank { "FOUNDRY_PATTERN" },
+        assetCode = SnapshotCoercion.str(d["assetCode"]),
+        assetName = SnapshotCoercion.str(d["assetName"]),
+        valveSizeRating = SnapshotCoercion.str(d["valveSizeRating"]),
+        alloyGrade = SnapshotCoercion.str(d["alloyGrade"]),
+        locationType = SnapshotCoercion.str(d["locationType"], "IN_PLANT").ifBlank { "IN_PLANT" },
+        custodianVendor = SnapshotCoercion.str(d["custodianVendor"]),
+        currentShots = SnapshotCoercion.dbl(d["currentShots"], 0.0),
+        maxLifeShots = SnapshotCoercion.dbl(d["maxLifeShots"], 5000.0),
+        qty = SnapshotCoercion.dbl(d["qty"], 1.0),
+        uom = SnapshotCoercion.str(d["uom"], "NOS").ifBlank { "NOS" },
+        unitCost = SnapshotCoercion.dbl(d["unitCost"], 0.0),
+        machineName = SnapshotCoercion.str(d["machineName"]),
+        operatorName = SnapshotCoercion.str(d["operatorName"]),
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        lastMaintDate = SnapshotCoercion.str(d["lastMaintDate"]),
+        nextMaintDate = SnapshotCoercion.str(d["nextMaintDate"]),
+        status = SnapshotCoercion.str(d["status"], "ACTIVE").ifBlank { "ACTIVE" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun qaComplianceFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): QaComplianceRecord = QaComplianceRecord(
+        id = id,
+        recordType = SnapshotCoercion.str(d["recordType"], "CALIBRATION").ifBlank { "CALIBRATION" },
+        docNo = SnapshotCoercion.str(d["docNo"]),
+        title = SnapshotCoercion.str(d["title"]),
+        category = SnapshotCoercion.str(d["category"]),
+        gaugeCode = SnapshotCoercion.str(d["gaugeCode"]),
+        nablCertNo = SnapshotCoercion.str(d["nablCertNo"]),
+        agencyName = SnapshotCoercion.str(d["agencyName"]),
+        lastDate = SnapshotCoercion.str(d["lastDate"]),
+        dueDate = SnapshotCoercion.str(d["dueDate"]),
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        soNo = SnapshotCoercion.str(d["soNo"]),
+        customerName = SnapshotCoercion.str(d["customerName"]),
+        valveSerialNo = SnapshotCoercion.str(d["valveSerialNo"]),
+        qapStage = SnapshotCoercion.str(d["qapStage"]),
+        releaseNoteNo = SnapshotCoercion.str(d["releaseNoteNo"]),
+        drawingRev = SnapshotCoercion.str(d["drawingRev"]),
+        docCategory = SnapshotCoercion.str(d["docCategory"]),
+        effectiveDate = SnapshotCoercion.str(d["effectiveDate"]),
+        ownerName = SnapshotCoercion.str(d["ownerName"]),
+        photoProofDataUrl = SnapshotCoercion.str(d["photoProofDataUrl"]),
+        status = SnapshotCoercion.str(d["status"], "VALID").ifBlank { "VALID" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun crmServiceFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): CrmServiceRecord = CrmServiceRecord(
+        id = id,
+        recordType = SnapshotCoercion.str(d["recordType"], "CRM_FOLLOWUP").ifBlank { "CRM_FOLLOWUP" },
+        docNo = SnapshotCoercion.str(d["docNo"]),
+        customerName = SnapshotCoercion.str(d["customerName"]),
+        contactPerson = SnapshotCoercion.str(d["contactPerson"]),
+        phone = SnapshotCoercion.str(d["phone"]),
+        quotationNo = SnapshotCoercion.str(d["quotationNo"]),
+        soNo = SnapshotCoercion.str(d["soNo"]),
+        valveSerialNo = SnapshotCoercion.str(d["valveSerialNo"]),
+        productName = SnapshotCoercion.str(d["productName"]),
+        stage = SnapshotCoercion.str(d["stage"], "LEAD").ifBlank { "LEAD" },
+        expectedValue = SnapshotCoercion.dbl(d["expectedValue"], 0.0),
+        followUpDate = SnapshotCoercion.str(d["followUpDate"]),
+        lastContactDate = SnapshotCoercion.str(d["lastContactDate"]),
+        lostReason = SnapshotCoercion.str(d["lostReason"]),
+        warrantyStartDate = SnapshotCoercion.str(d["warrantyStartDate"]),
+        warrantyEndDate = SnapshotCoercion.str(d["warrantyEndDate"]),
+        serviceType = SnapshotCoercion.str(d["serviceType"]),
+        assignedTo = SnapshotCoercion.str(d["assignedTo"]),
+        serviceCost = SnapshotCoercion.dbl(d["serviceCost"], 0.0),
+        status = SnapshotCoercion.str(d["status"], "OPEN").ifBlank { "OPEN" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun bankingComplianceFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): BankingComplianceRecord = BankingComplianceRecord(
+        id = id,
+        recordType = SnapshotCoercion.str(d["recordType"], "PDC_CHEQUE").ifBlank { "PDC_CHEQUE" },
+        docNo = SnapshotCoercion.str(d["docNo"]),
+        entryDate = SnapshotCoercion.str(d["entryDate"]),
+        chequeDate = SnapshotCoercion.str(d["chequeDate"]),
+        chequeNo = SnapshotCoercion.str(d["chequeNo"]),
+        bankName = SnapshotCoercion.str(d["bankName"]),
+        partyName = SnapshotCoercion.str(d["partyName"]),
+        partyPan = SnapshotCoercion.str(d["partyPan"]),
+        voucherRefNo = SnapshotCoercion.str(d["voucherRefNo"]),
+        direction = SnapshotCoercion.str(d["direction"], "INWARD").ifBlank { "INWARD" },
+        tdsSection = SnapshotCoercion.str(d["tdsSection"]),
+        taxableBase = SnapshotCoercion.dbl(d["taxableBase"], 0.0),
+        ratePercent = SnapshotCoercion.dbl(d["ratePercent"], 0.0),
+        amount = SnapshotCoercion.dbl(d["amount"], 0.0),
+        challanNo = SnapshotCoercion.str(d["challanNo"]),
+        clearedDate = SnapshotCoercion.str(d["clearedDate"]),
+        status = SnapshotCoercion.str(d["status"], "PENDING").ifBlank { "PENDING" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun shiftAttendanceFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): ShiftAttendanceRecord = ShiftAttendanceRecord(
+        id = id,
+        attendanceDate = SnapshotCoercion.str(d["attendanceDate"]),
+        empCode = SnapshotCoercion.str(d["empCode"]),
+        employeeName = SnapshotCoercion.str(d["employeeName"]),
+        department = SnapshotCoercion.str(d["department"], "Production").ifBlank { "Production" },
+        shift = SnapshotCoercion.str(d["shift"], "Day Shift").ifBlank { "Day Shift" },
+        checkInTime = SnapshotCoercion.str(d["checkInTime"], "08:00"),
+        checkOutTime = SnapshotCoercion.str(d["checkOutTime"], "17:00"),
+        overtimeHours = SnapshotCoercion.dbl(d["overtimeHours"], 0.0),
+        machineName = SnapshotCoercion.str(d["machineName"]),
+        status = SnapshotCoercion.str(d["status"], "PRESENT").ifBlank { "PRESENT" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun machineDowntimeFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): MachineDowntimeRecord = MachineDowntimeRecord(
+        id = id,
+        logNo = SnapshotCoercion.str(d["logNo"]),
+        logDate = SnapshotCoercion.str(d["logDate"]),
+        machineName = SnapshotCoercion.str(d["machineName"]),
+        department = SnapshotCoercion.str(d["department"], "Machining").ifBlank { "Machining" },
+        category = SnapshotCoercion.str(d["category"], "MECHANICAL").ifBlank { "MECHANICAL" },
+        startTime = SnapshotCoercion.str(d["startTime"]),
+        endTime = SnapshotCoercion.str(d["endTime"]),
+        downtimeMinutes = SnapshotCoercion.intVal(d["downtimeMinutes"], 0),
+        reportedBy = SnapshotCoercion.str(d["reportedBy"]),
+        rootCause = SnapshotCoercion.str(d["rootCause"]),
+        actionTaken = SnapshotCoercion.str(d["actionTaken"]),
+        status = SnapshotCoercion.str(d["status"], "OPEN").ifBlank { "OPEN" },
+        recordType = SnapshotCoercion.str(d["recordType"], "BREAKDOWN").ifBlank { "BREAKDOWN" },
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        idleReason = SnapshotCoercion.str(d["idleReason"]),
+        activityName = SnapshotCoercion.str(d["activityName"]),
+        frequency = SnapshotCoercion.str(d["frequency"]),
+        lastMaintenanceDate = SnapshotCoercion.str(d["lastMaintenanceDate"]),
+        dueDate = SnapshotCoercion.str(d["dueDate"]),
+        scheduleDate = SnapshotCoercion.str(d["scheduleDate"]),
+        workflowStage = SnapshotCoercion.str(d["workflowStage"]),
+        assignedTo = SnapshotCoercion.str(d["assignedTo"]),
+        vendorName = SnapshotCoercion.str(d["vendorName"]),
+        sparesJson = SnapshotCoercion.jsonArrayStr(d["sparesJson"]),
+        spareCostTotal = SnapshotCoercion.dbl(d["spareCostTotal"], 0.0),
+        remark = SnapshotCoercion.str(d["remark"]),
+        linkedGaugeCode = SnapshotCoercion.str(d["linkedGaugeCode"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun auditLogFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): AuditLogRecord = AuditLogRecord(
+        id = id,
+        logTime = SnapshotCoercion.str(d["logTime"]),
+        actorEmail = SnapshotCoercion.str(d["actorEmail"]),
+        actorName = SnapshotCoercion.str(d["actorName"]),
+        module = SnapshotCoercion.str(d["module"]),
+        action = SnapshotCoercion.str(d["action"], "CREATE").ifBlank { "CREATE" },
+        docRef = SnapshotCoercion.str(d["docRef"]),
+        summary = SnapshotCoercion.str(d["summary"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun teamMessageFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): TeamMessageRecord = TeamMessageRecord(
+        id = id,
+        senderUid = SnapshotCoercion.str(d["senderUid"]),
+        senderName = SnapshotCoercion.str(d["senderName"]),
+        senderEmail = SnapshotCoercion.str(d["senderEmail"]),
+        senderRole = SnapshotCoercion.str(d["senderRole"], "staff").ifBlank { "staff" },
+        recipientUid = SnapshotCoercion.str(d["recipientUid"], "ALL").ifBlank { "ALL" },
+        recipientName = SnapshotCoercion.str(d["recipientName"], "All Staff"),
+        channel = SnapshotCoercion.str(d["channel"], "GENERAL").ifBlank { "GENERAL" },
+        messageText = SnapshotCoercion.str(d["messageText"]),
+        sentTimeText = SnapshotCoercion.str(d["sentTimeText"]),
+        priority = SnapshotCoercion.str(d["priority"], "NORMAL").ifBlank { "NORMAL" },
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun financeVoucherFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): FinanceVoucherRecord = FinanceVoucherRecord(
+        id = id,
+        voucherType = SnapshotCoercion.str(d["voucherType"], "SALES_INVOICE").ifBlank { "SALES_INVOICE" },
+        voucherNo = SnapshotCoercion.str(d["voucherNo"]),
+        voucherDate = SnapshotCoercion.str(d["voucherDate"]),
+        dueDate = SnapshotCoercion.str(d["dueDate"]),
+        partyName = SnapshotCoercion.str(d["partyName"]),
+        partyGstin = SnapshotCoercion.str(d["partyGstin"]),
+        partyType = SnapshotCoercion.str(d["partyType"], "CUSTOMER").ifBlank { "CUSTOMER" },
+        gstType = SnapshotCoercion.str(d["gstType"], "CGST_SGST").ifBlank { "CGST_SGST" },
+        refDocNo = SnapshotCoercion.str(d["refDocNo"]),
+        soOrPoNo = SnapshotCoercion.str(d["soOrPoNo"]),
+        ewayBillNo = SnapshotCoercion.str(d["ewayBillNo"]),
+        vehicleNo = SnapshotCoercion.str(d["vehicleNo"]),
+        transportName = SnapshotCoercion.str(d["transportName"]),
+        itemsJson = SnapshotCoercion.jsonArrayStr(d["itemsJson"]),
+        subTotal = SnapshotCoercion.dbl(d["subTotal"], 0.0),
+        freightAmount = SnapshotCoercion.dbl(d["freightAmount"], 0.0),
+        packingAmount = SnapshotCoercion.dbl(d["packingAmount"], 0.0),
+        cgstAmount = SnapshotCoercion.dbl(d["cgstAmount"], 0.0),
+        sgstAmount = SnapshotCoercion.dbl(d["sgstAmount"], 0.0),
+        igstAmount = SnapshotCoercion.dbl(d["igstAmount"], 0.0),
+        tcsAmount = SnapshotCoercion.dbl(d["tcsAmount"], 0.0),
+        tdsAmount = SnapshotCoercion.dbl(d["tdsAmount"], 0.0),
+        roundOffAmount = SnapshotCoercion.dbl(d["roundOffAmount"], 0.0),
+        netAmount = SnapshotCoercion.dbl(d["netAmount"], 0.0),
+        paidAmount = SnapshotCoercion.dbl(d["paidAmount"], 0.0),
+        balanceAmount = SnapshotCoercion.dbl(d["balanceAmount"], 0.0),
+        paymentMode = SnapshotCoercion.str(d["paymentMode"]),
+        paymentRef = SnapshotCoercion.str(d["paymentRef"]),
+        isExport = SnapshotCoercion.boolVal(d["isExport"], false),
+        currency = SnapshotCoercion.str(d["currency"], "INR").ifBlank { "INR" },
+        exchangeRate = SnapshotCoercion.dbl(d["exchangeRate"], 1.0),
+        incoterms = SnapshotCoercion.str(d["incoterms"]),
+        portOfLoading = SnapshotCoercion.str(d["portOfLoading"]),
+        portOfDischarge = SnapshotCoercion.str(d["portOfDischarge"]),
+        shippingBillNo = SnapshotCoercion.str(d["shippingBillNo"]),
+        lutOrIgstType = SnapshotCoercion.str(d["lutOrIgstType"]),
+        packingCratesJson = SnapshotCoercion.jsonArrayStr(d["packingCratesJson"]),
+        irnNo = SnapshotCoercion.str(d["irnNo"]),
+        ackNo = SnapshotCoercion.str(d["ackNo"]),
+        ackDate = SnapshotCoercion.str(d["ackDate"]),
+        signedQrText = SnapshotCoercion.str(d["signedQrText"]),
+        status = SnapshotCoercion.str(d["status"], "UNPAID").ifBlank { "UNPAID" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun valveSerialFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): ValveSerialRecord = ValveSerialRecord(
+        id = id,
+        serialNo = SnapshotCoercion.str(d["serialNo"]),
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        soNo = SnapshotCoercion.str(d["soNo"]),
+        customerName = SnapshotCoercion.str(d["customerName"]),
+        productName = SnapshotCoercion.str(d["productName"]),
+        valveType = SnapshotCoercion.str(d["valveType"]),
+        sizeRating = SnapshotCoercion.str(d["sizeRating"]),
+        materialGrade = SnapshotCoercion.str(d["materialGrade"]),
+        bodyHeatNo = SnapshotCoercion.str(d["bodyHeatNo"]),
+        bonnetHeatNo = SnapshotCoercion.str(d["bonnetHeatNo"]),
+        trimHeatNo = SnapshotCoercion.str(d["trimHeatNo"]),
+        chemicalSpec = SnapshotCoercion.str(d["chemicalSpec"]),
+        mechanicalSpec = SnapshotCoercion.str(d["mechanicalSpec"]),
+        shellTestBar = SnapshotCoercion.dbl(d["shellTestBar"], 207.0),
+        seatTestBar = SnapshotCoercion.dbl(d["seatTestBar"], 152.0),
+        airTestBar = SnapshotCoercion.dbl(d["airTestBar"], 6.0),
+        holdTimeSec = SnapshotCoercion.intVal(d["holdTimeSec"], 60),
+        hydroResult = SnapshotCoercion.str(d["hydroResult"], "PENDING").ifBlank { "PENDING" },
+        ndtStatus = SnapshotCoercion.str(d["ndtStatus"], "PENDING").ifBlank { "PENDING" },
+        finalResult = SnapshotCoercion.str(d["finalResult"], "PENDING").ifBlank { "PENDING" },
+        mtcNo = SnapshotCoercion.str(d["mtcNo"]),
+        mtcDate = SnapshotCoercion.str(d["mtcDate"]),
+        packingNo = SnapshotCoercion.str(d["packingNo"]),
+        dcNo = SnapshotCoercion.str(d["dcNo"]),
+        invoiceNo = SnapshotCoercion.str(d["invoiceNo"]),
+        inspectorName = SnapshotCoercion.str(d["inspectorName"]),
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun bomDefinitionFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): BomDefinitionRecord = BomDefinitionRecord(
+        id = id,
+        parentItemId = SnapshotCoercion.str(d["parentItemId"]),
+        parentItemCode = SnapshotCoercion.str(d["parentItemCode"]),
+        parentItemName = SnapshotCoercion.str(d["parentItemName"]),
+        drawingNo = SnapshotCoercion.str(d["drawingNo"]),
+        drawingRev = SnapshotCoercion.str(d["drawingRev"], "R0").ifBlank { "R0" },
+        revisionDate = SnapshotCoercion.str(d["revisionDate"]),
+        bomLinesJson = SnapshotCoercion.jsonArrayStr(d["bomLinesJson"], "[]").ifBlank { "[]" },
+        workbenchJson = SnapshotCoercion.jsonArrayStr(d["workbenchJson"]),
+        totalEstCost = SnapshotCoercion.dbl(d["totalEstCost"], 0.0),
+        status = SnapshotCoercion.str(d["status"], "ACTIVE").ifBlank { "ACTIVE" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun capaFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): CapaRecord = CapaRecord(
+        id = id,
+        capaNo = SnapshotCoercion.str(d["capaNo"]),
+        recordType = SnapshotCoercion.str(d["recordType"], "COMPLAINT").ifBlank { "COMPLAINT" },
+        complaintDate = SnapshotCoercion.str(d["complaintDate"]),
+        customerName = SnapshotCoercion.str(d["customerName"]),
+        valveSerialNo = SnapshotCoercion.str(d["valveSerialNo"]),
+        prcNo = SnapshotCoercion.str(d["prcNo"]),
+        heatNo = SnapshotCoercion.str(d["heatNo"]),
+        productName = SnapshotCoercion.str(d["productName"]),
+        returnQty = SnapshotCoercion.dbl(d["returnQty"], 0.0),
+        defectCategory = SnapshotCoercion.str(d["defectCategory"], "LEAKAGE").ifBlank { "LEAKAGE" },
+        severity = SnapshotCoercion.str(d["severity"], "MAJOR").ifBlank { "MAJOR" },
+        containmentAction = SnapshotCoercion.str(d["containmentAction"]),
+        rootCause5Why = SnapshotCoercion.str(d["rootCause5Why"]),
+        correctiveAction = SnapshotCoercion.str(d["correctiveAction"]),
+        preventiveAction = SnapshotCoercion.str(d["preventiveAction"]),
+        ownerName = SnapshotCoercion.str(d["ownerName"]),
+        targetDate = SnapshotCoercion.str(d["targetDate"]),
+        closedDate = SnapshotCoercion.str(d["closedDate"]),
+        status = SnapshotCoercion.str(d["status"], "OPEN").ifBlank { "OPEN" },
+        photoProofDataUrl = SnapshotCoercion.str(d["photoProofDataUrl"]),
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun vendorRateFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): VendorRateRecord = VendorRateRecord(
+        id = id,
+        vendorName = SnapshotCoercion.str(d["vendorName"]),
+        processName = SnapshotCoercion.str(d["processName"]),
+        itemName = SnapshotCoercion.str(d["itemName"]),
+        uom = SnapshotCoercion.str(d["uom"], "NOS").ifBlank { "NOS" },
+        contractRate = SnapshotCoercion.dbl(d["contractRate"], 0.0),
+        scrapAllowancePct = SnapshotCoercion.dbl(d["scrapAllowancePct"], 2.0),
+        validFrom = SnapshotCoercion.str(d["validFrom"]),
+        validTo = SnapshotCoercion.str(d["validTo"]),
+        status = SnapshotCoercion.str(d["status"], "ACTIVE").ifBlank { "ACTIVE" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun factoryExpenseFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): FactoryExpenseRecord = FactoryExpenseRecord(
+        id = id,
+        expenseNo = SnapshotCoercion.str(d["expenseNo"]),
+        expenseDate = SnapshotCoercion.str(d["expenseDate"]),
+        category = SnapshotCoercion.str(d["category"], "ELECTRICITY").ifBlank { "ELECTRICITY" },
+        ledgerName = SnapshotCoercion.str(d["ledgerName"]),
+        vendorName = SnapshotCoercion.str(d["vendorName"]),
+        gstin = SnapshotCoercion.str(d["gstin"]),
+        taxableAmount = SnapshotCoercion.dbl(d["taxableAmount"], 0.0),
+        gstPercent = SnapshotCoercion.dbl(d["gstPercent"], 0.0),
+        gstAmount = SnapshotCoercion.dbl(d["gstAmount"], 0.0),
+        totalAmount = SnapshotCoercion.dbl(d["totalAmount"], 0.0),
+        paymentMode = SnapshotCoercion.str(d["paymentMode"], "BANK").ifBlank { "BANK" },
+        refNo = SnapshotCoercion.str(d["refNo"]),
+        itcEligible = SnapshotCoercion.boolVal(d["itcEligible"], false),
+        status = SnapshotCoercion.str(d["status"], "PAID").ifBlank { "PAID" },
+        remark = SnapshotCoercion.str(d["remark"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    fun aiLearningRuleFromMap(
+        id: String,
+        d: Map<String, Any?>,
+        createdAt: Timestamp? = null,
+        updatedAt: Timestamp? = null
+    ): AiLearningRuleRecord = AiLearningRuleRecord(
+        id = id,
+        recordType = SnapshotCoercion.str(d["recordType"], "RULE").ifBlank { "RULE" },
+        category = SnapshotCoercion.str(d["category"], "SOP_RULE").ifBlank { "SOP_RULE" },
+        title = SnapshotCoercion.str(d["title"]),
+        instruction = SnapshotCoercion.str(d["instruction"]),
+        moduleScope = SnapshotCoercion.str(d["moduleScope"], "ALL").ifBlank { "ALL" },
+        languageHint = SnapshotCoercion.str(d["languageHint"], "AUTO").ifBlank { "AUTO" },
+        enabled = SnapshotCoercion.boolVal(d["enabled"], true),
+        helpfulCount = SnapshotCoercion.longVal(d["helpfulCount"], 0L),
+        unhelpfulCount = SnapshotCoercion.longVal(d["unhelpfulCount"], 0L),
+        createdByName = SnapshotCoercion.str(d["createdByName"]),
+        updatedByName = SnapshotCoercion.str(d["updatedByName"]),
+        memberUids = SnapshotCoercion.members(d["memberUids"]),
+        createdBy = SnapshotCoercion.str(d["createdBy"]),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> decodeByClass(
+        clazz: Class<T>,
+        doc: com.google.firebase.firestore.DocumentSnapshot
+    ): T? {
+        val d = doc.data ?: emptyMap<String, Any?>()
+        val cAt = SnapshotCoercion.ts(doc, "createdAt")
+        val uAt = SnapshotCoercion.ts(doc, "updatedAt")
+        return when (clazz) {
+            WorkspaceMeta::class.java -> workspaceMetaFromMap(doc.id, d, cAt, uAt) as T
+            WorkspaceMember::class.java -> workspaceMemberFromMap(doc.id, d, cAt, uAt) as T
+            SharedAiConfig::class.java -> sharedAiConfigFromMap(doc.id, d, cAt, uAt) as T
+            CompanyInfo::class.java -> companyInfoFromMap(doc.id, d, cAt, uAt) as T
+            ConfigMasterRecord::class.java -> configMasterFromMap(doc.id, d, cAt, uAt) as T
+            EmployeeRecord::class.java -> employeeFromMap(doc.id, d, cAt, uAt) as T
+            PartyRecord::class.java -> partyFromMap(doc.id, d, cAt, uAt) as T
+            ItemRecord::class.java -> itemFromMap(doc.id, d, cAt, uAt) as T
+            PurchaseDocRecord::class.java -> PurchaseDocRecord.fromSnapshot(doc) as T
+            StoreTxnRecord::class.java -> storeTxnFromMap(doc.id, d, cAt, uAt) as T
+            PrcRecord::class.java -> prcFromMap(doc.id, d, cAt, uAt) as T
+            ProcessLogRecord::class.java -> processLogFromMap(doc.id, d, cAt, uAt) as T
+            OutsourceChallanRecord::class.java -> outsourceChallanFromMap(doc.id, d, cAt, uAt) as T
+            QcRecord::class.java -> qcFromMap(doc.id, d, cAt, uAt) as T
+            SalesDocRecord::class.java -> SalesDocRecord.fromSnapshot(doc) as T
+            DispatchRecord::class.java -> DispatchRecord.fromSnapshot(doc) as T
+            ShiftAttendanceRecord::class.java -> shiftAttendanceFromMap(doc.id, d, cAt, uAt) as T
+            MachineDowntimeRecord::class.java -> machineDowntimeFromMap(doc.id, d, cAt, uAt) as T
+            AuditLogRecord::class.java -> auditLogFromMap(doc.id, d, cAt, uAt) as T
+            TeamMessageRecord::class.java -> teamMessageFromMap(doc.id, d, cAt, uAt) as T
+            FinanceVoucherRecord::class.java -> financeVoucherFromMap(doc.id, d, cAt, uAt) as T
+            ValveSerialRecord::class.java -> valveSerialFromMap(doc.id, d, cAt, uAt) as T
+            BomDefinitionRecord::class.java -> bomDefinitionFromMap(doc.id, d, cAt, uAt) as T
+            CapaRecord::class.java -> capaFromMap(doc.id, d, cAt, uAt) as T
+            VendorRateRecord::class.java -> vendorRateFromMap(doc.id, d, cAt, uAt) as T
+            FactoryExpenseRecord::class.java -> factoryExpenseFromMap(doc.id, d, cAt, uAt) as T
+            PayrollRecord::class.java -> payrollFromMap(doc.id, d, cAt, uAt) as T
+            GateAndAuditRecord::class.java -> gateAuditFromMap(doc.id, d, cAt, uAt) as T
+            ToolingAssetRecord::class.java -> toolingAssetFromMap(doc.id, d, cAt, uAt) as T
+            QaComplianceRecord::class.java -> qaComplianceFromMap(doc.id, d, cAt, uAt) as T
+            CrmServiceRecord::class.java -> crmServiceFromMap(doc.id, d, cAt, uAt) as T
+            BankingComplianceRecord::class.java -> bankingComplianceFromMap(doc.id, d, cAt, uAt) as T
+            IbrMtcRecord::class.java -> IbrMtcRecord.fromSnapshot(doc) as T
+            IbrLogRecord::class.java -> IbrLogRecord.fromSnapshot(doc) as T
+            IbrMoveRecord::class.java -> IbrMoveRecord.fromSnapshot(doc) as T
+            IbrOrderRecord::class.java -> IbrOrderRecord.fromSnapshot(doc) as T
+            AiLearningRuleRecord::class.java -> aiLearningRuleFromMap(doc.id, d, cAt, uAt) as T
+            else -> doc.toObject(clazz, com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+    }
+}
 
 
 

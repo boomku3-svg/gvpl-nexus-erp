@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocs,
   getFirestore,
+  serverTimestamp,
   setDoc,
   writeBatch,
   type Firestore,
@@ -294,7 +295,12 @@ export async function transferAllWorkspaceData(
 
   const wsSnap = await getDoc(srcWs);
   if (wsSnap.exists()) {
-    await setDoc(dstWs, wsSnap.data(), { merge: true });
+    const wsData = wsSnap.data() as Record<string, unknown>;
+    await setDoc(
+      dstWs,
+      wsData.updatedAt ? wsData : { ...wsData, updatedAt: serverTimestamp() },
+      { merge: true },
+    );
     copiedDocs += 1;
   }
 
@@ -313,7 +319,12 @@ export async function transferAllWorkspaceData(
       const chunk = docs.slice(offset, offset + 350);
       const batch = writeBatch(targetDb);
       for (const d of chunk) {
-        batch.set(doc(dstWs, col.key, d.id), d.data(), { merge: true });
+        const raw = d.data() as Record<string, unknown>;
+        batch.set(
+          doc(dstWs, col.key, d.id),
+          raw.updatedAt ? raw : { ...raw, updatedAt: serverTimestamp() },
+          { merge: true },
+        );
       }
       await batch.commit();
       copiedDocs += chunk.length;
@@ -429,7 +440,12 @@ export async function restoreCompleteWorkspaceJson(
   let restored = 0;
 
   if (parsed.workspaceMeta) {
-    await setDoc(dstWs, deserializeFirestoreValue(parsed.workspaceMeta) as Record<string, unknown>, { merge: true });
+    const metaDoc = deserializeFirestoreValue(parsed.workspaceMeta) as Record<string, unknown>;
+    await setDoc(
+      dstWs,
+      metaDoc.updatedAt ? metaDoc : { ...metaDoc, updatedAt: serverTimestamp() },
+      { merge: true },
+    );
     restored += 1;
   }
 
@@ -448,9 +464,10 @@ export async function restoreCompleteWorkspaceJson(
       const chunk = entries.slice(offset, offset + 350);
       const batch = writeBatch(targetDb);
       for (const [docId, docData] of chunk) {
+        const docPayload = deserializeFirestoreValue(docData) as Record<string, unknown>;
         batch.set(
           doc(dstWs, col.key, docId),
-          deserializeFirestoreValue(docData) as Record<string, unknown>,
+          docPayload.updatedAt ? docPayload : { ...docPayload, updatedAt: serverTimestamp() },
           { merge: true },
         );
       }

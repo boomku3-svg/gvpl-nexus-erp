@@ -403,4 +403,59 @@ class QualityValidationTest {
         assertEquals("2026-07-15", GvplQualityCatalog.computeNextDueDate("15-01-2026", 6))
         assertEquals("2027-02-28", GvplQualityCatalog.computeNextDueDate("2026-02-28", 12))
     }
+
+    @Test
+    fun rejectionReviewAdminOverrideExcludesSelfFromDuplicateAndQtyCaps() {
+        val existing = QcRecord(
+            id = "rr-1",
+            reportNo = "RR/26-27/050",
+            inspectionDate = "15-06-2026",
+            productName = "WCB Body",
+            testCategory = "REJECTION_REVIEW",
+            testMethod = "MANUFACTURING",
+            qcModule = "REJECTION_REVIEW",
+            refDocNo = "PRC/26-27/010",
+            inspectedQty = 5.0,
+            decision = "SCRAP",
+            consequenceApplied = true,
+            detailsJson = GvplQualityCatalog.serializeDetails(QualityDetails(sourceType = "MANUFACTURING", sourceDocId = "pl-1"))
+        )
+        val other = existing.copy(id = "rr-2", reportNo = "RR/26-27/051", inspectedQty = 2.0)
+        val all = listOf(existing, other)
+
+        // Excluding rr-1 counts only rr-2 (2.0), leaving 6.0 - 2.0 = 4.0 qty when source had 6.0
+        val alreadyOther = QualityValidation.computeReviewedQtyForSource(
+            sourceDocId = "pl-1",
+            sourceType = "MANUFACTURING",
+            refDocNo = "PRC/26-27/010",
+            reviewedRecords = all,
+            excludeReviewId = existing.id
+        )
+        assertEquals(2.0, alreadyOther, 0.001)
+
+        // Duplicate check blocks if editingId is blank, succeeds when editingId == existing.id
+        val blocked = QualityValidation.validateRejectionReview(
+            reportNo = existing.reportNo,
+            reviewDate = existing.inspectionDate,
+            productName = existing.productName,
+            decision = "REWORK",
+            reviewQty = 4.0,
+            maxAvailableQty = 4.0,
+            existingReviews = all,
+            editingId = ""
+        )
+        assertFalse(blocked.valid)
+
+        val allowedOverride = QualityValidation.validateRejectionReview(
+            reportNo = existing.reportNo,
+            reviewDate = existing.inspectionDate,
+            productName = existing.productName,
+            decision = "REWORK",
+            reviewQty = 4.0,
+            maxAvailableQty = 4.0,
+            existingReviews = all,
+            editingId = existing.id
+        )
+        assertTrue(allowedOverride.valid)
+    }
 }

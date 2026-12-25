@@ -1,4 +1,4 @@
-import { canApplyDiagnosticIssue, sanitizePatchFields } from './erpDiagnostics';
+import { canApplyDiagnosticIssue, collectionToModuleKey, sanitizePatchFields } from './erpDiagnostics';
 import type {
   DiagnosticIssue,
   DiagnosticPatch,
@@ -36,6 +36,12 @@ const JSON_ARRAY_KEYS = new Set([
   'packingCratesJson',
 ]);
 
+const IMMUTABLE_COLLECTIONS = new Set([
+  'audit_logs',
+  'team_messages',
+  'erp_rollups',
+]);
+
 export function extractLegacySchemaPatch(
   collectionName: string,
   docId: string,
@@ -44,7 +50,10 @@ export function extractLegacySchemaPatch(
   hadFixes: boolean,
   supportsUpdatedAtOrder: boolean
 ): QueuedLegacySchemaPatch | null {
-  if (!docId || !collectionName) return null;
+  const normalizedCol = (collectionName || '').trim().toLowerCase();
+  if (!docId || !normalizedCol || IMMUTABLE_COLLECTIONS.has(normalizedCol) || !collectionToModuleKey(normalizedCol)) {
+    return null;
+  }
 
   const fields: Record<string, unknown> = {};
   const previousFields: Record<string, unknown> = {};
@@ -149,7 +158,8 @@ export function selectSafeAutoHealIssues(
   issues: DiagnosticIssue[],
   isAdmin: boolean,
   canWrite: boolean,
-  canWriteModule: (moduleKey: string) => boolean
+  canWriteModule: (moduleKey: string) => boolean,
+  canModifyModule?: (moduleKey: string) => boolean
 ): DiagnosticIssue[] {
   const seenDocs = new Set<string>();
   const selected: DiagnosticIssue[] = [];
@@ -157,7 +167,7 @@ export function selectSafeAutoHealIssues(
   for (const issue of issues) {
     if (!issue.autoFixable || issue.patches.length === 0) continue;
     if (issue.safeAutoApply === false) continue;
-    if (!canApplyDiagnosticIssue(issue, isAdmin, canWrite, canWriteModule)) continue;
+    if (!canApplyDiagnosticIssue(issue, isAdmin, canWrite, canWriteModule, canModifyModule)) continue;
 
     let overlaps = false;
     for (const patch of issue.patches) {

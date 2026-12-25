@@ -155,6 +155,7 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
     canWrite,
     isAdmin,
     canWriteModule,
+    canModifyModule,
   } = useErp();
 
   const issues = useMemo<DiagnosticIssue[]>(() => {
@@ -183,7 +184,7 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
   const [applying, setApplying] = useState(false);
 
   const isPermitted = (issue: DiagnosticIssue) =>
-    issue.autoFixable && issue.patches.length > 0 && canApplyDiagnosticIssue(issue, isAdmin, canWrite, canWriteModule);
+    issue.autoFixable && issue.patches.length > 0 && canApplyDiagnosticIssue(issue, isAdmin, canWrite, canWriteModule, canModifyModule);
 
   const fixableIssues = useMemo(
     () => issues.filter((i) => i.autoFixable && i.patches.length > 0),
@@ -191,7 +192,7 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
   );
   const permittedFixableIssues = useMemo(
     () => fixableIssues.filter((i) => isPermitted(i)),
-    [fixableIssues, isAdmin, canWrite, canWriteModule]
+    [fixableIssues, isAdmin, canWrite, canWriteModule, canModifyModule]
   );
   const categories = useMemo(
     () => ['ALL', ...Array.from(new Set(issues.map((i) => i.category)))],
@@ -216,11 +217,14 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
 
   const canUndoLast = Boolean(
     lastAutoFixUndo &&
+      lastAutoFixUndo.patches.some((p) => Object.keys(p.previousFields || {}).length > 0) &&
       (isAdmin ||
         (canWrite &&
           lastAutoFixUndo.patches.every((p) => {
-            const mod = collectionToModuleKey(p.collectionName);
-            return mod !== null && canWriteModule(mod);
+            const col = (p.collectionName || '').trim().toLowerCase();
+            if (col === 'process_logs') return false;
+            const mod = collectionToModuleKey(col);
+            return mod !== null && canModifyModule(mod);
           })))
   );
 

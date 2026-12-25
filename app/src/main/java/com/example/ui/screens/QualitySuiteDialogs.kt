@@ -368,15 +368,15 @@ fun RejectionReviewDialog(
         employees.map { SearchableOption(it.name, it.name, "${it.empCode} • ${it.department}") }
     }
 
-    val isLockedConsequence = existingQc != null
+    val isLockedConsequence = existingQc != null && !isAdmin
     ErpFormDialog(
-        title = if (isOverrideEdit) "Reviewed Rejection — ${existingQc.reportNo}" else "Rejection Review ($sourceType)",
-        confirmLabel = if (isOverrideEdit) "Locked" else "Save Decision",
+        title = if (isOverrideEdit) (if (isAdmin) "Admin Override Rejection — ${existingQc.reportNo}" else "Reviewed Rejection — ${existingQc.reportNo}") else "Rejection Review ($sourceType)",
+        confirmLabel = if (isOverrideEdit) (if (isAdmin) "Admin Override & Save" else "Locked") else "Save Decision",
         onDismiss = onDismiss,
         confirmEnabled = !isLockedConsequence,
         onConfirm = {
             if (isLockedConsequence) {
-                errorText = "Reviewed rejections are locked against editing or reopening. Use Retry Action only if downstream consequences are pending."
+                errorText = "Reviewed rejections are locked. Only Workspace Admin can override completed Rejection Reviews."
                 return@ErpFormDialog
             }
             val qty = reviewedQtyText.toDoubleOrNull() ?: 0.0
@@ -426,14 +426,20 @@ fun RejectionReviewDialog(
                 operatorName = operatorName.trim(),
                 decision = decision,
                 detailsJson = GvplQualityCatalog.serializeDetails(det),
-                consequenceApplied = false
+                consequenceApplied = existingQc?.consequenceApplied ?: false
             )
-            onSave(built, false)
+            if (isOverrideEdit) {
+                pendingOverrideRecord = built
+            } else {
+                onSave(built, false)
+            }
         }
     ) {
         QualityDialogErrorBanner(errorText)
         if (isLockedConsequence) {
             StatusBadge("Rejection Review Locked (Read-Only)", BadgeTone.NEUTRAL)
+        } else if (isOverrideEdit) {
+            StatusBadge("Admin Override Mode — Downstream Entry Not Duplicated", BadgeTone.WARNING)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(refNo, { refNo = it }, if (sourceType == "GRN") "GRN No." else "PRC / Ref No.", modifier = Modifier.weight(1f))
@@ -451,6 +457,37 @@ fun RejectionReviewDialog(
         }
         ErpTextField(processName, { processName = it }, "Process / Stage")
         ErpTextField(note, { note = it }, "Review Note", singleLine = false, minLines = 2)
+    }
+
+    pendingOverrideRecord?.let { ov ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingOverrideRecord = null },
+            title = { Text("Confirm Admin Rejection Review Override?") },
+            text = {
+                Text(
+                    if (existingQc?.consequenceApplied == true) {
+                        "Rejection Review ${ov.reportNo} is completed and locked. Overriding updates review fields and records an ADMIN_OVERRIDE audit log without duplicating downstream Rework/Scrap/RTV actions."
+                    } else {
+                        "Override Rejection Review ${ov.reportNo} and execute downstream consequence? This action is logged in the Audit Trail."
+                    }
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        pendingOverrideRecord = null
+                        onSave(ov, true)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Confirm Override") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { pendingOverrideRecord = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
+            }
+        )
     }
 }
 

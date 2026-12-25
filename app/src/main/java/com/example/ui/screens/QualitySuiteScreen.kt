@@ -70,7 +70,8 @@ private data class RejReviewTarget(
     val productName: String,
     val processName: String,
     val pendingQty: Double,
-    val partyName: String = ""
+    val partyName: String = "",
+    val existingQc: QcRecord? = null
 )
 
 @Composable
@@ -669,6 +670,42 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                         Text("Retry Action")
                                                     }
                                                 }
+                                                if (rbac.canOverrideCompletedQc) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            val origQty = if (det.sourceDocId.isNotBlank()) {
+                                                                when (det.sourceType.uppercase()) {
+                                                                    "MANUFACTURING" -> processLogs.firstOrNull { it.id == det.sourceDocId }?.rejectedQty ?: 0.0
+                                                                    "GRN" -> storeTxns.firstOrNull { it.id == det.sourceDocId }?.rejectedQty ?: 0.0
+                                                                    "MANUAL" -> storeTxns.firstOrNull { it.id == det.sourceDocId }?.qty ?: 0.0
+                                                                    else -> 0.0
+                                                                }
+                                                            } else 0.0
+                                                            val otherReviewed = if (origQty > 0.0) {
+                                                                QualityValidation.computeReviewedQtyForSource(
+                                                                    sourceDocId = det.sourceDocId,
+                                                                    sourceType = det.sourceType,
+                                                                    refDocNo = r.refDocNo,
+                                                                    reviewedRecords = allQc,
+                                                                    excludeReviewId = r.id
+                                                                )
+                                                            } else 0.0
+                                                            val maxPend = if (origQty > 0.0) (origQty - otherReviewed).coerceAtLeast(r.inspectedQty) else 0.0
+                                                            reviewingRej = RejReviewTarget(
+                                                                sourceType = det.sourceType.ifBlank { r.testMethod.ifBlank { "MANUAL" } },
+                                                                sourceDocId = det.sourceDocId,
+                                                                refNo = r.refDocNo.ifBlank { r.reportNo },
+                                                                productName = r.productName,
+                                                                processName = r.processName,
+                                                                pendingQty = maxPend,
+                                                                partyName = r.partyName,
+                                                                existingQc = r
+                                                            )
+                                                        }
+                                                    ) {
+                                                        Icon(GvplIcons.EditPen, contentDescription = "Admin Override Review", tint = t.warningInk, modifier = Modifier.size(18.dp))
+                                                    }
+                                                }
                                                 if (canDelete) {
                                                     IconButton(onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }) {
                                                         Icon(GvplIcons.TrashDelete, contentDescription = "Delete", tint = t.dangerInk, modifier = Modifier.size(18.dp))
@@ -1261,8 +1298,9 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             },
             sourceDocId = tgt.sourceDocId,
             partyNameInitial = tgt.partyName,
+            existingQc = tgt.existingQc,
             existingReviews = allQc,
-            maxAvailableQty = if (tgt.sourceType == "MANUAL" && tgt.sourceDocId.isBlank()) 0.0 else tgt.pendingQty,
+            maxAvailableQty = if (tgt.existingQc != null) tgt.pendingQty else if (tgt.sourceType == "MANUAL" && tgt.sourceDocId.isBlank()) 0.0 else tgt.pendingQty,
             isAdmin = rbac.canOverrideCompletedQc
         )
     }

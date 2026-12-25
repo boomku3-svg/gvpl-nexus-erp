@@ -57,7 +57,6 @@ data class IbrMtcRecord(
     companion object {
         fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): IbrMtcRecord {
             val d = doc.data ?: return IbrMtcRecord(id = doc.id)
-            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             return IbrMtcRecord(
                 id = doc.id,
                 no = SnapshotCoercion.str(d["no"]),
@@ -75,8 +74,8 @@ data class IbrMtcRecord(
                 docsJson = SnapshotCoercion.jsonArrayStr(d["docsJson"], "[]").ifBlank { "[]" },
                 memberUids = SnapshotCoercion.members(d["memberUids"]),
                 createdBy = SnapshotCoercion.str(d["createdBy"]),
-                createdAt = doc.getTimestamp("createdAt", est),
-                updatedAt = doc.getTimestamp("updatedAt", est)
+                createdAt = SnapshotCoercion.ts(doc, "createdAt"),
+                updatedAt = SnapshotCoercion.ts(doc, "updatedAt")
             )
         }
     }
@@ -143,7 +142,6 @@ data class IbrLogRecord(
     companion object {
         fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): IbrLogRecord {
             val d = doc.data ?: return IbrLogRecord(id = doc.id)
-            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             return IbrLogRecord(
                 id = doc.id,
                 mtcId = SnapshotCoercion.str(d["mtcId"]),
@@ -161,8 +159,8 @@ data class IbrLogRecord(
                 prcNo = SnapshotCoercion.str(d["prcNo"]),
                 memberUids = SnapshotCoercion.members(d["memberUids"]),
                 createdBy = SnapshotCoercion.str(d["createdBy"]),
-                createdAt = doc.getTimestamp("createdAt", est),
-                updatedAt = doc.getTimestamp("updatedAt", est)
+                createdAt = SnapshotCoercion.ts(doc, "createdAt"),
+                updatedAt = SnapshotCoercion.ts(doc, "updatedAt")
             )
         }
     }
@@ -210,7 +208,6 @@ data class IbrMoveRecord(
     companion object {
         fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): IbrMoveRecord {
             val d = doc.data ?: return IbrMoveRecord(id = doc.id)
-            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             return IbrMoveRecord(
                 id = doc.id,
                 mtcId = SnapshotCoercion.str(d["mtcId"]),
@@ -225,8 +222,8 @@ data class IbrMoveRecord(
                 returnDate = SnapshotCoercion.str(d["returnDate"]),
                 memberUids = SnapshotCoercion.members(d["memberUids"]),
                 createdBy = SnapshotCoercion.str(d["createdBy"]),
-                createdAt = doc.getTimestamp("createdAt", est),
-                updatedAt = doc.getTimestamp("updatedAt", est)
+                createdAt = SnapshotCoercion.ts(doc, "createdAt"),
+                updatedAt = SnapshotCoercion.ts(doc, "updatedAt")
             )
         }
     }
@@ -272,7 +269,6 @@ data class IbrOrderRecord(
     companion object {
         fun fromSnapshot(doc: com.google.firebase.firestore.DocumentSnapshot): IbrOrderRecord {
             val d = doc.data ?: return IbrOrderRecord(id = doc.id)
-            val est = com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             return IbrOrderRecord(
                 id = doc.id,
                 orderNo = SnapshotCoercion.str(d["orderNo"]),
@@ -288,8 +284,8 @@ data class IbrOrderRecord(
                 status = SnapshotCoercion.str(d["status"], "Open").ifBlank { "Open" },
                 memberUids = SnapshotCoercion.members(d["memberUids"]),
                 createdBy = SnapshotCoercion.str(d["createdBy"]),
-                createdAt = doc.getTimestamp("createdAt", est),
-                updatedAt = doc.getTimestamp("updatedAt", est)
+                createdAt = SnapshotCoercion.ts(doc, "createdAt"),
+                updatedAt = SnapshotCoercion.ts(doc, "updatedAt")
             )
         }
     }
