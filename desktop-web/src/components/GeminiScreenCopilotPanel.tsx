@@ -292,6 +292,8 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     saveRecord,
     sendTeamMessage,
     adjustItemStock,
+    legacyDiagnosticIssues,
+    runAiSelfHeal,
     notify,
   } = useErp();
 
@@ -344,8 +346,8 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
   }, [listening, loading, emblemOverride, prefs.vibe, prefs.humorLevel]);
 
   const diagnostics = useMemo(
-    () =>
-      scanErpHealth({
+    () => [
+      ...scanErpHealth({
         items,
         parties,
         configMasters,
@@ -357,6 +359,8 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
         salesDocs: allSalesDocs,
         dispatchRecords: allDispatchRecords,
       }),
+      ...legacyDiagnosticIssues,
+    ],
     [
       items,
       parties,
@@ -368,6 +372,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
       allQcRecords,
       allSalesDocs,
       allDispatchRecords,
+      legacyDiagnosticIssues,
     ]
   );
 
@@ -457,6 +462,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
       saveRecord,
       sendTeamMessage,
       adjustItemStock,
+      runAiSelfHeal,
       items,
       storeTxns: allStoreTxns.length > 0 ? allStoreTxns : storeTxns,
       prcOrders: allPrcOrders.length > 0 ? allPrcOrders : prcOrders,
@@ -485,6 +491,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
       saveRecord,
       sendTeamMessage,
       adjustItemStock,
+      runAiSelfHeal,
       items,
       allStoreTxns,
       storeTxns,

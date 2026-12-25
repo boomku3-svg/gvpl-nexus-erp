@@ -936,6 +936,7 @@ class AiSettingsRepository(private val context: Context) {
         - {"type":"OPEN_QR_LOOKUP","label":"Scan / Lookup Valve QR"}
         - {"type":"SWITCH_FY","label":"Switch FY 26-27","payload":{"financialYear":"26-27"}}
         - {"type":"OPEN_AUTOFIX","label":"Run ERP Health Scan & Auto-Fix"}
+        - {"type":"RUN_AI_SELF_HEAL","label":"Run AI Self-Heal (Safe Auto-Repair & Sync Recovery)"}
         Purchase & Masters (1-Tap Preview Save):
         - {"type":"CREATE_PURCHASE_INDENT","label":"Create Purchase Indent","payload":{"itemName":"...","qty":"20","uom":"NOS","remark":"..."}}
         - {"type":"CREATE_RFQ_DRAFT","label":"Draft Vendor RFQ","payload":{"itemName":"...","qty":"20","partyName":"...","remark":"..."}}

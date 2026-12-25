@@ -83,8 +83,13 @@ import com.example.data.MonthlySalesInvoicePoint
 import com.example.data.ServerDeleteStatus
 import com.example.data.ServerResyncReport
 import com.example.data.DeleteBlockerState
+import com.example.data.DiagnosticCategory
 import com.example.data.DiagnosticIssue
 import com.example.data.DiagnosticPatch
+import com.example.data.QueuedLegacySchemaPatch
+import com.example.data.SelfHealActivityEntry
+import com.example.data.SelfHealStatus
+import com.example.data.SelfHealTrigger
 import com.example.data.DispatchRecord
 import com.example.data.EmployeeRecord
 import com.example.auth.DriveAuthAttempt
@@ -211,6 +216,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -221,6 +227,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import java.text.DecimalFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1696,6 +1703,18 @@ class ErpViewModel(
     private val _lastAutoFixUndo = MutableStateFlow<AutoFixUndoEntry?>(null)
     val lastAutoFixUndo: StateFlow<AutoFixUndoEntry?> = _lastAutoFixUndo.asStateFlow()
 
+    private val selfHealMutex = Mutex()
+    private val _selfHealActivity = MutableStateFlow<List<SelfHealActivityEntry>>(emptyList())
+    val selfHealActivity: StateFlow<List<SelfHealActivityEntry>> = _selfHealActivity.asStateFlow()
+
+    private val _isSelfHealing = MutableStateFlow(false)
+    val isSelfHealing: StateFlow<Boolean> = _isSelfHealing.asStateFlow()
+
+    private val _lastSelfHealSummary = MutableStateFlow<String?>(null)
+    val lastSelfHealSummary: StateFlow<String?> = _lastSelfHealSummary.asStateFlow()
+
+    private var lastAutoHealSweepAtMs = 0L
+
     private val integritySnapshot: StateFlow<WorkspaceIntegritySnapshot> = combine(
         combine(configMasters, items, parties, employees) { cfg, itm, pty, emp ->
             listOf<Any>(cfg, itm, pty, emp)
@@ -1732,8 +1751,12 @@ class ErpViewModel(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WorkspaceIntegritySnapshot())
 
-    val diagnosticIssues: StateFlow<List<DiagnosticIssue>> = combine(integritySnapshot, _session) { snap, _ ->
-        ErpDiagnostics.scanErpHealth(snap)
+    val diagnosticIssues: StateFlow<List<DiagnosticIssue>> = combine(
+        integritySnapshot,
+        repository.legacySchemaPatches,
+        _session
+    ) { snap, legacyPatches, _ ->
+        ErpDiagnostics.scanErpHealth(snap) + ErpDiagnostics.buildLegacyDiagnosticIssues(legacyPatches, 50)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     init {
@@ -1751,6 +1774,55 @@ class ErpViewModel(
         observeOwnApprovalChanges()
         observeWorkspaceFyRollover()
         observeLiveMirrorWrites()
+        observeAutonomousSelfHeal()
+    }
+
+    private fun observeAutonomousSelfHeal() {
+        viewModelScope.launch {
+            combine(
+                _session,
+                lastServerSyncAt,
+                diagnosticIssues,
+                syncErrorDetails,
+                isDeviceOffline
+            ) { currentSession, lastSync, issues, errs, offline ->
+                listOf<Any?>(currentSession, lastSync, issues, errs, offline)
+            }.collectLatest { tuple ->
+                val currentSession = tuple[0] as WorkspaceSession
+                val lastSync = tuple[1] as? String
+                @Suppress("UNCHECKED_CAST")
+                val issues = tuple[2] as List<DiagnosticIssue>
+                @Suppress("UNCHECKED_CAST")
+                val errs = tuple[3] as Map<String, String>
+                val offline = tuple[4] as Boolean
+
+                if (currentSession.status != AccessStatus.AUTHORIZED || lastSync.isNullOrBlank()) {
+                    return@collectLatest
+                }
+                delay(6000L)
+                val safeCount = ErpDiagnostics.selectSafeAutoHealIssues(issues, currentSession).size
+                val now = System.currentTimeMillis()
+                if (
+                    ErpDiagnostics.canRunAutonomousHealSweep(
+                        nowMs = now,
+                        lastSweepAtMs = lastAutoHealSweepAtMs,
+                        cooldownMs = 120_000L,
+                        inFlight = _isSelfHealing.value,
+                        isDeviceOffline = offline,
+                        canWrite = AiActionExecutor.canUserWrite(currentSession),
+                        safeIssueCount = safeCount,
+                        erroredCollectionsCount = errs.size
+                    )
+                ) {
+                    lastAutoHealSweepAtMs = System.currentTimeMillis()
+                    runAiSelfHeal(
+                        trigger = SelfHealTrigger.AUTO_SWEEP,
+                        silent = true,
+                        retryFailedListeners = errs.isNotEmpty()
+                    )
+                }
+            }
+        }
     }
 
     private fun observeLiveMirrorWrites() {
@@ -7353,6 +7425,129 @@ class ErpViewModel(
         }
     }
 
+    fun dismissLastSelfHealSummary() {
+        _lastSelfHealSummary.value = null
+    }
+
+    fun runAiSelfHeal(
+        trigger: SelfHealTrigger = SelfHealTrigger.MANUAL,
+        silent: Boolean = (trigger == SelfHealTrigger.AUTO_SWEEP),
+        retryFailedListeners: Boolean = true
+    ) {
+        val currentSession = _session.value
+        if (currentSession.status != AccessStatus.AUTHORIZED) {
+            if (!silent) showMessage("Sign in to an authorized workspace to run AI Self-Heal.")
+            return
+        }
+        if (!selfHealMutex.tryLock()) return
+        viewModelScope.launch {
+            _isSelfHealing.value = true
+            try {
+                val ts = SimpleDateFormat("dd-MM HH:mm:ss", Locale.US).format(Date())
+                var retriedCollections = 0
+                var syncFailureMsg: String? = null
+                val erroredCount = syncErrorDetails.value.size.coerceAtLeast(syncErrorInfo.value.size)
+
+                if (retryFailedListeners && !_isDeviceOffline.value && (erroredCount > 0 || trigger == SelfHealTrigger.SYNC_RECOVERY)) {
+                    repository.nudgeReconnect()
+                    val resyncRes = repository.forceServerResync(
+                        isAdmin = currentSession.isAdmin,
+                        myUid = currentSession.member?.uid
+                    )
+                    resyncRes.fold(
+                        onSuccess = { report ->
+                            retriedCollections = if (erroredCount > 0) erroredCount else report.succeededCollections
+                            if (!report.hasErrors) {
+                                _streamError.value = null
+                            }
+                        },
+                        onFailure = { err ->
+                            syncFailureMsg = err.localizedMessage
+                        }
+                    )
+                }
+
+                val safeIssues = ErpDiagnostics.selectSafeAutoHealIssues(diagnosticIssues.value, currentSession)
+                var fixedIssuesCount = 0
+                var repairedLegacyDocs = 0
+                var canUndo = false
+                var writeErrorMsg: String? = null
+
+                if (safeIssues.isNotEmpty() && !_isDeviceOffline.value && AiActionExecutor.canUserWrite(currentSession)) {
+                    val patches = safeIssues.flatMap { it.patches }
+                    val uid = currentSession.member?.uid.orEmpty().trim()
+                    repository.applyDiagnosticPatchesBatch(patches).fold(
+                        onSuccess = { docCount ->
+                            fixedIssuesCount = safeIssues.count { it.category != DiagnosticCategory.LEGACY_SCHEMA }
+                            repairedLegacyDocs = safeIssues.count { it.category == DiagnosticCategory.LEGACY_SCHEMA }
+                            val entry = AutoFixUndoEntry(
+                                appliedAt = ts,
+                                patches = patches,
+                                summary = "AI Self-Heal (${trigger.name.replace('_', ' ')}): ${safeIssues.size} fix(es) across $docCount record(s)"
+                            )
+                            _lastAutoFixUndo.value = entry
+                            _autoFixUndoLoadedForUid = uid
+                            repository.saveLastAutoFixUndo(uid, entry)
+                            _lastSelfHealSummary.value =
+                                "AI Self-Heal repaired ${safeIssues.size} safe issue(s) across $docCount record(s)."
+                            canUndo = true
+                            repository.recordAuditLog(
+                                "Auto-Fix",
+                                "UPDATE",
+                                "$docCount self-heal patches",
+                                "AI Self-Heal (${trigger.name}): ${safeIssues.joinToString { it.title }.take(280)}"
+                            )
+                        },
+                        onFailure = { err ->
+                            writeErrorMsg = err.localizedMessage ?: "Auto-heal batch write failed"
+                        }
+                    )
+                }
+
+                val status = when {
+                    writeErrorMsg != null || syncFailureMsg != null -> SelfHealStatus.PARTIAL
+                    fixedIssuesCount > 0 || repairedLegacyDocs > 0 || retriedCollections > 0 -> SelfHealStatus.APPLIED
+                    else -> SelfHealStatus.NO_ISSUES
+                }
+                val summary = buildString {
+                    when (status) {
+                        SelfHealStatus.NO_ISSUES -> append("All ERP collections & data checks healthy.")
+                        SelfHealStatus.PARTIAL -> {
+                            append("Self-Heal partial recovery")
+                            writeErrorMsg?.let { append(" ($it)") }
+                            syncFailureMsg?.let { append(" ($it)") }
+                        }
+                        SelfHealStatus.APPLIED -> {
+                            val parts = mutableListOf<String>()
+                            if (fixedIssuesCount > 0) parts += "$fixedIssuesCount integrity fix(es)"
+                            if (repairedLegacyDocs > 0) parts += "$repairedLegacyDocs legacy doc(s) normalized"
+                            if (retriedCollections > 0) parts += "$retriedCollections listener(s) recovered"
+                            append("Self-Heal applied: ${parts.joinToString(", ")}.")
+                        }
+                    }
+                }
+                val logEntry = SelfHealActivityEntry(
+                    id = "heal_${System.currentTimeMillis()}",
+                    timestamp = ts,
+                    trigger = trigger,
+                    status = status,
+                    fixedIssues = fixedIssuesCount,
+                    repairedLegacyDocs = repairedLegacyDocs,
+                    retriedCollections = retriedCollections,
+                    summary = summary,
+                    canUndo = canUndo
+                )
+                _selfHealActivity.value = ErpDiagnostics.appendSelfHealLog(_selfHealActivity.value, logEntry)
+                if (!silent) {
+                    showMessage(summary)
+                }
+            } finally {
+                _isSelfHealing.value = false
+                selfHealMutex.unlock()
+            }
+        }
+    }
+
     fun undoLastAutoFix() {
         ensureAutoFixUndoLoaded()
         val undo = _lastAutoFixUndo.value ?: return
@@ -7383,6 +7578,7 @@ class ErpViewModel(
             repository.applyDiagnosticPatchesBatch(revertPatches).fold(
                 onSuccess = { count ->
                     _lastAutoFixUndo.value = null
+                    _lastSelfHealSummary.value = null
                     repository.saveLastAutoFixUndo(uid, null)
                     showMessage("Reverted last Auto-Fix ($count record(s) restored).")
                     repository.recordAuditLog("Auto-Fix", "UPDATE", "Undo $count", "Reverted Auto-Fix applied at ${undo.appliedAt}")

@@ -54,6 +54,8 @@ import com.example.data.DeleteBlockerState
 import com.example.data.DiagnosticIssue
 import com.example.data.DiagnosticSeverity
 import com.example.data.LinkedRecordRef
+import com.example.data.SelfHealActivityEntry
+import com.example.data.SelfHealStatus
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
@@ -306,7 +308,10 @@ fun AutoFixDiagnosticsDialog(
     onClose: () -> Unit,
     auditLogs: List<com.example.data.AuditLogRecord> = emptyList(),
     canApplyIssue: (DiagnosticIssue) -> Boolean = { true },
-    canUndoLast: Boolean = true
+    canUndoLast: Boolean = true,
+    selfHealActivity: List<SelfHealActivityEntry> = emptyList(),
+    isSelfHealing: Boolean = false,
+    onRunSelfHeal: (() -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
     var activeTab by remember { mutableStateOf("ISSUES") } // ISSUES | HISTORY
@@ -442,7 +447,7 @@ fun AutoFixDiagnosticsDialog(
                                 )
                             ) {
                                 Text(
-                                    text = "History (${autoFixHistory.size})",
+                                    text = "History (${autoFixHistory.size + selfHealActivity.size})",
                                     color = if (activeTab == "HISTORY") t.accentPrimary else t.textSecondary,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -494,10 +499,10 @@ fun AutoFixDiagnosticsDialog(
                         }
 
                         if (activeTab == "HISTORY") {
-                            if (autoFixHistory.isEmpty()) {
+                            if (autoFixHistory.isEmpty() && selfHealActivity.isEmpty()) {
                                 EmptyStateCard(
                                     title = "No Auto-Fix History Yet",
-                                    subtitle = "Every applied Auto-Fix batch and Undo rollback is logged here from the workspace audit trail.",
+                                    subtitle = "Every applied Auto-Fix batch, autonomous Self-Heal sweep, and Undo rollback is logged here.",
                                     actionLabel = "View Issues",
                                     onAction = { activeTab = "ISSUES" }
                                 )
@@ -509,6 +514,50 @@ fun AutoFixDiagnosticsDialog(
                                         .heightIn(max = 380.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    items(selfHealActivity, key = { "heal_${it.id}" }) { entry ->
+                                        val healTone = when (entry.status) {
+                                            SelfHealStatus.APPLIED -> BadgeTone.SUCCESS
+                                            SelfHealStatus.PARTIAL -> BadgeTone.WARNING
+                                            SelfHealStatus.NO_ISSUES -> BadgeTone.INFO
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = t.headerSurface,
+                                            border = BorderStroke(1.dp, t.accentBorder),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    StatusBadge(
+                                                        label = "SELF-HEAL • ${entry.trigger.name.replace('_', ' ')}",
+                                                        tone = healTone
+                                                    )
+                                                    Text(
+                                                        text = entry.timestamp,
+                                                        style = MonoCodeStyle,
+                                                        color = t.textMeta
+                                                    )
+                                                }
+                                                Text(
+                                                    text = entry.summary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = t.textPrimary
+                                                )
+                                                Text(
+                                                    text = "Integrity: ${entry.fixedIssues} • Legacy: ${entry.repairedLegacyDocs} • Retried: ${entry.retriedCollections}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = t.textMeta
+                                                )
+                                            }
+                                        }
+                                    }
                                     items(autoFixHistory, key = { it.id.ifBlank { "${it.logTime}_${it.docRef}_${it.summary}" } }) { log ->
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
@@ -770,26 +819,48 @@ fun AutoFixDiagnosticsDialog(
                         ) {
                             Text("Close", color = t.textSecondary)
                         }
-                        if (activeTab == "ISSUES" && permittedFixableIds.isNotEmpty()) {
-                            Button(
-                                onClick = { onApplyFixes(selectedIds) },
-                                enabled = !isApplying && selectedIds.isNotEmpty(),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("autofix_apply_btn"),
-                                shape = RoundedCornerShape(6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
-                            ) {
-                                if (isApplying) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = Color.White,
-                                        strokeWidth = 2.dp
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (onRunSelfHeal != null) {
+                                OutlinedButton(
+                                    onClick = onRunSelfHeal,
+                                    enabled = !isApplying && !isSelfHealing,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("autofix_run_self_heal_btn"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, t.accentPrimary)
+                                ) {
+                                    Text(
+                                        text = if (isSelfHealing) "Healing..." else "Run AI Self-Heal",
+                                        color = t.accentPrimary,
+                                        maxLines = 1
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Applying...")
-                                } else {
-                                    Text("Apply ${selectedIds.size} Safe Fix${if (selectedIds.size == 1) "" else "es"}")
+                                }
+                            }
+                            if (activeTab == "ISSUES" && permittedFixableIds.isNotEmpty()) {
+                                Button(
+                                    onClick = { onApplyFixes(selectedIds) },
+                                    enabled = !isApplying && !isSelfHealing && selectedIds.isNotEmpty(),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("autofix_apply_btn"),
+                                    shape = RoundedCornerShape(6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                                ) {
+                                    if (isApplying) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = Color.White,
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Applying...")
+                                    } else {
+                                        Text("Apply ${selectedIds.size} Fix${if (selectedIds.size == 1) "" else "es"}")
+                                    }
                                 }
                             }
                         }

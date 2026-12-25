@@ -184,6 +184,17 @@ object AiActionExecutor {
                 viewModel.openAutoFixDialog()
                 return AiActionExecutionOutcome(true, "Opened ERP Auto-Fix Scanner.")
             }
+            "RUN_AI_SELF_HEAL" -> {
+                viewModel.runAiSelfHeal(
+                    trigger = SelfHealTrigger.AI_DOST,
+                    silent = false,
+                    retryFailedListeners = true
+                )
+                return AiActionExecutionOutcome(
+                    ok = true,
+                    message = "Started AI Self-Heal & Sync Recovery. Review Auto-Fix History or Undo bar if repairs were applied."
+                )
+            }
             "OPEN_EXPLAIN" -> {
                 onDismissAssistant()
                 action.destination?.let { viewModel.navigateTo(it, action.subSection) }

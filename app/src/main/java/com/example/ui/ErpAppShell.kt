@@ -718,6 +718,9 @@ private fun AdaptiveErpShell(
     val showAutoFixDialog by viewModel.showAutoFixDialog.collectAsStateWithLifecycle()
     val isApplyingAutoFix by viewModel.isApplyingAutoFix.collectAsStateWithLifecycle()
     val lastAutoFixUndo by viewModel.lastAutoFixUndo.collectAsStateWithLifecycle()
+    val selfHealActivity by viewModel.selfHealActivity.collectAsStateWithLifecycle()
+    val isSelfHealing by viewModel.isSelfHealing.collectAsStateWithLifecycle()
+    val lastSelfHealSummary by viewModel.lastSelfHealSummary.collectAsStateWithLifecycle()
     val pendingReturnContext by viewModel.pendingReturnContext.collectAsStateWithLifecycle()
     val pendingDeletes by viewModel.pendingDeletes.collectAsStateWithLifecycle()
     val showExplainDialog by viewModel.showExplainDialog.collectAsStateWithLifecycle()
@@ -1504,6 +1507,79 @@ private fun AdaptiveErpShell(
                         }
                     }
 
+                    val canUndoLastAutoFix = remember(lastAutoFixUndo, session) {
+                        lastAutoFixUndo?.let { entry ->
+                            session.isAdmin || (
+                                com.example.data.AiActionExecutor.canUserWrite(session) &&
+                                    entry.patches.all { patch ->
+                                        val mod = com.example.data.ErpDiagnostics.collectionToModuleKey(patch.collectionName) ?: return@all false
+                                        com.example.data.GvplUserCatalog.canPerformModuleAction(session.member, session.isAdmin, mod, 'W')
+                                    }
+                                )
+                        } ?: false
+                    }
+
+                    val healBannerText = lastSelfHealSummary
+                    if (!healBannerText.isNullOrBlank()) {
+                        Surface(
+                            color = t.accentContainer,
+                            border = BorderStroke(1.dp, t.accentBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_self_heal_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = healBannerText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = t.accentPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (lastAutoFixUndo != null && canUndoLastAutoFix) {
+                                        TextButton(
+                                            onClick = { viewModel.undoLastAutoFix() },
+                                            enabled = !isApplyingAutoFix && !isSelfHealing,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("ai_self_heal_undo_btn")
+                                        ) {
+                                            Text("Undo", color = t.accentPrimary, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = { viewModel.openAutoFixDialog() },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("ai_self_heal_log_btn")
+                                    ) {
+                                        Text("Log", color = t.textPrimary, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.dismissLastSelfHealSummary() },
+                                        modifier = Modifier.testTag("dismiss_self_heal_btn")
+                                    ) {
+                                        Icon(
+                                            GvplIcons.CloseX,
+                                            contentDescription = "Dismiss AI Self-Heal notice",
+                                            tint = t.accentPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     val returnCtx = pendingReturnContext
                     if (returnCtx != null) {
                         Surface(
@@ -1869,6 +1945,33 @@ private fun AdaptiveErpShell(
                             }
                         }
                     }
+
+                    val latestHeal = selfHealActivity.firstOrNull()
+                    if (latestHeal != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = t.accentContainer,
+                            border = BorderStroke(1.dp, t.accentBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    "Last AI Self-Heal (${latestHeal.timestamp} • ${latestHeal.trigger.name.replace('_', ' ')})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = t.accentPrimary
+                                )
+                                Text(
+                                    latestHeal.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.textPrimary
+                                )
+                            }
+                        }
+                    }
                 }
             },
             dismissButton = {
@@ -1898,9 +2001,25 @@ private fun AdaptiveErpShell(
                     ) {
                         Text("Close")
                     }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.runAiSelfHeal(
+                                trigger = com.example.data.SelfHealTrigger.SYNC_RECOVERY,
+                                silent = false,
+                                retryFailedListeners = true
+                            )
+                        },
+                        enabled = !isForceSyncing && !isSelfHealing,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("sync_diag_self_heal_btn"),
+                        border = BorderStroke(1.dp, t.accentPrimary)
+                    ) {
+                        Text(if (isSelfHealing) "Healing..." else "Auto-Heal & Sync")
+                    }
                     Button(
                         onClick = { viewModel.forceCloudResync(manual = true) },
-                        enabled = !isForceSyncing,
+                        enabled = !isForceSyncing && !isSelfHealing,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("sync_diag_force_sync_btn")
@@ -1944,6 +2063,15 @@ private fun AdaptiveErpShell(
             auditLogs = autoFixAuditLogs,
             canApplyIssue = { issue -> com.example.data.ErpDiagnostics.canApplyIssue(issue, session) },
             canUndoLast = canUndoLast,
+            selfHealActivity = selfHealActivity,
+            isSelfHealing = isSelfHealing,
+            onRunSelfHeal = {
+                viewModel.runAiSelfHeal(
+                    trigger = com.example.data.SelfHealTrigger.MANUAL,
+                    silent = false,
+                    retryFailedListeners = true
+                )
+            },
             onApplyFixes = { ids -> viewModel.applyAutoFixIssues(ids) },
             onUndoLast = { viewModel.undoLastAutoFix() },
             onClose = { viewModel.closeAutoFixDialog() }

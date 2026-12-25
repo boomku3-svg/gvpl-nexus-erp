@@ -2070,7 +2070,9 @@ enum class DiagnosticCategory {
     PRC_MATH,
     BROKEN_LINK,
     DOC_NUMBERING,
-    DUPLICATE_MASTER
+    DUPLICATE_MASTER,
+    LEGACY_SCHEMA,
+    SYNC_RECOVERY
 }
 
 data class DiagnosticPatch(
@@ -2090,13 +2092,42 @@ data class DiagnosticIssue(
     val beforeSummary: String,
     val afterSummary: String,
     val autoFixable: Boolean,
-    val patches: List<DiagnosticPatch>
+    val patches: List<DiagnosticPatch>,
+    val safeAutoApply: Boolean = true,
+    val source: String = "INTEGRITY_SCAN"
 )
 
 data class AutoFixUndoEntry(
     val appliedAt: String,
     val patches: List<DiagnosticPatch>,
     val summary: String
+)
+
+enum class SelfHealTrigger { AUTO_SWEEP, MANUAL, SYNC_RECOVERY, AI_DOST }
+
+enum class SelfHealStatus { APPLIED, NO_ISSUES, PARTIAL }
+
+data class SelfHealActivityEntry(
+    val id: String,
+    val timestamp: String,
+    val trigger: SelfHealTrigger,
+    val status: SelfHealStatus,
+    val fixedIssues: Int,
+    val repairedLegacyDocs: Int,
+    val retriedCollections: Int,
+    val summary: String,
+    val canUndo: Boolean
+)
+
+data class QueuedLegacySchemaPatch(
+    val key: String,
+    val collectionName: String,
+    val docId: String,
+    val docRef: String,
+    val fields: Map<String, Any>,
+    val previousFields: Map<String, Any>,
+    val needsUpdatedAt: Boolean,
+    val reason: String
 )
 
 @Keep

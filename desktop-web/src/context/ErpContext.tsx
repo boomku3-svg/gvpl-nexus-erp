@@ -63,7 +63,17 @@ import {
   canApplyDiagnosticIssue,
   collectionToModuleKey as diagnosticCollectionToModuleKey,
   sanitizePatchFields,
+  scanErpHealth,
 } from '../lib/erpDiagnostics';
+import {
+  appendSelfHealLog,
+  buildLegacyDiagnosticIssues,
+  canRunAutonomousHealSweep,
+  createSelfHealActivityEntry,
+  extractLegacySchemaPatch,
+  selectSafeAutoHealIssues,
+  type QueuedLegacySchemaPatch,
+} from '../lib/selfHealEngine';
 import {
   deterministicConfigDocId,
   validateCompanyInfo,
@@ -119,6 +129,8 @@ import {
   type CompanyInfo,
   type ConfigMasterRecord,
   type DiagnosticIssue,
+  type SelfHealActivityEntry,
+  type SelfHealTrigger,
   type DispatchRecord,
   type EmployeeRecord,
   type ErpDestination,
@@ -465,6 +477,15 @@ interface ErpContextValue {
   lastAutoFixUndo: AutoFixUndoEntry | null;
   applyAutoFixBatch: (issues: DiagnosticIssue[]) => Promise<number>;
   undoLastAutoFix: () => Promise<number>;
+  legacyDiagnosticIssues: DiagnosticIssue[];
+  selfHealActivity: SelfHealActivityEntry[];
+  isSelfHealing: boolean;
+  lastSelfHealSummary: string | null;
+  dismissLastSelfHealSummary: () => void;
+  runAiSelfHeal: (
+    trigger?: SelfHealTrigger,
+    options?: { silent?: boolean; retryFailedListeners?: boolean }
+  ) => Promise<{ fixedIssues: number; repairedLegacyDocs: number; retriedCollections: number; summary: string }>;
   agentDraftAction: { type: string; payload: Record<string, unknown> } | null;
   setAgentDraftAction: (act: { type: string; payload: Record<string, unknown> } | null) => void;
   pendingIndentPrefill: IndentPrefillDraft | null;
@@ -1507,6 +1528,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const collectionsWithoutUpdatedAtRef = useRef<Set<string>>(new Set());
   const updatedAtProbeAttemptedRef = useRef<Set<string>>(new Set());
   const offlineGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [selfHealActivity, setSelfHealActivity] = useState<SelfHealActivityEntry[]>([]);
+  const [isSelfHealing, setIsSelfHealing] = useState(false);
+  const [lastSelfHealSummary, setLastSelfHealSummary] = useState<string | null>(null);
+  const [legacyPatchVersion, setLegacyPatchVersion] = useState(0);
+  const selfHealInFlightRef = useRef(false);
+  const lastAutoHealSweepAtRef = useRef<number>(0);
+  const legacyPatchQueueRef = useRef<Map<string, QueuedLegacySchemaPatch>>(new Map());
+  const listenerReattachRef = useRef<Record<string, () => void>>({});
+  const collectionUnsubRef = useRef<Record<string, Unsubscribe>>({});
   const [chatReadMap, setChatReadMap] = useState<Record<string, number>>(loadChatReadMap);
 
   const [workspace, setWorkspace] = useState<WorkspaceMeta | null>(null);
@@ -2001,92 +2031,121 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         collectionMapperRef.current[colName] = mapper as ((id: string, data: Record<string, unknown>) => unknown) | undefined;
         const winLimit = liveWindowLimitFor(colName);
         const attachColListener = (useOrderBy: boolean) => {
+          collectionUnsubRef.current[colName]?.();
           const colQ = useOrderBy
             ? query(wsCol(db, colName), orderBy('updatedAt', 'desc'), limit(winLimit))
             : query(wsCol(db, colName), limit(winLimit));
 
-          unsubsRef.current.push(
-            onSnapshot(
-              colQ,
-              { includeMetadataChanges: true },
-              (snap) => {
-                let fixedCount = 0;
-                let pendingCount = 0;
-                const normalized: T[] = [];
-                for (const d of snap.docs) {
-                  try {
-                    if (d.metadata.hasPendingWrites) pendingCount += 1;
-                    const rawData = (d.data() || {}) as Record<string, unknown>;
-                    const { doc: sanitized, hadFixes } = sanitizeFirestoreDoc<T>(colName, d.id, rawData);
-                    if (hadFixes) fixedCount += 1;
-                    if (!mapper) {
-                      normalized.push(sanitized);
-                    } else {
-                      const mapped = mapper(d.id, sanitized as unknown as Record<string, unknown>);
-                      normalized.push({ ...sanitized, ...mapped });
+          const unsub = onSnapshot(
+            colQ,
+            { includeMetadataChanges: true },
+            (snap) => {
+              let fixedCount = 0;
+              let pendingCount = 0;
+              let legacyQueueMutated = false;
+              const normalized: T[] = [];
+              const supportsUpdatedAt = supportsSingleFieldOrderByUpdatedAt(colName);
+              for (const d of snap.docs) {
+                try {
+                  if (d.metadata.hasPendingWrites) pendingCount += 1;
+                  const rawData = (d.data() || {}) as Record<string, unknown>;
+                  const { doc: sanitized, hadFixes } = sanitizeFirestoreDoc<T>(colName, d.id, rawData);
+                  if (hadFixes) fixedCount += 1;
+                  const patchKey = `${colName}:${d.id}`;
+                  const legacyPatch = extractLegacySchemaPatch(
+                    colName,
+                    d.id,
+                    rawData,
+                    sanitized as unknown as Record<string, unknown>,
+                    hadFixes,
+                    supportsUpdatedAt
+                  );
+                  if (legacyPatch) {
+                    const prev = legacyPatchQueueRef.current.get(patchKey);
+                    if (!prev || prev.reason !== legacyPatch.reason) {
+                      legacyPatchQueueRef.current.set(patchKey, legacyPatch);
+                      legacyQueueMutated = true;
                     }
-                  } catch (docErr) {
-                    fixedCount += 1;
-                    console.warn(`[GVPL Sync] Skipped malformed doc ${d.id} in ${colName}:`, docErr);
+                  } else if (legacyPatchQueueRef.current.delete(patchKey)) {
+                    legacyQueueMutated = true;
                   }
-                }
-                if (
-                  useOrderBy &&
-                  snap.docs.length === 0 &&
-                  !snap.metadata.fromCache &&
-                  !updatedAtProbeAttemptedRef.current.has(colName)
-                ) {
-                  updatedAtProbeAttemptedRef.current.add(colName);
-                  void getDocs(query(wsCol(db, colName), limit(1)))
-                    .then((probe) => {
-                      if (!probe.empty && !collectionsWithoutUpdatedAtRef.current.has(colName)) {
-                        collectionsWithoutUpdatedAtRef.current.add(colName);
-                        attachColListener(false);
-                      }
-                    })
-                    .catch(() => {});
-                }
-                collectionLiveTailRef.current[colName] = normalized;
-                if (!(collectionPagedHistoryRef.current[colName]?.length)) {
-                  collectionCursorRef.current[colName] = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-                  collectionHasMoreRef.current[colName] = snap.docs.length >= winLimit;
-                }
-                emitMergedCollection(colName, setter);
-
-                if (snap.docs.length >= winLimit && !serverCountRequestedRef.current.has(colName)) {
-                  serverCountRequestedRef.current.add(colName);
-                  void getCountFromServer(wsCol(db, colName))
-                    .then((countSnap) => {
-                      const c = countSnap.data().count;
-                      collectionServerCountRef.current[colName] = c;
-                      updateWindowMetaEntry(
-                        colName,
-                        Math.min(
-                          HYPERSCALE_LIMITS.MAX_IN_MEMORY_ROWS_PER_COLLECTION,
-                          (collectionLiveTailRef.current[colName]?.length || 0) +
-                            (collectionPagedHistoryRef.current[colName]?.length || 0)
-                        ),
-                        false
-                      );
-                    })
-                    .catch(() => {});
-                }
-
-                setSanitizedCollections((prev) => {
-                  if (fixedCount === 0 && !(colName in prev)) return prev;
-                  if (fixedCount === 0) {
-                    const next = { ...prev };
-                    delete next[colName];
-                    return next;
+                  if (!mapper) {
+                    normalized.push(sanitized);
+                  } else {
+                    const mapped = mapper(d.id, sanitized as unknown as Record<string, unknown>);
+                    normalized.push({ ...sanitized, ...mapped });
                   }
-                  if (prev[colName] === fixedCount) return prev;
-                  return { ...prev, [colName]: fixedCount };
-                });
-                recordSyncOk(colName, pendingCount || (snap.metadata.hasPendingWrites ? 1 : 0), snap.metadata.fromCache);
-              },
-              (err) => recordSyncErr(colName, err)
-            )
+                } catch (docErr) {
+                  fixedCount += 1;
+                  console.warn(`[GVPL Sync] Skipped malformed doc ${d.id} in ${colName}:`, docErr);
+                }
+              }
+              if (legacyQueueMutated) {
+                setLegacyPatchVersion((v) => v + 1);
+              }
+              if (
+                useOrderBy &&
+                snap.docs.length === 0 &&
+                !snap.metadata.fromCache &&
+                !updatedAtProbeAttemptedRef.current.has(colName)
+              ) {
+                updatedAtProbeAttemptedRef.current.add(colName);
+                void getDocs(query(wsCol(db, colName), limit(1)))
+                  .then((probe) => {
+                    if (!probe.empty && !collectionsWithoutUpdatedAtRef.current.has(colName)) {
+                      collectionsWithoutUpdatedAtRef.current.add(colName);
+                      attachColListener(false);
+                    }
+                  })
+                  .catch(() => {});
+              }
+              collectionLiveTailRef.current[colName] = normalized;
+              if (!(collectionPagedHistoryRef.current[colName]?.length)) {
+                collectionCursorRef.current[colName] = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+                collectionHasMoreRef.current[colName] = snap.docs.length >= winLimit;
+              }
+              emitMergedCollection(colName, setter);
+
+              if (snap.docs.length >= winLimit && !serverCountRequestedRef.current.has(colName)) {
+                serverCountRequestedRef.current.add(colName);
+                void getCountFromServer(wsCol(db, colName))
+                  .then((countSnap) => {
+                    const c = countSnap.data().count;
+                    collectionServerCountRef.current[colName] = c;
+                    updateWindowMetaEntry(
+                      colName,
+                      Math.min(
+                        HYPERSCALE_LIMITS.MAX_IN_MEMORY_ROWS_PER_COLLECTION,
+                        (collectionLiveTailRef.current[colName]?.length || 0) +
+                          (collectionPagedHistoryRef.current[colName]?.length || 0)
+                      ),
+                      false
+                    );
+                  })
+                  .catch(() => {});
+              }
+
+              setSanitizedCollections((prev) => {
+                if (fixedCount === 0 && !(colName in prev)) return prev;
+                if (fixedCount === 0) {
+                  const next = { ...prev };
+                  delete next[colName];
+                  return next;
+                }
+                if (prev[colName] === fixedCount) return prev;
+                return { ...prev, [colName]: fixedCount };
+              });
+              recordSyncOk(colName, pendingCount || (snap.metadata.hasPendingWrites ? 1 : 0), snap.metadata.fromCache);
+            },
+            (err) => recordSyncErr(colName, err)
           );
+          collectionUnsubRef.current[colName] = unsub;
+          unsubsRef.current.push(unsub);
+        };
+        listenerReattachRef.current[colName] = () => {
+          const useOrder =
+            supportsSingleFieldOrderByUpdatedAt(colName) && !collectionsWithoutUpdatedAtRef.current.has(colName);
+          attachColListener(useOrder);
         };
         attachColListener(
           supportsSingleFieldOrderByUpdatedAt(colName) && !collectionsWithoutUpdatedAtRef.current.has(colName)
@@ -6033,6 +6092,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user?.uid]
   );
 
+  const legacyDiagnosticIssues = useMemo(
+    () => buildLegacyDiagnosticIssues(Array.from(legacyPatchQueueRef.current.values())),
+    [legacyPatchVersion]
+  );
+
+  const dismissLastSelfHealSummary = useCallback(() => {
+    setLastSelfHealSummary(null);
+  }, []);
+
   const applyAutoFixBatch = async (issues: DiagnosticIssue[]): Promise<number> => {
     if (!handles || !user || !canWrite) return 0;
     const selected = issues.filter((i) => i.autoFixable && i.patches.length > 0);
@@ -6061,6 +6129,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         await batch.commit();
       }
+      let removedLegacy = false;
+      for (const patch of allPatches) {
+        if (legacyPatchQueueRef.current.delete(`${patch.collectionName}:${patch.docId}`)) {
+          removedLegacy = true;
+        }
+      }
+      if (removedLegacy) {
+        setLegacyPatchVersion((v) => v + 1);
+      }
       persistAutoFixUndo({
         appliedAt: nowDisplayTime(),
         issueCount: fixable.length,
@@ -6083,6 +6160,211 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return 0;
     }
   };
+
+  const runAiSelfHeal = async (
+    trigger: SelfHealTrigger = 'MANUAL',
+    options: { silent?: boolean; retryFailedListeners?: boolean } = {}
+  ): Promise<{ fixedIssues: number; repairedLegacyDocs: number; retriedCollections: number; summary: string }> => {
+    const silent = options.silent ?? trigger === 'AUTO_SWEEP';
+    const retryFailedListeners = options.retryFailedListeners ?? true;
+    if (!handles || !user || selfHealInFlightRef.current) {
+      return { fixedIssues: 0, repairedLegacyDocs: 0, retriedCollections: 0, summary: 'Self-heal skipped or already running.' };
+    }
+    selfHealInFlightRef.current = true;
+    setIsSelfHealing(true);
+    let fixedIssues = 0;
+    let repairedLegacyDocs = 0;
+    let retriedCollections = 0;
+
+    try {
+      const erroredCols = Object.keys(syncErrors);
+      if (retryFailedListeners && erroredCols.length > 0 && !isDeviceOffline) {
+        for (const col of erroredCols) {
+          if (listenerReattachRef.current[col]) {
+            listenerReattachRef.current[col]();
+            retriedCollections += 1;
+          }
+        }
+        if (retriedCollections > 0) {
+          await resyncAll(false);
+        }
+      }
+
+      const healthIssues = scanErpHealth({
+        items: rawItemsRef.current,
+        parties,
+        configMasters,
+        purchaseDocs: rawPurchaseDocsRef.current,
+        storeTxns: rawStoreTxnsRef.current,
+        prcOrders: rawPrcOrdersRef.current,
+        outsourceChallans: rawOutsourceChallans,
+        qcRecords: rawQcRecordsRef.current,
+        salesDocs: rawSalesDocsRef.current,
+        dispatchRecords: rawDispatchRecordsRef.current,
+      });
+      const legacyIssues = buildLegacyDiagnosticIssues(Array.from(legacyPatchQueueRef.current.values()), 50);
+      const safeToApply = selectSafeAutoHealIssues(
+        [...healthIssues, ...legacyIssues],
+        isAdmin,
+        canWrite,
+        canWriteModule
+      );
+
+      if (safeToApply.length > 0 && canWrite && !isDeviceOffline) {
+        const allPatches = safeToApply.flatMap((issue) =>
+          issue.patches.map((p) => ({
+            ...p,
+            fields: sanitizePatchFields(p.fields),
+            previousFields: sanitizePatchFields(p.previousFields),
+          }))
+        );
+        const CHUNK_SIZE = 350;
+        for (let i = 0; i < allPatches.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(handles.db);
+          const chunk = allPatches.slice(i, i + CHUNK_SIZE);
+          for (const patch of chunk) {
+            const ref = doc(wsCol(handles.db, patch.collectionName), patch.docId);
+            batch.update(ref, { ...patch.fields, updatedAt: serverTimestamp() });
+          }
+          await batch.commit();
+        }
+        let legacyCleared = false;
+        for (const issue of safeToApply) {
+          if (issue.source === 'LEGACY_SCHEMA') repairedLegacyDocs += 1;
+          for (const patch of issue.patches) {
+            if (legacyPatchQueueRef.current.delete(`${patch.collectionName}:${patch.docId}`)) {
+              legacyCleared = true;
+            }
+          }
+        }
+        if (legacyCleared) {
+          setLegacyPatchVersion((v) => v + 1);
+        }
+        fixedIssues = safeToApply.length;
+        const undoSummary = safeToApply.map((i) => i.title).slice(0, 3).join('; ');
+        persistAutoFixUndo({
+          appliedAt: nowDisplayTime(),
+          issueCount: fixedIssues,
+          summary: undoSummary,
+          patches: allPatches,
+        });
+        await writeAudit(
+          handles.db,
+          user,
+          'AI Auto-Fix (Self-Heal)',
+          'UPDATE',
+          `${fixedIssues} self-healed`,
+          `[${trigger}] Fixed ${fixedIssues} issue(s) (${repairedLegacyDocs} legacy doc(s), ${retriedCollections} listener retries): ${undoSummary}`
+        );
+      }
+
+      const parts: string[] = [];
+      if (fixedIssues > 0) parts.push(`${fixedIssues} safe fix(es) applied`);
+      if (repairedLegacyDocs > 0) parts.push(`${repairedLegacyDocs} legacy doc(s) normalized`);
+      if (retriedCollections > 0) parts.push(`${retriedCollections} failed stream(s) retried`);
+      const summary = parts.length > 0 ? parts.join(' • ') : 'Workspace healthy — no safe auto-repairs needed.';
+
+      setSelfHealActivity((prev) =>
+        appendSelfHealLog(
+          prev,
+          createSelfHealActivityEntry({
+            timestamp: nowDisplayTime(),
+            trigger,
+            fixedIssues,
+            repairedLegacyDocs,
+            retriedCollections,
+            summary,
+            canUndo: fixedIssues > 0,
+            status: fixedIssues > 0 || retriedCollections > 0 ? 'APPLIED' : 'NO_ISSUES',
+          })
+        )
+      );
+
+      if (fixedIssues > 0) {
+        setLastSelfHealSummary(summary);
+        if (!silent) {
+          notify(`AI Self-Heal: ${summary} (Undo available).`, 'success');
+        }
+      } else if (!silent) {
+        notify(summary, retriedCollections > 0 ? 'info' : 'success');
+      }
+      return { fixedIssues, repairedLegacyDocs, retriedCollections, summary };
+    } catch (err) {
+      const msg = formatCloudError(err, 'AI Self-Heal encountered an error.');
+      setSelfHealActivity((prev) =>
+        appendSelfHealLog(
+          prev,
+          createSelfHealActivityEntry({
+            timestamp: nowDisplayTime(),
+            trigger,
+            fixedIssues,
+            repairedLegacyDocs,
+            retriedCollections,
+            summary: msg,
+            canUndo: fixedIssues > 0,
+            status: 'PARTIAL',
+          })
+        )
+      );
+      if (!silent) notify(msg, 'error');
+      return { fixedIssues, repairedLegacyDocs, retriedCollections, summary: msg };
+    } finally {
+      setIsSelfHealing(false);
+      selfHealInFlightRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (accessStatus !== 'ACTIVE' || !handles || !user || !lastServerSyncAt) return;
+    const timer = window.setTimeout(() => {
+      const nowMs = Date.now();
+      const healthIssues = scanErpHealth({
+        items: rawItemsRef.current,
+        parties,
+        configMasters,
+        purchaseDocs: rawPurchaseDocsRef.current,
+        storeTxns: rawStoreTxnsRef.current,
+        prcOrders: rawPrcOrdersRef.current,
+        outsourceChallans: rawOutsourceChallans,
+        qcRecords: rawQcRecordsRef.current,
+        salesDocs: rawSalesDocsRef.current,
+        dispatchRecords: rawDispatchRecordsRef.current,
+      });
+      const legacyIssues = buildLegacyDiagnosticIssues(Array.from(legacyPatchQueueRef.current.values()), 50);
+      const safeToApply = selectSafeAutoHealIssues(
+        [...healthIssues, ...legacyIssues],
+        isAdmin,
+        canWrite,
+        canWriteModule
+      );
+      if (
+        canRunAutonomousHealSweep({
+          nowMs,
+          lastSweepAtMs: lastAutoHealSweepAtRef.current,
+          cooldownMs: 120_000,
+          inFlight: selfHealInFlightRef.current,
+          isDeviceOffline,
+          canWrite,
+          safeIssueCount: safeToApply.length,
+          erroredCollectionsCount: Object.keys(syncErrors).length,
+        })
+      ) {
+        lastAutoHealSweepAtRef.current = nowMs;
+        void runAiSelfHeal('AUTO_SWEEP', { silent: true, retryFailedListeners: true });
+      }
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [
+    accessStatus,
+    handles,
+    user,
+    lastServerSyncAt,
+    legacyPatchVersion,
+    syncErrors,
+    isDeviceOffline,
+    canWrite,
+    isAdmin,
+  ]);
 
   const undoLastAutoFix = async (): Promise<number> => {
     if (!handles || !user || !canWrite || !lastAutoFixUndo) return 0;
@@ -6110,6 +6392,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const count = lastAutoFixUndo.patches.length;
       await writeAudit(handles.db, user, 'AI Auto-Fix', 'UPDATE', 'UNDO', `Rolled back ${count} Auto-Fix field(s)`);
       persistAutoFixUndo(null);
+      setLastSelfHealSummary(null);
       notify(`Reverted ${count} Auto-Fix change(s).`, 'info');
       return count;
     } catch (err) {
@@ -8061,6 +8344,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lastAutoFixUndo,
     applyAutoFixBatch,
     undoLastAutoFix,
+    legacyDiagnosticIssues,
+    selfHealActivity,
+    isSelfHealing,
+    lastSelfHealSummary,
+    dismissLastSelfHealSummary,
+    runAiSelfHeal,
     agentDraftAction,
     setAgentDraftAction,
     pendingIndentPrefill,

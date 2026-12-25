@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Check, Copy, Home, RefreshCw, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Home, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -7,6 +7,7 @@ interface ErrorBoundaryProps {
   onResetToDashboard?: () => void;
   onResetSubTab?: () => void;
   resetSubTabLabel?: string;
+  onAutoHealAndRetry?: () => Promise<{ fixedIssues: number; summary: string }>;
   compact?: boolean;
   resetKey?: string | number | null;
 }
@@ -17,6 +18,8 @@ interface ErrorBoundaryState {
   componentStack: string;
   occurredAt: string;
   copied: boolean;
+  healing: boolean;
+  healMessage: string;
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -30,6 +33,8 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       componentStack: '',
       occurredAt: '',
       copied: false,
+      healing: false,
+      healMessage: '',
     };
   }
 
@@ -43,7 +48,15 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   componentDidUpdate(prevProps: Readonly<ErrorBoundaryProps>): void {
     if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ hasError: false, errorMessage: '', componentStack: '', occurredAt: '', copied: false });
+      this.setState({
+        hasError: false,
+        errorMessage: '',
+        componentStack: '',
+        occurredAt: '',
+        copied: false,
+        healing: false,
+        healMessage: '',
+      });
     }
   }
 
@@ -61,7 +74,33 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   private handleRetry = () => {
-    this.setState({ hasError: false, errorMessage: '', componentStack: '', occurredAt: '', copied: false });
+    this.setState({
+      hasError: false,
+      errorMessage: '',
+      componentStack: '',
+      occurredAt: '',
+      copied: false,
+      healing: false,
+      healMessage: '',
+    });
+  };
+
+  private handleAutoHealAndRetry = async () => {
+    if (!this.props.onAutoHealAndRetry || this.state.healing) return;
+    this.setState({ healing: true, healMessage: 'Running AI Self-Heal and listener recovery...' });
+    try {
+      const res = await this.props.onAutoHealAndRetry();
+      this.setState({
+        healing: false,
+        healMessage: res?.summary || 'Self-heal check complete.',
+      });
+      this.handleRetry();
+    } catch (err) {
+      this.setState({
+        healing: false,
+        healMessage: err instanceof Error ? err.message : 'Auto-heal failed; try Reload App.',
+      });
+    }
   };
 
   private handleCopyDiagnostics = async () => {
@@ -142,7 +181,24 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             </div>
           )}
 
+          {this.state.healMessage && (
+            <div className="px-3 py-2 rounded-md border border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/30 text-[11px] text-emerald-800 dark:text-emerald-200">
+              {this.state.healMessage}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {this.props.onAutoHealAndRetry && (
+              <button
+                type="button"
+                disabled={this.state.healing}
+                onClick={() => void this.handleAutoHealAndRetry()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-60"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${this.state.healing ? 'animate-spin' : ''}`} />
+                {this.state.healing ? 'Healing...' : 'AI Self-Heal & Retry'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void this.handleCopyDiagnostics()}

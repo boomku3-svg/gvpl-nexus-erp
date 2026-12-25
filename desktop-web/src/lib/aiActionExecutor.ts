@@ -17,6 +17,10 @@ export interface AiActionContextBridge {
   setFinancialYear: (fy: string) => void;
   setThemeMode: (m: 'LIGHT' | 'DARK' | 'SYSTEM') => void;
   setAutoFixOpen: (open: boolean) => void;
+  runAiSelfHeal?: (
+    trigger?: 'AUTO_SWEEP' | 'LEGACY_REPAIR' | 'SYNC_RECOVERY' | 'ERROR_BOUNDARY' | 'AI_DOST' | 'MANUAL',
+    options?: { silent?: boolean; retryFailedListeners?: boolean }
+  ) => Promise<{ fixedIssues: number; repairedLegacyDocs: number; retriedCollections: number; summary: string }>;
   setAgentDraftAction: (act: { type: string; payload: Record<string, unknown> } | null) => void;
   onOpenExplainModal?: (dest?: ErpDestination, subSection?: string) => void;
   onOpenQrLookup?: () => void;
@@ -118,6 +122,7 @@ const READ_ONLY_ACTION_TYPES = new Set([
   'SWITCH_FY',
   'SWITCH_THEME',
   'OPEN_AUTOFIX',
+  'RUN_AI_SELF_HEAL',
   'OPEN_PR',
   'OPEN_PRC',
   'OPEN_OUTSOURCE',
@@ -292,6 +297,18 @@ export async function executeConfirmedAgentAction(
     case 'OPEN_AUTOFIX':
       bridge.setAutoFixOpen(true);
       return { ok: true, message: 'Opened ERP Health & Auto-Fix Scanner.' };
+
+    case 'RUN_AI_SELF_HEAL': {
+      if (!bridge.runAiSelfHeal) {
+        bridge.setAutoFixOpen(true);
+        return { ok: true, message: 'Opened ERP Health & Auto-Fix Scanner.' };
+      }
+      const res = await bridge.runAiSelfHeal('AI_DOST', { silent: false, retryFailedListeners: true });
+      return {
+        ok: true,
+        message: `AI Self-Heal complete: ${res.summary}`,
+      };
+    }
 
     case 'OPEN_EXPLAIN':
       if (action.destination) {

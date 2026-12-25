@@ -39,27 +39,39 @@ function norm(v?: string | null): string {
 export function collectionToModuleKey(collectionName: string): string | null {
   switch ((collectionName || '').trim().toLowerCase()) {
     case 'purchase_orders':
+    case 'vendor_rates':
       return 'purchase';
     case 'items':
+    case 'bom_definitions':
       return 'item_master';
     case 'parties':
       return 'account_master';
     case 'store_transactions':
+    case 'gate_audit':
       return 'store';
     case 'prcs':
     case 'outsource_challans':
     case 'process_logs':
+    case 'tool_assets':
       return 'production';
     case 'qc_records':
     case 'qa_compliance':
+    case 'valve_serials':
+    case 'ibr_mtcs':
+    case 'ibr_logs':
+    case 'ibr_moves':
+    case 'ibr_orders':
       return 'quality';
     case 'machine_downtime':
       return 'maintenance';
     case 'sales_docs':
     case 'dispatches':
+    case 'crm_service':
       return 'sales';
     case 'finance_vouchers':
     case 'shift_attendance':
+    case 'factory_expenses':
+    case 'banking_compliance':
       return 'finance_payroll';
     default:
       return null;

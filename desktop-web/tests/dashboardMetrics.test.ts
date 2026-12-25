@@ -432,10 +432,12 @@ test('demand coverage caps per demanded item and counts live MRP shortages with 
   assert.equal(withDemand.mrpShortageCount, 1);
 });
 
-test('cloud sync badge maps ERROR, PENDING, CACHE, SYNCING, LIVE truthfully', () => {
-  assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 2, pendingSyncCount: 1, fromCacheCount: 1, syncStatus: 'LIVE' }).level, 'ERROR');
+test('cloud sync badge maps PARTIAL, ERROR, CACHE (offline grace), PENDING, SYNCING, LIVE truthfully', () => {
+  assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 2, pendingSyncCount: 1, fromCacheCount: 1, syncStatus: 'LIVE' }).level, 'PARTIAL');
+  assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 34, pendingSyncCount: 0, fromCacheCount: 0, syncStatus: 'ERROR' }).level, 'ERROR');
+  assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 0, syncStatus: 'LIVE', isDeviceOffline: true, offlineGraceElapsed: true }).level, 'CACHE');
   assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 3, fromCacheCount: 1, syncStatus: 'LIVE' }).level, 'PENDING');
-  assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 2, syncStatus: 'LIVE' }).level, 'CACHE');
+  assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 2, syncStatus: 'LIVE', lastServerSyncAt: '10:00' }).level, 'LIVE');
   assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 0, syncStatus: 'SYNCING' }).level, 'SYNCING');
   assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 0, syncStatus: 'LIVE', lastServerSyncAt: '10:05' }).level, 'LIVE');
 });

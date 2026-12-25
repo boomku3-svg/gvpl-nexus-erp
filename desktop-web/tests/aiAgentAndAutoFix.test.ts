@@ -14,6 +14,14 @@ import {
   scanErpHealth,
   type DiagnosticsInput,
 } from '../src/lib/erpDiagnostics';
+import {
+  appendSelfHealLog,
+  buildLegacyDiagnosticIssues,
+  canRunAutonomousHealSweep,
+  createSelfHealActivityEntry,
+  extractLegacySchemaPatch,
+  selectSafeAutoHealIssues,
+} from '../src/lib/selfHealEngine';
 import type {
   DiagnosticIssue,
   DispatchRecord,
@@ -243,3 +251,133 @@ test('negative item stock emits auto-fix clamp; over-returned outsource & orphan
   assert.ok(issues.find((i) => i.id === 'orphan-qc-prc-q1'));
   assert.ok(issues.find((i) => i.id === 'orphan-dsp-prc-d1'));
 });
+
+test('extractLegacySchemaPatch captures safe repairs and updatedAt backfill without touching createdAt/createdBy', () => {
+  const patch = extractLegacySchemaPatch(
+    'sales_docs',
+    'sd_1',
+    { docNo: 'SO-26-101', customerName: 991, itemsJson: [{ itemName: 'Gate Body', qty: 2 }], createdBy: 'u1' },
+    { id: 'sd_1', docNo: 'SO-26-101', customerName: '991', itemsJson: '[{"itemName":"Gate Body","qty":2}]', createdBy: 'u1' },
+    true,
+    true
+  );
+  assert.ok(patch);
+  assert.equal(patch.needsUpdatedAt, true);
+  assert.equal(patch.fields.customerName, '991');
+  assert.equal(patch.fields.itemsJson, '[{"itemName":"Gate Body","qty":2}]');
+  assert.equal(patch.fields.createdBy, undefined);
+  assert.equal(patch.fields.createdAt, undefined);
+
+  const built = buildLegacyDiagnosticIssues([patch]);
+  assert.equal(built.length, 1);
+  assert.equal(built[0].category, 'LEGACY_SCHEMA');
+  assert.equal(built[0].safeAutoApply, true);
+
+  const clean = extractLegacySchemaPatch(
+    'sales_docs',
+    'sd_2',
+    { docNo: 'SO-26-102', customerName: 'ABC', updatedAt: { seconds: 100 } },
+    { id: 'sd_2', docNo: 'SO-26-102', customerName: 'ABC' },
+    false,
+    true
+  );
+  assert.equal(clean, null);
+});
+
+test('selectSafeAutoHealIssues deduplicates overlapping docs and respects RBAC + autonomous cooldown', () => {
+  assert.equal(collectionToModuleKey('crm_and_service_records'), 'sales');
+  assert.equal(collectionToModuleKey('ibr_mtcs'), 'quality');
+
+  const safe1: DiagnosticIssue = {
+    id: 'safe-1',
+    severity: 'WARNING',
+    category: 'PURCHASE_SYNC',
+    title: 'Fix PO 1',
+    description: '',
+    beforeSummary: '',
+    afterSummary: '',
+    autoFixable: true,
+    safeAutoApply: true,
+    patches: [{ collectionName: 'purchase_orders', docId: 'p1', docRef: 'PO-1', fields: { pendingQty: 0 }, previousFields: { pendingQty: 2 } }],
+  };
+  const overlapDoc: DiagnosticIssue = {
+    id: 'safe-overlap',
+    severity: 'WARNING',
+    category: 'LEGACY_SCHEMA',
+    title: 'Overlap PO 1',
+    description: '',
+    beforeSummary: '',
+    afterSummary: '',
+    autoFixable: true,
+    safeAutoApply: true,
+    patches: [{ collectionName: 'purchase_orders', docId: 'p1', docRef: 'PO-1', fields: { feasible: 'YES' }, previousFields: {} }],
+  };
+  const unsafeManual: DiagnosticIssue = {
+    id: 'manual-only',
+    severity: 'CRITICAL',
+    category: 'BROKEN_LINK',
+    title: 'Unsafe manual',
+    description: '',
+    beforeSummary: '',
+    afterSummary: '',
+    autoFixable: true,
+    safeAutoApply: false,
+    patches: [{ collectionName: 'items', docId: 'i1', docRef: 'IT-1', fields: { stockQty: 0 }, previousFields: { stockQty: 5 } }],
+  };
+
+  const selected = selectSafeAutoHealIssues(
+    [safe1, overlapDoc, unsafeManual],
+    false,
+    true,
+    (mod) => mod === 'purchase'
+  );
+  assert.deepEqual(selected.map((i) => i.id), ['safe-1']);
+
+  assert.equal(
+    canRunAutonomousHealSweep({
+      nowMs: 200_000,
+      lastSweepAtMs: 150_000,
+      cooldownMs: 120_000,
+      inFlight: false,
+      isDeviceOffline: false,
+      canWrite: true,
+      safeIssueCount: 2,
+      erroredCollectionsCount: 0,
+    }),
+    false
+  );
+  assert.equal(
+    canRunAutonomousHealSweep({
+      nowMs: 300_000,
+      lastSweepAtMs: 150_000,
+      cooldownMs: 120_000,
+      inFlight: false,
+      isDeviceOffline: false,
+      canWrite: false,
+      safeIssueCount: 0,
+      erroredCollectionsCount: 1,
+    }),
+    true
+  );
+
+  let logs = [] as ReturnType<typeof createSelfHealActivityEntry>[];
+  for (let idx = 0; idx < 35; idx++) {
+    logs = appendSelfHealLog(
+      logs,
+      createSelfHealActivityEntry({
+        timestamp: `t-${idx}`,
+        trigger: 'AUTO_SWEEP',
+        fixedIssues: 1,
+        repairedLegacyDocs: 0,
+        retriedCollections: 0,
+        summary: `Sweep ${idx}`,
+        canUndo: true,
+        status: 'APPLIED',
+      }),
+      30
+    );
+  }
+  assert.equal(logs.length, 30);
+  assert.equal(logs[0].summary, 'Sweep 34');
+});
+

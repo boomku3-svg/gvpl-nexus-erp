@@ -430,12 +430,21 @@ export function generateOfflineBrainReply(params: {
     }
   }
 
-  if (diags.length > 0) {
+  if (diags.length > 0 || /\b(error|errors|fix|heal|autofix|auto-fix|sync|bug|fail)\b/i.test(prompt || '')) {
     lines.push('');
-    lines.push(`- Auto-Fix Diagnostics (${diags.length}): ${diags.slice(0, 3).map((d) => d.title).join(' | ')}`);
+    lines.push(
+      diags.length > 0
+        ? `- Auto-Fix Diagnostics (${diags.length}): ${diags.slice(0, 3).map((d) => d.title).join(' | ')}`
+        : '- AI Self-Heal Ready: Scan & safely auto-repair legacy records or failed cloud listeners with 1-tap Undo.'
+    );
+    actions.push({
+      type: 'RUN_AI_SELF_HEAL',
+      label: diags.length > 0 ? `Auto-Heal ${diags.length} Issue(s) Safely` : 'Run AI Self-Heal & Sync Recovery',
+      requiresWrite: false,
+    });
     actions.push({
       type: 'OPEN_AUTOFIX',
-      label: `Review ${diags.length} Auto-Fix Issue(s)`,
+      label: diags.length > 0 ? `Review ${diags.length} Auto-Fix Issue(s)` : 'Open Auto-Fix & History',
       requiresWrite: false,
     });
   }

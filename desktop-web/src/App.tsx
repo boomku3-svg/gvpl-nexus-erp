@@ -175,6 +175,13 @@ const ErpWorkspaceShell: React.FC = () => {
     resetToPrimaryCloudConfig,
     firebaseConfig,
     resyncAll,
+    lastAutoFixUndo,
+    undoLastAutoFix,
+    selfHealActivity,
+    isSelfHealing,
+    lastSelfHealSummary,
+    dismissLastSelfHealSummary,
+    runAiSelfHeal,
     unreadChatCount,
     screenCopilotOpen,
     toggleScreenCopilot,
@@ -903,6 +910,47 @@ const ErpWorkspaceShell: React.FC = () => {
           </div>
         )}
 
+        {lastSelfHealSummary && (
+          <div
+            data-testid="ai-self-heal-banner"
+            className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900 dark:text-emerald-200"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
+              <span className="truncate">
+                <strong>AI Self-Heal:</strong> {lastSelfHealSummary}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {lastAutoFixUndo && (
+                <button
+                  type="button"
+                  onClick={() => void undoLastAutoFix()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-400/60 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 text-[11px] font-bold hover:bg-amber-100"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Undo
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAutoFixOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-400/60 bg-white/70 dark:bg-slate-900/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold hover:bg-white"
+              >
+                View Log
+              </button>
+              <button
+                type="button"
+                onClick={dismissLastSelfHealSummary}
+                aria-label="Dismiss AI Self-Heal notice"
+                className="p-1 rounded hover:bg-emerald-200/50 dark:hover:bg-emerald-900/60"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {pendingReturnContext && (
           <div className="px-4 py-2 bg-indigo-50 dark:bg-indigo-950/60 border-b border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-800 dark:text-indigo-200">
             <div className="flex items-center gap-2">
@@ -939,6 +987,7 @@ const ErpWorkspaceShell: React.FC = () => {
               key={destination}
               moduleName={currentNav?.title || destination}
               onResetToDashboard={() => setDestination('DASHBOARD')}
+              onAutoHealAndRetry={() => runAiSelfHeal('ERROR_BOUNDARY', { retryFailedListeners: true })}
               compact
             >
               {destination === 'DASHBOARD' && <DashboardView />}
@@ -1150,6 +1199,18 @@ const ErpWorkspaceShell: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {selfHealActivity.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-[var(--gvpl-text)]">Last AI Self-Heal Run</span>
+                    <span className="font-mono text-[10px] text-[var(--gvpl-text-meta)]">
+                      {selfHealActivity[0].trigger} • {selfHealActivity[0].timestamp}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--gvpl-text-sec)]">{selfHealActivity[0].summary}</div>
+                </div>
+              )}
             </div>
             <div className="px-4 py-3 border-t border-[var(--gvpl-border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--gvpl-bg)]">
               <button
@@ -1187,13 +1248,22 @@ const ErpWorkspaceShell: React.FC = () => {
                 {syncDiagCopied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                 {syncDiagCopied ? 'Copied' : 'Copy Diagnostics'}
               </button>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setSyncDiagOpen(false)}
                   className="px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold"
                 >
                   Close
+                </button>
+                <button
+                  type="button"
+                  disabled={isSelfHealing || isForceSyncing}
+                  onClick={() => void runAiSelfHeal('SYNC_RECOVERY', { silent: false, retryFailedListeners: true })}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/50 bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 disabled:opacity-60"
+                >
+                  <Sparkles className={`w-3.5 h-3.5 ${isSelfHealing ? 'animate-spin' : ''}`} />
+                  {isSelfHealing ? 'Healing...' : 'Auto-Heal & Force Sync'}
                 </button>
                 <button
                   type="button"

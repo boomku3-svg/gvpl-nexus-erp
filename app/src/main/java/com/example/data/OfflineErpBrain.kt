@@ -411,15 +411,33 @@ object OfflineErpBrain {
             }
         }
 
-        if (input.diagnostics.isNotEmpty()) {
+        val wantsHeal = Regex("(error|fail|sync|fix|heal|autofix|bug|repair|issue)", RegexOption.IGNORE_CASE)
+            .containsMatchIn(input.prompt)
+        if (input.diagnostics.isNotEmpty() || wantsHeal) {
             lines += ""
-            lines += "- Auto-Fix Diagnostics (${input.diagnostics.size}): ${input.diagnostics.take(3).joinToString(" | ") { it.title }}"
+            if (input.diagnostics.isNotEmpty()) {
+                lines += "- Auto-Fix Diagnostics (${input.diagnostics.size}): ${input.diagnostics.take(3).joinToString(" | ") { it.title }}"
+            } else {
+                lines += "- AI Self-Heal Ready: Can retry failed collection listeners and normalize safe schema records."
+            }
             actions.add(
                 AgentAction(
-                    type = "OPEN_AUTOFIX",
-                    label = "Review ${input.diagnostics.size} Auto-Fix Issue(s)"
+                    type = "RUN_AI_SELF_HEAL",
+                    label = if (input.diagnostics.isNotEmpty()) {
+                        "AI Self-Heal (${input.diagnostics.size} Issue(s) & Sync)"
+                    } else {
+                        "Run AI Self-Heal & Sync Recovery"
+                    }
                 )
             )
+            if (input.diagnostics.isNotEmpty()) {
+                actions.add(
+                    AgentAction(
+                        type = "OPEN_AUTOFIX",
+                        label = "Review ${input.diagnostics.size} Auto-Fix Issue(s)"
+                    )
+                )
+            }
         }
 
         if (activeLearned.isNotEmpty()) {

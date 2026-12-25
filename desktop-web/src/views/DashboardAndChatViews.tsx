@@ -96,6 +96,8 @@ export const DashboardView: React.FC = () => {
     syncErrors,
     pendingSyncCount,
     fromCacheCount,
+    isDeviceOffline,
+    offlineGraceElapsed,
     lastServerSyncAt,
     lastSyncedAt,
     resyncAll,
@@ -150,8 +152,10 @@ export const DashboardView: React.FC = () => {
         fromCacheCount,
         syncStatus,
         lastServerSyncAt: lastServerSyncAt || lastSyncedAt,
+        isDeviceOffline,
+        offlineGraceElapsed,
       }),
-    [syncErrors, pendingSyncCount, fromCacheCount, syncStatus, lastServerSyncAt, lastSyncedAt]
+    [syncErrors, pendingSyncCount, fromCacheCount, syncStatus, lastServerSyncAt, lastSyncedAt, isDeviceOffline, offlineGraceElapsed]
   );
 
   const diagnosticIssues = useMemo(

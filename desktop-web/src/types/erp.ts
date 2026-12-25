@@ -1163,12 +1163,22 @@ export interface DiagnosticPatch {
 export interface DiagnosticIssue {
   id: string;
   severity: 'CRITICAL' | 'WARNING' | 'INFO';
-  category: 'STOCK_LEDGER' | 'PURCHASE_SYNC' | 'PRC_MATH' | 'DOC_NUMBERING' | 'DUPLICATE_MASTER' | 'BROKEN_LINK';
+  category:
+    | 'STOCK_LEDGER'
+    | 'PURCHASE_SYNC'
+    | 'PRC_MATH'
+    | 'DOC_NUMBERING'
+    | 'DUPLICATE_MASTER'
+    | 'BROKEN_LINK'
+    | 'LEGACY_SCHEMA'
+    | 'SYNC_RECOVERY';
   title: string;
   description: string;
   beforeSummary: string;
   afterSummary: string;
   autoFixable: boolean;
+  safeAutoApply?: boolean;
+  source?: 'INTEGRITY_SCAN' | 'LEGACY_SCHEMA' | 'SYNC_RECOVERY';
   patches: DiagnosticPatch[];
 }
 
@@ -1177,6 +1187,26 @@ export interface AutoFixUndoEntry {
   issueCount: number;
   summary: string;
   patches: DiagnosticPatch[];
+}
+
+export type SelfHealTrigger =
+  | 'AUTO_SWEEP'
+  | 'LEGACY_REPAIR'
+  | 'SYNC_RECOVERY'
+  | 'ERROR_BOUNDARY'
+  | 'AI_DOST'
+  | 'MANUAL';
+
+export interface SelfHealActivityEntry {
+  id: string;
+  timestamp: string;
+  trigger: SelfHealTrigger;
+  fixedIssues: number;
+  repairedLegacyDocs: number;
+  retriedCollections: number;
+  summary: string;
+  canUndo: boolean;
+  status: 'APPLIED' | 'NO_ISSUES' | 'PARTIAL' | 'SKIPPED';
 }
 
 export interface FinanceVoucherRecord {

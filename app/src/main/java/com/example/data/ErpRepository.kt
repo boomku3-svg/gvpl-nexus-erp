@@ -120,6 +120,10 @@ class ErpRepository(
     private val _sanitizedDocCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val sanitizedDocCounts: StateFlow<Map<String, Int>> = _sanitizedDocCounts.asStateFlow()
 
+    private val legacyPatchQueue = ConcurrentHashMap<String, QueuedLegacySchemaPatch>()
+    private val _legacySchemaPatches = MutableStateFlow<List<QueuedLegacySchemaPatch>>(emptyList())
+    val legacySchemaPatches: StateFlow<List<QueuedLegacySchemaPatch>> = _legacySchemaPatches.asStateFlow()
+
     private val _pendingWriteCollections = MutableStateFlow<Map<String, Int>>(emptyMap())
     val pendingWriteCollections: StateFlow<Map<String, Int>> = _pendingWriteCollections.asStateFlow()
 
@@ -177,10 +181,128 @@ class ErpRepository(
         liveTailSizeByCollection.clear()
         collectionsWithoutUpdatedAt.clear()
         updatedAtProbeAttempted.clear()
+        legacyPatchQueue.clear()
+        _legacySchemaPatches.value = emptyList()
         rollupDocExists = false
         _globalRollup.value = null
         _collectionWindowMeta.value = emptyMap()
         _windowRevision.value = emptyMap()
+    }
+
+    private fun anyToJsonValue(raw: Any?): Any = when (raw) {
+        null -> JSONObject.NULL
+        is JSONObject, is JSONArray, is String, is Number, is Boolean -> raw
+        is Map<*, *> -> JSONObject().apply {
+            raw.forEach { (k, v) ->
+                val keyStr = k?.toString()?.takeIf { it.isNotBlank() } ?: return@forEach
+                put(keyStr, anyToJsonValue(v))
+            }
+        }
+        is Iterable<*> -> JSONArray().apply {
+            raw.forEach { put(anyToJsonValue(it)) }
+        }
+        else -> raw.toString()
+    }
+
+    private fun extractLegacySchemaPatch(
+        collectionName: String,
+        doc: DocumentSnapshot,
+        supportsUpdatedAt: Boolean
+    ): QueuedLegacySchemaPatch? {
+        if (ErpDiagnostics.collectionToModuleKey(collectionName) == null) return null
+        val raw = doc.data ?: return null
+        val fields = mutableMapOf<String, Any>()
+        val previousFields = mutableMapOf<String, Any>()
+        val reasons = mutableListOf<String>()
+
+        val needsUpdatedAt = supportsUpdatedAt && raw["updatedAt"] == null
+        if (needsUpdatedAt) {
+            reasons += "missing updatedAt"
+        }
+
+        when (collectionName) {
+            "purchase_orders" -> {
+                val rawFeas = raw["feasible"]
+                if (rawFeas != null && (rawFeas !is String || rawFeas.trim() !in setOf("YES", "NO"))) {
+                    val normalized = ErpDiagnostics.normalizeFeasibleStrict(rawFeas.toString())
+                    fields["feasible"] = normalized
+                    if (rawFeas is String || rawFeas is Boolean) {
+                        previousFields["feasible"] = rawFeas
+                    }
+                    reasons += "normalized feasible=$normalized"
+                }
+            }
+            "sales_docs", "dispatches" -> {
+                val rawItems = raw["itemsJson"]
+                if (rawItems is List<*>) {
+                    fields["itemsJson"] = (anyToJsonValue(rawItems) as? JSONArray)?.toString() ?: "[]"
+                    reasons += "serialized itemsJson list"
+                }
+                val rawCust = raw["customerName"]
+                if (rawCust != null && rawCust !is String) {
+                    val coerced = rawCust.toString().trim().ifBlank { "Customer" }.take(180)
+                    fields["customerName"] = coerced
+                    reasons += "coerced customerName"
+                }
+            }
+            "qc_records" -> {
+                val cat = raw["testCategory"]?.toString()?.trim()?.uppercase(Locale.US).orEmpty()
+                if (cat == "FINAL_INSPECTION") {
+                    if ((raw["qcModule"] as? String).isNullOrBlank()) {
+                        fields["qcModule"] = "FINAL_PDI"
+                        previousFields["qcModule"] = raw["qcModule"]?.toString().orEmpty()
+                        reasons += "backfilled qcModule"
+                    }
+                    if ((raw["subStatus"] as? String).isNullOrBlank()) {
+                        fields["subStatus"] = "COMPLETED"
+                        previousFields["subStatus"] = raw["subStatus"]?.toString().orEmpty()
+                        reasons += "backfilled subStatus"
+                    }
+                }
+            }
+            "ibr_mtcs" -> {
+                val rawNo = raw["no"]
+                if (rawNo != null && rawNo !is String) {
+                    fields["no"] = rawNo.toString().trim().ifBlank { doc.id.take(24) }
+                    reasons += "coerced MTC no"
+                }
+            }
+            "ibr_logs" -> {
+                val rawClient = raw["clientName"]
+                if (rawClient != null && rawClient !is String) {
+                    fields["clientName"] = rawClient.toString().trim().ifBlank { "Client" }
+                    reasons += "coerced clientName"
+                }
+            }
+        }
+
+        if (reasons.isEmpty()) return null
+        val docRef = (raw["docNo"] ?: raw["prcNo"] ?: raw["reportNo"] ?: raw["dispatchNo"]
+            ?: raw["challanNo"] ?: raw["voucherNo"] ?: raw["itemCode"] ?: raw["itemName"]
+            ?: raw["companyName"] ?: raw["no"] ?: doc.id).toString().ifBlank { doc.id }.take(64)
+        return QueuedLegacySchemaPatch(
+            key = "$collectionName::${doc.id}",
+            collectionName = collectionName,
+            docId = doc.id,
+            docRef = docRef,
+            fields = ErpDiagnostics.sanitizePatchFields(fields),
+            previousFields = ErpDiagnostics.sanitizePatchFields(previousFields),
+            needsUpdatedAt = needsUpdatedAt,
+            reason = reasons.joinToString(", ")
+        )
+    }
+
+    fun clearLegacyPatches(patches: List<DiagnosticPatch>) {
+        if (patches.isEmpty()) return
+        var changed = false
+        patches.forEach { p ->
+            if (legacyPatchQueue.remove("${p.collectionName}::${p.docId}") != null) {
+                changed = true
+            }
+        }
+        if (changed) {
+            _legacySchemaPatches.value = legacyPatchQueue.values.toList()
+        }
     }
 
     private fun recordCollectionError(collectionName: String, error: Throwable) {
@@ -620,11 +742,37 @@ class ErpRepository(
                                     }
                                 }
 
+                                val supportsUpdatedAt = HyperScaleLimits.supportsSingleFieldOrderByUpdatedAt(
+                                    collectionName,
+                                    hasWhereClause = false
+                                )
                                 var badCount = 0
+                                var legacyChanged = false
+                                val seenDocIds = HashSet<String>(snap.documents.size)
                                 val livePairs = snap.documents.mapNotNull { doc ->
+                                    seenDocIds.add(doc.id)
                                     val (model, bad) = decodeCollectionDoc(collectionName, clazz, doc)
                                     if (bad) badCount += 1
+                                    val patchKey = "$collectionName::${doc.id}"
+                                    val queuedPatch = extractLegacySchemaPatch(collectionName, doc, supportsUpdatedAt)
+                                    if (queuedPatch != null) {
+                                        val prev = legacyPatchQueue[patchKey]
+                                        if (prev != queuedPatch) {
+                                            legacyPatchQueue[patchKey] = queuedPatch
+                                            legacyChanged = true
+                                        }
+                                    } else if (legacyPatchQueue.remove(patchKey) != null) {
+                                        legacyChanged = true
+                                    }
                                     model?.let { doc.id to it }
+                                }
+                                val colPrefix = "$collectionName::"
+                                val staleKeys = legacyPatchQueue.keys.filter { it.startsWith(colPrefix) && it.removePrefix(colPrefix) !in seenDocIds }
+                                staleKeys.forEach { k ->
+                                    if (legacyPatchQueue.remove(k) != null) legacyChanged = true
+                                }
+                                if (legacyChanged) {
+                                    _legacySchemaPatches.value = legacyPatchQueue.values.toList()
                                 }
                                 liveTailSizeByCollection[collectionName] = livePairs.size
                                 val existingPaged = pagedHistoryByCollection[collectionName].orEmpty()
@@ -1622,6 +1770,7 @@ class ErpRepository(
                 }
                 batch.commit().await()
             }
+            clearLegacyPatches(patches)
             Result.success(patches.size)
         } catch (e: CancellationException) {
             throw e

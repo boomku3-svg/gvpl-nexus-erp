@@ -148,6 +148,10 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
     applyAutoFixBatch,
     undoLastAutoFix,
     lastAutoFixUndo,
+    legacyDiagnosticIssues,
+    selfHealActivity,
+    isSelfHealing,
+    runAiSelfHeal,
     canWrite,
     isAdmin,
     canWriteModule,
@@ -155,19 +159,22 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
 
   const issues = useMemo<DiagnosticIssue[]>(() => {
     if (!open) return [];
-    return scanErpHealth({
-      items,
-      parties,
-      configMasters,
-      purchaseDocs: allPurchaseDocs,
-      storeTxns: allStoreTxns,
-      prcOrders: allPrcOrders,
-      outsourceChallans: allOutsourceChallans,
-      qcRecords: allQcRecords,
-      salesDocs: allSalesDocs,
-      dispatchRecords: allDispatchRecords,
-    });
-  }, [open, items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords]);
+    return [
+      ...scanErpHealth({
+        items,
+        parties,
+        configMasters,
+        purchaseDocs: allPurchaseDocs,
+        storeTxns: allStoreTxns,
+        prcOrders: allPrcOrders,
+        outsourceChallans: allOutsourceChallans,
+        qcRecords: allQcRecords,
+        salesDocs: allSalesDocs,
+        dispatchRecords: allDispatchRecords,
+      }),
+      ...legacyDiagnosticIssues,
+    ];
+  }, [open, items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords, legacyDiagnosticIssues]);
 
   const [activeTab, setActiveTab] = useState<'ISSUES' | 'HISTORY'>('ISSUES');
   const [severityFilter, setSeverityFilter] = useState<'ALL' | 'CRITICAL' | 'WARNING' | 'INFO'>('ALL');
@@ -304,7 +311,7 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
                 }`}
               >
                 <History className="h-3.5 w-3.5" />
-                History ({autoFixHistory.length})
+                History ({autoFixHistory.length + selfHealActivity.length})
               </button>
             </div>
 
@@ -345,41 +352,68 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
 
         <div className="flex-1 space-y-2.5 overflow-y-auto p-5">
           {activeTab === 'HISTORY' ? (
-            autoFixHistory.length === 0 ? (
+            autoFixHistory.length === 0 && selfHealActivity.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
                 <History className="h-10 w-10 text-[var(--gvpl-text-meta)]" />
                 <div className="text-sm font-bold text-[var(--gvpl-text)]">No Auto-Fix Audit History Yet</div>
                 <p className="max-w-md text-xs text-[var(--gvpl-text-sec)]">
-                  Applied repairs and undo rollbacks will be logged here with actor, timestamp, and affected documents.
+                  Applied repairs, autonomous self-heal runs, and undo rollbacks will be logged here with actor, timestamp, and affected documents.
                 </p>
               </div>
             ) : (
-              autoFixHistory.map((log) => (
-                <div
-                  key={log.id}
-                  className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3.5 text-xs space-y-1"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                          /undo/i.test(log.docRef) || log.action === 'RESTORE'
-                            ? 'bg-amber-500 text-white'
-                            : 'bg-emerald-600 text-white'
-                        }`}
-                      >
-                        {log.docRef || log.action}
-                      </span>
-                      <span className="font-semibold text-[var(--gvpl-text)]">{log.module}</span>
+              <>
+                {selfHealActivity.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-xl border border-emerald-300/60 bg-emerald-50/40 dark:border-emerald-900/50 dark:bg-emerald-950/20 p-3.5 text-xs space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                            entry.status === 'APPLIED'
+                              ? 'bg-emerald-600 text-white'
+                              : entry.status === 'PARTIAL'
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-sky-600 text-white'
+                          }`}
+                        >
+                          {entry.trigger} • {entry.status}
+                        </span>
+                        <span className="font-semibold text-[var(--gvpl-text)]">AI Self-Heal Engine</span>
+                      </div>
+                      <span className="font-mono text-[10px] text-[var(--gvpl-text-meta)]">{entry.timestamp}</span>
                     </div>
-                    <span className="font-mono text-[10px] text-[var(--gvpl-text-meta)]">{log.logTime}</span>
+                    <p className="text-[var(--gvpl-text-sec)]">{entry.summary}</p>
                   </div>
-                  <p className="text-[var(--gvpl-text-sec)]">{log.summary}</p>
-                  {log.actorName && (
-                    <div className="text-[10px] text-[var(--gvpl-text-meta)]">By {log.actorName}</div>
-                  )}
-                </div>
-              ))
+                ))}
+                {autoFixHistory.map((log) => (
+                  <div
+                    key={log.id}
+                    className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3.5 text-xs space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                            /undo/i.test(log.docRef) || log.action === 'RESTORE'
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-emerald-600 text-white'
+                          }`}
+                        >
+                          {log.docRef || log.action}
+                        </span>
+                        <span className="font-semibold text-[var(--gvpl-text)]">{log.module}</span>
+                      </div>
+                      <span className="font-mono text-[10px] text-[var(--gvpl-text-meta)]">{log.logTime}</span>
+                    </div>
+                    <p className="text-[var(--gvpl-text-sec)]">{log.summary}</p>
+                    {log.actorName && (
+                      <div className="text-[10px] text-[var(--gvpl-text-meta)]">By {log.actorName}</div>
+                    )}
+                  </div>
+                ))}
+              </>
             )
           ) : issues.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
@@ -469,13 +503,26 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
               </button>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}
               className="rounded-lg border border-[var(--gvpl-border)] px-3.5 py-2 text-xs font-semibold text-[var(--gvpl-text)]"
             >
               Close
+            </button>
+            <button
+              type="button"
+              disabled={applying || isSelfHealing}
+              onClick={async () => {
+                setApplying(true);
+                await runAiSelfHeal('MANUAL', { silent: false, retryFailedListeners: true });
+                setApplying(false);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--gvpl-accent)]/40 bg-[var(--gvpl-accent-soft)] px-3.5 py-2 text-xs font-bold text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white disabled:opacity-50"
+            >
+              <Sparkles className={`h-3.5 w-3.5 ${isSelfHealing ? 'animate-spin' : ''}`} />
+              {isSelfHealing ? 'Self-Healing...' : 'Run AI Self-Heal'}
             </button>
             {activeTab === 'ISSUES' && permittedFixableIssues.length > 0 && (
               <button
@@ -546,6 +593,8 @@ export const AiCopilotView: React.FC = () => {
     saveRecord,
     sendTeamMessage,
     adjustItemStock,
+    legacyDiagnosticIssues,
+    runAiSelfHeal,
     notify,
   } = useErp();
 
@@ -599,8 +648,8 @@ export const AiCopilotView: React.FC = () => {
   };
 
   const diagnostics = useMemo(
-    () =>
-      scanErpHealth({
+    () => [
+      ...scanErpHealth({
         items,
         parties,
         configMasters,
@@ -612,7 +661,9 @@ export const AiCopilotView: React.FC = () => {
         salesDocs: allSalesDocs,
         dispatchRecords: allDispatchRecords,
       }),
-    [items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords]
+      ...legacyDiagnosticIssues,
+    ],
+    [items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords, legacyDiagnosticIssues]
   );
 
   const actionBridge: AiActionContextBridge = useMemo(
@@ -636,6 +687,7 @@ export const AiCopilotView: React.FC = () => {
       saveRecord,
       sendTeamMessage,
       adjustItemStock,
+      runAiSelfHeal,
       items,
       notify,
     }),
@@ -658,6 +710,7 @@ export const AiCopilotView: React.FC = () => {
       saveRecord,
       sendTeamMessage,
       adjustItemStock,
+      runAiSelfHeal,
       items,
       notify,
     ]

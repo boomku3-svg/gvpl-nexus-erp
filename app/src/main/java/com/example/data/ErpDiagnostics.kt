@@ -8,14 +8,25 @@ object ErpDiagnostics {
 
     fun collectionToModuleKey(collectionName: String): String? = when (collectionName.trim().lowercase()) {
         "purchase_orders" -> "purchase"
-        "items" -> "item_master"
-        "parties" -> "account_master"
-        "store_transactions" -> "store"
-        "prcs", "outsource_challans", "process_logs" -> "production"
-        "qc_records", "qa_compliance" -> "quality"
+        "items", "bom_definitions" -> "item_master"
+        "parties", "vendor_rates" -> "account_master"
+        "store_transactions", "gate_and_audit_records" -> "store"
+        "prcs", "outsource_challans", "process_logs", "tooling_assets" -> "production"
+        "qc_records",
+        "qa_compliance",
+        "qa_compliance_records",
+        "capa_records",
+        "valve_serials",
+        "ibr_mtcs",
+        "ibr_logs",
+        "ibr_moves",
+        "ibr_orders" -> "quality"
         "machine_downtime" -> "maintenance"
-        "sales_docs", "dispatches" -> "sales"
-        "finance_vouchers", "shift_attendance" -> "finance_payroll"
+        "sales_docs", "dispatches", "crm_and_service_records" -> "sales"
+        "finance_vouchers",
+        "shift_attendance",
+        "factory_expenses",
+        "banking_compliance_records" -> "finance_payroll"
         else -> null
     }
 
@@ -31,6 +42,73 @@ object ErpDiagnostics {
             GvplUserCatalog.canPerformModuleAction(session.member, session.isAdmin, mod, 'W')
         }
     }
+
+    fun selectSafeAutoHealIssues(
+        issues: List<DiagnosticIssue>,
+        session: WorkspaceSession
+    ): List<DiagnosticIssue> {
+        val seenDocs = HashSet<String>()
+        val selected = mutableListOf<DiagnosticIssue>()
+        for (issue in issues) {
+            if (!issue.autoFixable || !issue.safeAutoApply || issue.patches.isEmpty()) continue
+            if (!canApplyIssue(issue, session)) continue
+            val overlaps = issue.patches.any { "${it.collectionName}:${it.docId}" in seenDocs }
+            if (overlaps) continue
+            issue.patches.forEach { seenDocs.add("${it.collectionName}:${it.docId}") }
+            selected.add(issue)
+        }
+        return selected
+    }
+
+    fun buildLegacyDiagnosticIssues(
+        legacyPatches: Collection<QueuedLegacySchemaPatch>,
+        maxIssues: Int = 50
+    ): List<DiagnosticIssue> = legacyPatches.take(maxIssues).map { patch ->
+        DiagnosticIssue(
+            id = "legacy-${patch.collectionName}-${patch.docId}",
+            severity = DiagnosticSeverity.INFO,
+            category = DiagnosticCategory.LEGACY_SCHEMA,
+            title = "Normalize legacy schema on ${patch.collectionName}/${patch.docRef}",
+            description = "Safely upgrades legacy field types or missing sync timestamp (${patch.reason}) without altering createdAt/createdBy.",
+            beforeSummary = patch.reason,
+            afterSummary = "Canonical GVPL schema + updatedAt synced",
+            autoFixable = true,
+            patches = listOf(
+                DiagnosticPatch(
+                    collectionName = patch.collectionName,
+                    docId = patch.docId,
+                    docRef = patch.docRef,
+                    fields = patch.fields,
+                    previousFields = patch.previousFields
+                )
+            ),
+            safeAutoApply = true,
+            source = "LEGACY_SCHEMA"
+        )
+    }
+
+    fun canRunAutonomousHealSweep(
+        nowMs: Long,
+        lastSweepAtMs: Long,
+        cooldownMs: Long,
+        inFlight: Boolean,
+        isDeviceOffline: Boolean,
+        canWrite: Boolean,
+        safeIssueCount: Int,
+        erroredCollectionsCount: Int
+    ): Boolean {
+        if (inFlight || isDeviceOffline) return false
+        if (lastSweepAtMs > 0L && nowMs - lastSweepAtMs < cooldownMs) return false
+        val hasWritableFixes = canWrite && safeIssueCount > 0
+        val hasRetryableListeners = erroredCollectionsCount > 0
+        return hasWritableFixes || hasRetryableListeners
+    }
+
+    fun appendSelfHealLog(
+        existing: List<SelfHealActivityEntry>,
+        entry: SelfHealActivityEntry,
+        maxItems: Int = 30
+    ): List<SelfHealActivityEntry> = (listOf(entry) + existing).take(maxItems)
 
     fun normalizeFeasibleStrict(raw: String): String {
         val cleaned = raw.trim().lowercase()

@@ -13,7 +13,11 @@ import com.example.data.OutsourceChallanRecord
 import com.example.data.PrcRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.QcRecord
+import com.example.data.QueuedLegacySchemaPatch
 import com.example.data.SalesDocRecord
+import com.example.data.SelfHealActivityEntry
+import com.example.data.SelfHealStatus
+import com.example.data.SelfHealTrigger
 import com.example.data.StoreTxnRecord
 import com.example.data.WorkspaceIntegritySnapshot
 import com.example.data.WorkspaceMember
@@ -255,4 +259,122 @@ class AiAgentAndAutoFixTest {
         assertNotNull(issues.firstOrNull { it.id == "orphan-qc-prc-q1" })
         assertNotNull(issues.firstOrNull { it.id == "orphan-dsp-prc-d1" })
     }
+
+    @Test
+    fun selfHealSelectsSafeIssuesRespectsCooldownAndSupportsRunAiSelfHealAction() {
+        assertEquals("sales", ErpDiagnostics.collectionToModuleKey("crm_and_service_records"))
+        assertEquals("quality", ErpDiagnostics.collectionToModuleKey("ibr_mtcs"))
+        assertFalse(AiActionExecutor.isWriteAction("RUN_AI_SELF_HEAL"))
+
+        val legacyPatch = QueuedLegacySchemaPatch(
+            key = "purchase_orders::po9",
+            collectionName = "purchase_orders",
+            docId = "po9",
+            docRef = "PO-26-999",
+            fields = mapOf("feasible" to "YES"),
+            previousFields = mapOf("feasible" to "yes"),
+            needsUpdatedAt = true,
+            reason = "missing updatedAt, normalized feasible=YES"
+        )
+        val builtLegacy = ErpDiagnostics.buildLegacyDiagnosticIssues(listOf(legacyPatch))
+        assertEquals(1, builtLegacy.size)
+        assertEquals(DiagnosticCategory.LEGACY_SCHEMA, builtLegacy.first().category)
+        assertTrue(builtLegacy.first().safeAutoApply)
+
+        val overlapPoIssue = DiagnosticIssue(
+            id = "po-overlap",
+            severity = DiagnosticSeverity.WARNING,
+            category = DiagnosticCategory.PURCHASE_SYNC,
+            title = "Overlap PO",
+            description = "",
+            beforeSummary = "",
+            afterSummary = "",
+            autoFixable = true,
+            patches = listOf(DiagnosticPatch("purchase_orders", "po9", "PO-26-999", mapOf("pendingQty" to 0.0), emptyMap())),
+            safeAutoApply = true
+        )
+        val storeSafeIssue = DiagnosticIssue(
+            id = "store-safe",
+            severity = DiagnosticSeverity.WARNING,
+            category = DiagnosticCategory.STOCK_LEDGER,
+            title = "Safe store patch",
+            description = "",
+            beforeSummary = "",
+            afterSummary = "",
+            autoFixable = true,
+            patches = listOf(DiagnosticPatch("store_transactions", "s9", "GRN-9", mapOf("qty" to 5.0), emptyMap())),
+            safeAutoApply = true
+        )
+        val unsafeIssue = DiagnosticIssue(
+            id = "unsafe-manual",
+            severity = DiagnosticSeverity.CRITICAL,
+            category = DiagnosticCategory.BROKEN_LINK,
+            title = "Manual review only",
+            description = "",
+            beforeSummary = "",
+            afterSummary = "",
+            autoFixable = true,
+            patches = listOf(DiagnosticPatch("store_transactions", "s10", "GRN-10", mapOf("qty" to 1.0), emptyMap())),
+            safeAutoApply = false
+        )
+
+        val selectedAdmin = ErpDiagnostics.selectSafeAutoHealIssues(
+            builtLegacy + overlapPoIssue + storeSafeIssue + unsafeIssue,
+            adminSession()
+        )
+        assertEquals(listOf("legacy-purchase_orders-po9", "store-safe"), selectedAdmin.map { it.id })
+
+        val selectedStoreOnly = ErpDiagnostics.selectSafeAutoHealIssues(
+            builtLegacy + storeSafeIssue + unsafeIssue,
+            storeOnlySession()
+        )
+        assertEquals(listOf("store-safe"), selectedStoreOnly.map { it.id })
+
+        assertFalse(
+            ErpDiagnostics.canRunAutonomousHealSweep(
+                nowMs = 200_000L,
+                lastSweepAtMs = 150_000L,
+                cooldownMs = 120_000L,
+                inFlight = false,
+                isDeviceOffline = false,
+                canWrite = true,
+                safeIssueCount = 1,
+                erroredCollectionsCount = 0
+            )
+        )
+        assertTrue(
+            ErpDiagnostics.canRunAutonomousHealSweep(
+                nowMs = 300_000L,
+                lastSweepAtMs = 150_000L,
+                cooldownMs = 120_000L,
+                inFlight = false,
+                isDeviceOffline = false,
+                canWrite = false,
+                safeIssueCount = 0,
+                erroredCollectionsCount = 2
+            )
+        )
+
+        var history = emptyList<SelfHealActivityEntry>()
+        for (i in 0 until 35) {
+            history = ErpDiagnostics.appendSelfHealLog(
+                history,
+                SelfHealActivityEntry(
+                    id = "h-$i",
+                    timestamp = "t-$i",
+                    trigger = SelfHealTrigger.AUTO_SWEEP,
+                    status = SelfHealStatus.APPLIED,
+                    fixedIssues = 1,
+                    repairedLegacyDocs = 0,
+                    retriedCollections = 0,
+                    summary = "Heal $i",
+                    canUndo = true
+                ),
+                maxItems = 30
+            )
+        }
+        assertEquals(30, history.size)
+        assertEquals("Heal 34", history.first().summary)
+    }
 }
+

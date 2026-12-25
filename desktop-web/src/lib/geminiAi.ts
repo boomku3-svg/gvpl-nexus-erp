@@ -24,6 +24,7 @@ export type AgentActionType =
   | 'OPEN_MAINTENANCE'
   | 'OPEN_SALES'
   | 'OPEN_AUTOFIX'
+  | 'RUN_AI_SELF_HEAL'
   | 'CREATE_PURCHASE_INDENT'
   | 'CREATE_RFQ_DRAFT'
   | 'CREATE_PO_DRAFT'
@@ -274,6 +275,7 @@ Supported types & payload keys:
 - {"type":"SWITCH_FY","label":"Switch to FY 26-27","payload":{"financialYear":"26-27"}}
 - {"type":"SWITCH_THEME","label":"Switch Dark/Light Mode","payload":{"themeMode":"DARK"}}
 - {"type":"OPEN_AUTOFIX","label":"Review & Apply ERP Auto-Fix Repairs"}
+- {"type":"RUN_AI_SELF_HEAL","label":"Run AI Self-Heal (Safe Auto-Repair & Sync Recovery)"}
 - {"type":"CREATE_PURCHASE_INDENT","label":"Draft Purchase Indent","description":"Creates Indent in Purchase","payload":{"itemName":"...","qty":25,"uom":"NOS","deliveryDate":"2026-04-30","remark":"..."}}
 - {"type":"CREATE_RFQ_DRAFT","label":"Draft Vendor RFQ","payload":{"partyName":"...","itemName":"...","qty":20,"uom":"NOS","remark":"..."}}
 - {"type":"CREATE_PO_DRAFT","label":"Draft Purchase Order","payload":{"partyName":"...","itemName":"...","qty":20,"uom":"NOS","rate":0,"deliveryDate":"","remark":"..."}}
