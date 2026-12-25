@@ -214,6 +214,7 @@ fun ProductionScreen(
     var startGatePrc by remember { mutableStateOf<PrcRecord?>(null) }
     var confirmCompletePrc by remember { mutableStateOf<Pair<PrcRecord, List<String>>?>(null) }
     var confirmShortClosePrc by remember { mutableStateOf<PrcRecord?>(null) }
+    var mrpBreakdownRow by remember { mutableStateOf<ProductionCatalog.MrpForecastRow?>(null) }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -514,10 +515,25 @@ fun ProductionScreen(
                                         color = t.textSecondary
                                     )
                                 }
-                                StatusBadge(
-                                    label = if (row.netShortage > 0) "NET -${row.netShortage.toInt()} ${row.uom}" else "OK",
-                                    tone = if (row.netShortage > 0) BadgeTone.DANGER else BadgeTone.SUCCESS
-                                )
+                                val netLabel = when {
+                                    row.netBalance < -0.001 -> "NET -${ErpFormatters.qty(-row.netBalance)} ${row.uom}"
+                                    row.netBalance > 0.001 -> "+${ErpFormatters.qty(row.netBalance)} ${row.uom}"
+                                    else -> "OK (0)"
+                                }
+                                Surface(
+                                    onClick = { mrpBreakdownRow = row },
+                                    color = Color.Transparent,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("mrp_breakdown_btn_${row.id}")
+                                ) {
+                                    Box(contentAlignment = Alignment.CenterEnd) {
+                                        StatusBadge(
+                                            label = netLabel,
+                                            tone = if (row.netBalance < -0.001) BadgeTone.DANGER else BadgeTone.SUCCESS
+                                        )
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1747,6 +1763,95 @@ fun ProductionScreen(
             onConfirmStart = { materials, steps ->
                 viewModel.startPrcWithGate(target, materials, steps)
                 startGatePrc = null
+            }
+        )
+    }
+
+    mrpBreakdownRow?.let { row ->
+        val totalSupply = row.availableStock + row.wipStock + row.prGenerated + row.pendingPo
+        AlertDialog(
+            onDismissRequest = { mrpBreakdownRow = null },
+            title = {
+                Column {
+                    Text("MRP Demand Breakdown", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(row.itemName, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        MetricPill("Direct SO", ErpFormatters.qty(row.directDemand), modifier = Modifier.weight(1f))
+                        MetricPill("BOM Expl.", ErpFormatters.qty(row.bomDemand), modifier = Modifier.weight(1f))
+                        MetricPill("Total Dem.", ErpFormatters.qty(row.demand), modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        MetricPill("Supply", ErpFormatters.qty(totalSupply), modifier = Modifier.weight(1f))
+                        MetricPill(
+                            "Net Balance",
+                            if (row.netBalance < -0.001) "-${ErpFormatters.qty(-row.netBalance)} ${row.uom}"
+                            else "+${ErpFormatters.qty(row.netBalance.coerceAtLeast(0.0))} ${row.uom}",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    HorizontalDivider()
+                    if (row.demandBreakdown.isEmpty()) {
+                        Text(
+                            "No open Sales Order or exploded BOM demand lines contribute to this item right now.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.textSecondary
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 260.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(row.demandBreakdown) { entry ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = t.rowStripe,
+                                    border = BorderStroke(1.dp, t.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                entry.refDoc.ifBlank { entry.sourceType },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                entry.label,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = t.textSecondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "${ErpFormatters.qty(entry.qty)} ${row.uom}",
+                                            style = MonoCodeStyle,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (entry.sourceType.contains("BOM", true)) WarmAmber else GvplRoyalBlue
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { mrpBreakdownRow = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close")
+                }
             }
         )
     }

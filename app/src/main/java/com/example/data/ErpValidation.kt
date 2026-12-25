@@ -221,16 +221,33 @@ object ErpValidation {
     fun sanitizeRegistrationType(reg: String): String =
         AccountValidation.normalizeRegistrationType(reg)
 
+    fun isBoughtOutItemType(itemType: String?): Boolean {
+        val t = itemType?.trim()?.uppercase().orEmpty()
+        return t == "CONSUMABLE" || t == "RAW_MATERIAL" || t == "PACKING_MATERIAL" || t == "HARDWARE"
+    }
+
     private fun isFinalQcPassRecord(qc: QcRecord): Boolean {
         if (!qc.result.trim().equals("PASS", ignoreCase = true)) return false
         val mod = qc.qcModule.trim().uppercase()
         val cat = qc.testCategory.trim().uppercase()
         return mod in setOf("FINAL_INSPECTION", "HYDRO_NDT", "PDI") ||
-            cat in setOf("FINAL_INSPECTION", "HYDRO_PNEUMATIC")
+            cat in setOf("FINAL_INSPECTION", "HYDRO_PNEUMATIC", "HYDROSTATIC_TEST")
     }
 
-    private fun qcPassedQty(qc: QcRecord): Double {
-        if (!isFinalQcPassRecord(qc)) return 0.0
+    private fun isInwardQcPassRecord(qc: QcRecord): Boolean {
+        if (!qc.result.trim().equals("PASS", ignoreCase = true)) return false
+        val mod = qc.qcModule.trim().uppercase()
+        val cat = qc.testCategory.trim().uppercase()
+        return mod == "INWARD_QC" || cat == "INWARD_QC"
+    }
+
+    private fun isQcPassEligibleForItem(qc: QcRecord, allowInwardPass: Boolean): Boolean {
+        if (isFinalQcPassRecord(qc)) return true
+        return allowInwardPass && isInwardQcPassRecord(qc)
+    }
+
+    private fun qcPassedQty(qc: QcRecord, allowInwardPass: Boolean = false): Double {
+        if (!isQcPassEligibleForItem(qc, allowInwardPass)) return 0.0
         return when {
             qc.acceptedQty > 0.0 -> roundQty(qc.acceptedQty)
             qc.inspectedQty > 0.0 -> roundQty(qc.inspectedQty)
@@ -321,14 +338,17 @@ object ErpValidation {
 
     fun computeFinalQcPassSummary(
         productName: String,
-        qcRecords: List<QcRecord>
+        qcRecords: List<QcRecord>,
+        items: List<ItemRecord>? = null
     ): Pair<List<QcRecord>, Double> {
         val key = productName.trim().lowercase()
         if (key.isBlank()) return emptyList<QcRecord>() to 0.0
+        val matchedItem = items?.firstOrNull { it.itemName.trim().lowercase() == key }
+        val allowInwardPass = isBoughtOutItemType(matchedItem?.itemType)
         val matched = qcRecords.filter { q ->
-            isFinalQcPassRecord(q) && q.productName.trim().lowercase() == key
+            isQcPassEligibleForItem(q, allowInwardPass) && q.productName.trim().lowercase() == key
         }
-        val totalQty = roundQty(matched.sumOf { qcPassedQty(it) })
+        val totalQty = roundQty(matched.sumOf { qcPassedQty(it, allowInwardPass) })
         return matched to totalQty
     }
 
@@ -430,14 +450,16 @@ object ErpValidation {
             return "Packing Qty (${roundQty(packingQty)}) for $cleanName exceeds unpacked available stock ($effectiveUnpacked)."
         }
 
-        val (passedReports, totalPassedQty) = computeFinalQcPassSummary(cleanName, qcRecords)
+        val allowInwardPass = isBoughtOutItemType(matchedItem?.itemType)
+        val reqLabel = if (allowInwardPass) "Inward QC / Final Inspection" else "Final Inspection / Hydro-Pneumatic"
+        val (passedReports, totalPassedQty) = computeFinalQcPassSummary(cleanName, qcRecords, items)
         if (passedReports.isEmpty() || totalPassedQty <= EPS) {
-            return "QC Gate Blocked: No Final Inspection / Hydro-Pneumatic PASS report found for $cleanName."
+            return "QC Gate Blocked: No $reqLabel PASS report found for $cleanName."
         }
         val consumedQcQty = maxOf(alreadyPackedAll, alreadyDispatchedAll)
         val remainingQcPassQty = roundQty((totalPassedQty - consumedQcQty).coerceAtLeast(0.0))
         if (packingQty > remainingQcPassQty + EPS) {
-            return "QC Gate Blocked: Packing Qty (${roundQty(packingQty)}) exceeds remaining Final QC PASS qty ($remainingQcPassQty of $totalPassedQty passed) for $cleanName."
+            return "QC Gate Blocked: Packing Qty (${roundQty(packingQty)}) exceeds remaining $reqLabel PASS qty ($remainingQcPassQty of $totalPassedQty passed) for $cleanName."
         }
         return null
     }
@@ -498,14 +520,16 @@ object ErpValidation {
                 errors += "Stock Gate Blocked: $displayName dispatch qty ($qty) exceeds available Finish Goods stock ($availableStock)."
             }
 
-            val (passedReports, totalPassedQty) = computeFinalQcPassSummary(displayName, qcRecords)
+            val allowInwardPass = isBoughtOutItemType(matchedItem?.itemType)
+            val reqLabel = if (allowInwardPass) "Inward QC / Final Inspection" else "Final Inspection / Hydro-Pneumatic"
+            val (passedReports, totalPassedQty) = computeFinalQcPassSummary(displayName, qcRecords, items)
             if (passedReports.isEmpty() || totalPassedQty <= EPS) {
-                errors += "QC Gate Blocked: No Final Inspection / Hydro-Pneumatic PASS report found for $displayName."
+                errors += "QC Gate Blocked: No $reqLabel PASS report found for $displayName."
             } else {
                 val alreadyDispatched = computeConsumedQtyByItem(displayName, dispatches, "DELIVERY_CHALLAN", excludeDispatchId)
                 val remainingQcPass = roundQty((totalPassedQty - alreadyDispatched).coerceAtLeast(0.0))
                 if (qty > remainingQcPass + EPS) {
-                    errors += "QC Gate Blocked: $displayName dispatch qty ($qty) exceeds remaining Final QC PASS qty ($remainingQcPass of $totalPassedQty passed)."
+                    errors += "QC Gate Blocked: $displayName dispatch qty ($qty) exceeds remaining $reqLabel PASS qty ($remainingQcPass of $totalPassedQty passed)."
                 }
             }
         }

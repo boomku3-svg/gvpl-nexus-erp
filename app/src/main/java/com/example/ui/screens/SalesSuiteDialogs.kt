@@ -1131,15 +1131,15 @@ fun SalesPackingFormDialog(
             excludeDispatchId = initial?.id.orEmpty()
         )
     }
-    val packingQcSummary = remember(productName, qcRecords) {
-        ErpValidation.computeFinalQcPassSummary(productName, qcRecords)
+    val packingQcSummary = remember(productName, qcRecords, items) {
+        ErpValidation.computeFinalQcPassSummary(productName, qcRecords, items)
     }
 
     ErpFormDialog(
         title = if (!isEditing) "Add Packing" else "Edit Packing (${initial?.dispatchNo})",
         confirmLabel = "Save Packing",
         onDismiss = onDismiss,
-        confirmEnabled = productName.isNotBlank() && computedTotalQty > 0.0,
+        confirmEnabled = productName.isNotBlank() && computedTotalQty > 0.0 && livePackingGateError == null,
         onConfirm = {
             val netWt = netWeightText.toDoubleOrNull() ?: 0.0
             val grossWt = grossWeightText.toDoubleOrNull() ?: if (netWt > 0.0) netWt * 1.05 else 0.0
@@ -1784,8 +1784,8 @@ fun DeliveryChallanFormDialog(
                 excludeDispatchId = initial?.id.orEmpty()
             )
         }
-        val passedFinalReports = remember(lines, qcRecords) {
-            lines.flatMap { ln -> ErpValidation.computeFinalQcPassSummary(ln.itemName, qcRecords).first }
+        val passedFinalReports = remember(lines, qcRecords, items) {
+            lines.flatMap { ln -> ErpValidation.computeFinalQcPassSummary(ln.itemName, qcRecords, items).first }
                 .distinctBy { it.id.ifBlank { it.reportNo } }
         }
         if (lines.isNotEmpty() || linkedSo != null) {

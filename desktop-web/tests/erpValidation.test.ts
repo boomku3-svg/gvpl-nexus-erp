@@ -15,6 +15,9 @@ import {
 import { computeMrpRows, computeOrderDemandRows } from '../src/data/productionCatalog';
 import { computeExpectedItemCounters, computeExpectedStockByItem } from '../src/lib/itemCountersSync';
 import { scanErpHealth } from '../src/lib/erpDiagnostics';
+import { effectiveQcModule } from '../src/lib/qualityHelpers';
+import { computeSalesDocTotals } from '../src/lib/salesHelpers';
+import { executeConfirmedAgentAction, type AiActionContextBridge } from '../src/lib/aiActionExecutor';
 import { authenticGvplParties } from '../src/data/gvplCatalogs';
 import type {
   DispatchRecord,
@@ -546,5 +549,224 @@ test('Sales Order lifecycle (add, edit, cancel/short-close/complete, delete) imm
     fgShortage: 0,
   });
 });
+
+test('effectiveQcModule routes FINAL_INSPECTION and HYDRO_PNEUMATIC accurately even from legacy catch-all modules', () => {
+  assert.equal(
+    effectiveQcModule({ qcModule: 'LINE_QC', testCategory: 'FINAL_INSPECTION' } as QcRecord),
+    'FINAL_INSPECTION'
+  );
+  assert.equal(
+    effectiveQcModule({ qcModule: 'HYDRO_NDT', testCategory: 'FINAL_INSPECTION' } as QcRecord),
+    'FINAL_INSPECTION'
+  );
+  assert.equal(
+    effectiveQcModule({ qcModule: 'LINE_QC', testCategory: 'HYDROSTATIC_TEST' } as QcRecord),
+    'HYDRO_NDT'
+  );
+  assert.equal(
+    effectiveQcModule({ qcModule: '', testCategory: 'INWARD_QC' } as QcRecord),
+    'INWARD_QC'
+  );
+});
+
+test('AI LOG_QC_INSPECTION enforces strict stock caps, normalizes Firestore testCategory, defaults inspector, and sets dynamic tab CTA', async () => {
+  const saved: Array<Record<string, unknown>> = [];
+  const bridge: AiActionContextBridge = {
+    financialYear: '2026-27',
+    canWrite: true,
+    isAdmin: true,
+    activeUserName: 'Ku Boom',
+    canWriteModule: () => true,
+    setDestination: () => undefined,
+    setItemSubSection: () => undefined,
+    setPurchaseSubSection: () => undefined,
+    setStoreSubSection: () => undefined,
+    setProductionSubSection: () => undefined,
+    setQualitySubSection: () => undefined,
+    setSalesSubSection: () => undefined,
+    setFinancialYear: () => undefined,
+    setThemeMode: () => undefined,
+    setAutoFixOpen: () => undefined,
+    setAgentDraftAction: () => undefined,
+    saveRecord: async (_col, _id, payload) => {
+      saved.push(payload);
+      return 'qc-new-1';
+    },
+    sendTeamMessage: async () => ({ ok: true }),
+    adjustItemStock: async () => undefined,
+    items: [
+      {
+        id: 'it-bolt',
+        itemName: '15/20MM GGC HEX BOLT B7',
+        itemCode: 'BOLT-B7',
+        itemType: 'CONSUMABLE',
+        uom: 'NOS',
+        minStockQty: 50,
+        stockQty: 100,
+        hsnCode: '7318',
+        materialGrade: 'ASTM A193 B7',
+      },
+    ],
+    storeTxns: [],
+    prcOrders: [],
+    notify: () => undefined,
+  };
+
+  // Hard-block 10000 when available stock is 100
+  const blocked = await executeConfirmedAgentAction(
+    { type: 'LOG_QC_INSPECTION', label: 'Log QC', payload: {} },
+    { productName: '15/20MM GGC HEX BOLT B7', inspectedQty: 10000, acceptedQty: 10000, rejectedQty: 0, testCategory: 'FINAL_INSPECTION' },
+    bridge
+  );
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.message, /100 NOS/);
+  assert.equal(saved.length, 0);
+
+  // Hard-block mismatched accepted + rejected != inspected
+  const mismatch = await executeConfirmedAgentAction(
+    { type: 'LOG_QC_INSPECTION', label: 'Log QC', payload: {} },
+    { productName: '15/20MM GGC HEX BOLT B7', inspectedQty: 50, acceptedQty: 40, rejectedQty: 5, testCategory: 'FINAL_INSPECTION' },
+    bridge
+  );
+  assert.equal(mismatch.ok, false);
+  assert.equal(saved.length, 0);
+
+  // Valid FINAL_INSPECTION saves with activeUserName inspector & exact jumpSubSection + ctaLabel
+  const okRes = await executeConfirmedAgentAction(
+    { type: 'LOG_QC_INSPECTION', label: 'Log QC', payload: {} },
+    { productName: '15/20MM GGC HEX BOLT B7', inspectedQty: 100, acceptedQty: 100, rejectedQty: 0, testCategory: 'FINAL_INSPECTION' },
+    bridge
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.jumpSubSection, 'FINAL_INSPECTION');
+  assert.equal(okRes.ctaLabel, 'Open Quality - Final Inspection');
+  assert.equal(saved[0].inspectorName, 'Ku Boom');
+  assert.equal(saved[0].qcModule, 'FINAL_INSPECTION');
+
+  // Legacy HYDROSTATIC_TEST normalizes strictly to Firestore allowlist HYDRO_PNEUMATIC
+  const hydroRes = await executeConfirmedAgentAction(
+    { type: 'LOG_QC_INSPECTION', label: 'Log Hydro', payload: {} },
+    { productName: '15/20MM GGC HEX BOLT B7', inspectedQty: 20, acceptedQty: 20, rejectedQty: 0, testCategory: 'HYDROSTATIC_TEST' },
+    bridge
+  );
+  assert.equal(hydroRes.ok, true);
+  assert.equal(saved[1].testCategory, 'HYDRO_PNEUMATIC');
+  assert.equal(saved[1].qcModule, 'HYDRO_NDT');
+});
+
+test('Packing QC Gate accepts Inward QC PASS for bought-out CONSUMABLE items while keeping Final/Hydro QC mandatory for FINISH_GOODS', () => {
+  const bolt = {
+    id: 'it-bolt',
+    itemCode: 'BOLT-B7',
+    itemName: '15/20MM GGC HEX BOLT B7',
+    itemType: 'CONSUMABLE',
+    stockQty: 100,
+    uom: 'NOS',
+  } as ItemRecord;
+  const fg = {
+    id: 'it-fg',
+    itemCode: 'FG-15GV',
+    itemName: '15MM GATE VALVE',
+    itemType: 'FINISH_GOODS',
+    stockQty: 10,
+    uom: 'NOS',
+  } as ItemRecord;
+  const inwardPassBolt = {
+    id: 'qc-iqc',
+    qcModule: 'INWARD_QC',
+    testCategory: 'INWARD_QC',
+    productName: bolt.itemName,
+    inspectedQty: 100,
+    acceptedQty: 100,
+    result: 'PASS',
+  } as QcRecord;
+  const inwardPassFg = {
+    id: 'qc-iqc-fg',
+    qcModule: 'INWARD_QC',
+    testCategory: 'INWARD_QC',
+    productName: fg.itemName,
+    inspectedQty: 10,
+    acceptedQty: 10,
+    result: 'PASS',
+  } as QcRecord;
+
+  assert.equal(
+    evaluatePackingGate({
+      productName: bolt.itemName,
+      packingQty: 50,
+      batches: [{ batchNo: 'FG-BOLT-B7', currentStock: 100, packingQty: 50 }],
+      items: [bolt, fg],
+      prcs: [],
+      qcRecords: [inwardPassBolt],
+      dispatches: [],
+    }),
+    null
+  );
+
+  const fgErr = evaluatePackingGate({
+    productName: fg.itemName,
+    packingQty: 5,
+    batches: [{ batchNo: 'FG-FG-15GV', currentStock: 10, packingQty: 5 }],
+    items: [bolt, fg],
+    prcs: [],
+    qcRecords: [inwardPassFg],
+    dispatches: [],
+  });
+  assert.ok(fgErr && /Final Inspection/i.test(fgErr));
+});
+
+test('MRP sums direct Open SO demand and exploded BOM child demand additively with negative netBalance and breakdown, and Sales totals match GST math', () => {
+  const bolt = {
+    id: 'c-bolt',
+    itemCode: 'BOLT-B7',
+    itemName: '15/20MM GGC HEX BOLT B7',
+    itemType: 'CONSUMABLE',
+    uom: 'NOS',
+    stockQty: 100,
+    minStockQty: 0,
+  } as ItemRecord;
+  const valve = {
+    id: 'p-valve',
+    itemCode: 'V-15',
+    itemName: '15MM GATE VALVE',
+    itemType: 'FINISH_GOODS',
+    uom: 'NOS',
+    stockQty: 0,
+    minStockQty: 0,
+    bomSummary: JSON.stringify([{ itemName: bolt.itemName, qty: 4 }]),
+  } as ItemRecord;
+  const salesDocs = [
+    {
+      id: 'so-1',
+      docType: 'SALES_ORDER',
+      docNo: 'SO/26-27/1',
+      status: 'OPEN',
+      gstType: 'LOCAL',
+      netAmount: 2000, // stale legacy value without GST/round-off
+      itemsJson: JSON.stringify([{ itemName: bolt.itemName, qty: 200, price: 8, discPercent: 0, gstPercent: 18 }]),
+    },
+    {
+      id: 'so-2',
+      docType: 'SALES_ORDER',
+      docNo: 'SO/26-27/2',
+      status: 'OPEN',
+      itemsJson: JSON.stringify([{ itemName: valve.itemName, qty: 100, price: 500, discPercent: 0, gstPercent: 18 }]),
+    },
+  ] as SalesDocRecord[];
+
+  const rows = computeMrpRows([bolt, valve], [], [], [], { salesDocs, dispatches: [] });
+  const boltRow = rows.find((r) => r.itemName === bolt.itemName)!;
+  // Direct SO demand = 200 + BOM explosion (100 valves * 4) = 400 -> Total 600; Stock 100 -> netBalance -500, netShortage 500
+  assert.equal(boltRow.directDemand, 200);
+  assert.equal(boltRow.bomDemand, 400);
+  assert.equal(boltRow.demand, 600);
+  assert.equal(boltRow.netBalance, -500);
+  assert.equal(boltRow.netShortage, 500);
+  assert.equal(boltRow.demandBreakdown.length, 2);
+
+  // Canonical Sales Order total recomputes 200 * 8 = 1600 + 18% GST (288) = 1888.00 (never stale 2000.00)
+  assert.equal(computeSalesDocTotals(salesDocs[0]).netAmount, 1888);
+});
+
 
 

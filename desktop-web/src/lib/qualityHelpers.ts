@@ -125,24 +125,35 @@ export const GAUGE_TABS = [
 
 export function effectiveQcModule(qc: QcRecord): string {
   const m = (qc.qcModule || '').trim().toUpperCase();
-  if (m && m !== 'HYDRO_NDT') return m;
   const cat = (qc.testCategory || '').trim().toUpperCase();
-  if (
-    [
-      'INWARD_QC',
-      'TP_QC',
-      'REJECTION_REVIEW',
-      'SAR',
-      'IPR',
-      'VENDOR_INSPECTION',
-      'PDI',
-      'GAUGE_STOCK',
-      'QC_CHALLAN',
-    ].includes(cat)
-  ) {
-    return cat;
+  if (!m || m === 'HYDRO_NDT' || m === 'LINE_QC' || m === 'LINE_INSPECTION') {
+    if (cat === 'FINAL_INSPECTION') return 'FINAL_INSPECTION';
+    if (
+      cat === 'HYDRO_PNEUMATIC' ||
+      cat === 'HYDROSTATIC_TEST' ||
+      cat === 'HYDRO' ||
+      cat === 'NDT'
+    ) {
+      return 'HYDRO_NDT';
+    }
+    if (
+      [
+        'INWARD_QC',
+        'TP_QC',
+        'REJECTION_REVIEW',
+        'SAR',
+        'IPR',
+        'VENDOR_INSPECTION',
+        'PDI',
+        'GAUGE_STOCK',
+        'QC_CHALLAN',
+      ].includes(cat)
+    ) {
+      return cat;
+    }
+    if (!m) return 'HYDRO_NDT';
   }
-  return 'HYDRO_NDT';
+  return m;
 }
 
 export function parseQualityDetails(raw?: string): QualityDetails {

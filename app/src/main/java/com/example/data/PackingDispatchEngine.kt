@@ -253,7 +253,7 @@ object PackingDispatchEngine {
                         SalesValidation.normKey(it.itemName) == k
                 }
                 val fgStockQty = SalesValidation.roundQty((matchedItem?.stockQty ?: 0.0).coerceAtLeast(0.0))
-                val (_, totalPassedQty) = ErpValidation.computeFinalQcPassSummary(line.itemName, qcRecords)
+                val (_, totalPassedQty) = ErpValidation.computeFinalQcPassSummary(line.itemName, qcRecords, items)
                 val totalDispItem = ErpValidation.computeConsumedQtyByItem(line.itemName, dispatches, "DELIVERY_CHALLAN")
                 val qcPassRemaining = SalesValidation.roundQty((totalPassedQty - totalDispItem).coerceAtLeast(0.0))
 

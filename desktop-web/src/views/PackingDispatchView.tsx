@@ -196,7 +196,7 @@ export const PackingDispatchView: React.FC = () => {
   const fgReadinessRows = useMemo(() => {
     const fg = items.filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH');
     return fg.map((it) => {
-      const qc = computeFinalQcPassSummary(it.itemName, qcRecords);
+      const qc = computeFinalQcPassSummary(it.itemName, qcRecords, items);
       const dispAll = allDispatchRecords.length > 0 ? allDispatchRecords : dispatches;
       const dispatchedQty = computeConsumedQtyByItem(it.itemName, dispAll, 'DELIVERY_CHALLAN');
       const qcRemaining = Math.max(0, qc.totalPassedQty - dispatchedQty);

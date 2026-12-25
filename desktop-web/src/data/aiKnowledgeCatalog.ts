@@ -204,6 +204,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
     commonMistakes: [
       'Stage completion qty total PRC qty se zyada dalna.',
       'Rejection reason select kiye bina qty reject karna.',
+      'MRP mein negative Net Shortage ko sirf direct SO samajhna — number par click karke Direct SO + BOM child Demand Breakdown zaroor check karo.',
     ],
     samplePrompts: [
       'Kaunsi PRCs target date ke paas hain ya stage par atki hui hain?',
@@ -251,6 +252,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
     ],
     commonMistakes: [
       'Heat Number ya Inspector Name khali chhodna — client TPI audit mein reject ho sakta hai.',
+      'Available GRN pending, PRC ya stock qty se zyada inspected qty dalna — system aur GVPL Dost AI dono strict block karte hain.',
     ],
     samplePrompts: [
       'Abhi kaunse GRN aur PRCs Quality Inspection ke liye pending hain?',
@@ -364,6 +366,7 @@ export const MODULE_EXPLAIN_GUIDES: Record<string, ErpModuleExplainGuide> = {
     ],
     commonMistakes: [
       'Box details aur SO number link kiye bina DC print karna.',
+      'Finish Goods ke liye Inward QC PASS kafi nahi hai — Final Inspection / Hydro PASS zaroori hai. Bought-out hardware/consumables (jaise Hex Bolts) ke liye Inward QC PASS accept hota hai.',
     ],
     samplePrompts: [
       'Ready-to-dispatch aur delayed Delivery Challans ki report do.',

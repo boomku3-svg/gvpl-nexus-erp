@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Home, RefreshCw, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Home, RefreshCw, RotateCcw } from 'lucide-react';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -14,36 +14,96 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  componentStack: string;
+  occurredAt: string;
+  copied: boolean;
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  private copyTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(props: ErrorBoundaryProps) {
     super(props);
     this.state = {
       hasError: false,
       errorMessage: '',
+      componentStack: '',
+      occurredAt: '',
+      copied: false,
     };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return {
       hasError: true,
       errorMessage: error?.message || 'An unexpected rendering error occurred.',
+      occurredAt: new Date().toISOString(),
     };
   }
 
   componentDidUpdate(prevProps: Readonly<ErrorBoundaryProps>): void {
     if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ hasError: false, errorMessage: '' });
+      this.setState({ hasError: false, errorMessage: '', componentStack: '', occurredAt: '', copied: false });
+    }
+  }
+
+  componentWillUnmount(): void {
+    if (this.copyTimer) {
+      clearTimeout(this.copyTimer);
+      this.copyTimer = null;
     }
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error(`[GVPL ErrorBoundary${this.props.moduleName ? `: ${this.props.moduleName}` : ''}]`, error, info.componentStack);
+    const stack = (info?.componentStack || '').trim();
+    this.setState({ componentStack: stack });
+    console.error(`[GVPL ErrorBoundary${this.props.moduleName ? `: ${this.props.moduleName}` : ''}]`, error, stack);
   }
 
   private handleRetry = () => {
-    this.setState({ hasError: false, errorMessage: '' });
+    this.setState({ hasError: false, errorMessage: '', componentStack: '', occurredAt: '', copied: false });
+  };
+
+  private handleCopyDiagnostics = async () => {
+    const lines = [
+      `GVPL Nexus ERP Diagnostic Report`,
+      `Module: ${this.props.moduleName || 'Global Shell'}`,
+      `Occurred At: ${this.state.occurredAt || new Date().toISOString()}`,
+      `Message: ${this.state.errorMessage || 'Unknown rendering error'}`,
+      this.state.componentStack ? `Component Stack:\n${this.state.componentStack.slice(0, 1200)}` : '',
+    ].filter(Boolean);
+    const text = lines.join('\n');
+    let ok = false;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      this.setState({ copied: true });
+      if (this.copyTimer) clearTimeout(this.copyTimer);
+      this.copyTimer = setTimeout(() => {
+        this.setState({ copied: false });
+      }, 2500);
+    }
   };
 
   render(): React.ReactNode {
@@ -74,12 +134,30 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           </div>
 
           {this.state.errorMessage && (
-            <div className="px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] text-[11px] font-mono text-rose-600 dark:text-rose-300 break-words">
-              {this.state.errorMessage}
+            <div className="px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] text-[11px] font-mono text-rose-600 dark:text-rose-300 break-words space-y-1">
+              <div>{this.state.errorMessage}</div>
+              {this.state.occurredAt && (
+                <div className="text-[10px] text-[var(--gvpl-text-meta)]">Captured: {this.state.occurredAt}</div>
+              )}
             </div>
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => void this.handleCopyDiagnostics()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:bg-[var(--gvpl-header)]"
+            >
+              {this.state.copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" /> Diagnostics Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" /> Copy Diagnostics
+                </>
+              )}
+            </button>
             {onResetSubTab && (
               <button
                 type="button"

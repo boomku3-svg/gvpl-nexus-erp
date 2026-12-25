@@ -25,6 +25,7 @@ import {
   computeUnpackedPrcBatches,
   evaluateDeliveryChallanGate,
   evaluatePackingGate,
+  isBoughtOutItemType,
   roundQty,
 } from '../lib/erpValidation';
 import {
@@ -1635,6 +1636,8 @@ export const SalesPackingModal: React.FC<{
     canWriteModule,
     canModifyModule,
     canDeleteModule,
+    setDestination,
+    setQualitySubSection,
   } = useErp();
   const salesRbac = useMemo(
     () =>
@@ -1808,10 +1811,45 @@ export const SalesPackingModal: React.FC<{
     [productName, items, bomDefinitions, configMasters]
   );
 
-  if (!open) return null;
-
   const batchPackTotal = batches.reduce((s, b) => s + (Number(b.packingQty) || 0), 0);
   const totalQty = batchPackTotal > 0 ? batchPackTotal : (Number(qtyPerBox) || 0) * (Number(boxCount) || 0);
+
+  const packingGateError = useMemo(() => {
+    if (!open || !productName.trim()) return null;
+    return evaluatePackingGate({
+      productName,
+      packingQty: totalQty,
+      batches,
+      items,
+      prcs,
+      qcRecords,
+      dispatches: dispatchRecords,
+      excludeDispatchId: initial?.id || '',
+    });
+  }, [open, productName, totalQty, batches, items, prcs, qcRecords, dispatchRecords, initial?.id]);
+
+  const packingQcSummary = useMemo(
+    () => computeFinalQcPassSummary(productName, qcRecords, items),
+    [productName, qcRecords, items]
+  );
+
+  const soLineRemToPack = useMemo(() => {
+    if (!open || !soNo.trim() || !productName.trim()) return null;
+    const so = salesOrders.find((o) => safeLower(o.docNo) === safeLower(soNo));
+    if (!so) return null;
+    const line = parseSalesLines(so.itemsJson).find((l) => safeLower(l.itemName) === safeLower(productName));
+    if (!line) return null;
+    const packed = computeAlreadyPackedForSo(so.docNo, allDispatchRecords, initial?.id || '')[normSalesKey(productName)] || 0;
+    const disp = computeAlreadyDispatchedForSo(so.docNo, allDispatchRecords)[normSalesKey(productName)] || 0;
+    return Math.max(0, roundQty((Number(line.qty) || 0) - Math.max(packed, disp)));
+  }, [open, soNo, productName, salesOrders, allDispatchRecords, initial?.id]);
+
+  const isSelectedBoughtOut = useMemo(() => {
+    const matched = items.find((i) => safeLower(i.itemName) === safeLower(productName));
+    return isBoughtOutItemType(matched?.itemType);
+  }, [items, productName]);
+
+  if (!open) return null;
 
   const recalcPackingWeights = (totalQ: number, boxes: number, uNet: number, tare: number) => {
     if (uNet > 0 && totalQ > 0) {
@@ -1883,25 +1921,6 @@ export const SalesPackingModal: React.FC<{
     setBatches(assigned);
   };
 
-  const packingGateError = useMemo(() => {
-    if (!productName.trim()) return null;
-    return evaluatePackingGate({
-      productName,
-      packingQty: totalQty,
-      batches,
-      items,
-      prcs,
-      qcRecords,
-      dispatches: dispatchRecords,
-      excludeDispatchId: initial?.id || '',
-    });
-  }, [productName, totalQty, batches, items, prcs, qcRecords, dispatchRecords, initial?.id]);
-
-  const packingQcSummary = useMemo(
-    () => computeFinalQcPassSummary(productName, qcRecords),
-    [productName, qcRecords]
-  );
-
   const handleSubmit = async () => {
     if (saving) return;
     if (!dispatchNo.trim() || !productName.trim()) {
@@ -1966,16 +1985,6 @@ export const SalesPackingModal: React.FC<{
   };
 
   const pkClosedLock = Boolean(initial?.id && isClosedDispatchStatus('PACKING', initial.status));
-  const soLineRemToPack = useMemo(() => {
-    if (!soNo.trim() || !productName.trim()) return null;
-    const so = salesOrders.find((o) => safeLower(o.docNo) === safeLower(soNo));
-    if (!so) return null;
-    const line = parseSalesLines(so.itemsJson).find((l) => safeLower(l.itemName) === safeLower(productName));
-    if (!line) return null;
-    const packed = computeAlreadyPackedForSo(so.docNo, allDispatchRecords, initial?.id || '')[normSalesKey(productName)] || 0;
-    const disp = computeAlreadyDispatchedForSo(so.docNo, allDispatchRecords)[normSalesKey(productName)] || 0;
-    return Math.max(0, roundQty((Number(line.qty) || 0) - Math.max(packed, disp)));
-  }, [soNo, productName, salesOrders, allDispatchRecords, initial?.id]);
 
   return (
     <>
@@ -1990,7 +1999,12 @@ export const SalesPackingModal: React.FC<{
             <button type="button" onClick={onClose} className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)]">
               Cancel
             </button>
-            <SaveActionButton saving={saving} label="Save Packing" onClick={handleSubmit} />
+            <SaveActionButton
+              saving={saving}
+              disabled={Boolean(packingGateError) || totalQty <= 0 || !productName.trim()}
+              label="Save Packing"
+              onClick={handleSubmit}
+            />
           </>
         }
       >
@@ -2090,16 +2104,31 @@ export const SalesPackingModal: React.FC<{
 
           {productName.trim() && (
             <div
-              className={`rounded-lg border px-3 py-2 text-xs space-y-1 ${
+              className={`rounded-lg border px-3 py-2 text-xs space-y-1.5 ${
                 packingGateError
                   ? 'border-rose-500/50 bg-rose-500/10 text-rose-800 dark:text-rose-200'
                   : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
               }`}
             >
-              <div className="font-bold">
-                {packingGateError
-                  ? 'Packing Gate Blocked'
-                  : `Packing Gate Verified — Final QC PASS Qty: ${packingQcSummary.totalPassedQty} (${packingQcSummary.passedReports.length} report(s))`}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold">
+                  {packingGateError
+                    ? 'Packing Gate Blocked'
+                    : `Packing Gate Verified — ${packingQcSummary.allowInwardPass ? 'Inward / Final QC' : 'Final QC'} PASS Qty: ${packingQcSummary.totalPassedQty} (${packingQcSummary.passedReports.length} report(s))`}
+                </div>
+                {packingGateError && /QC Gate/i.test(packingGateError) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      setDestination('QUALITY_NDT');
+                      setQualitySubSection(isSelectedBoughtOut ? 'INWARD_QC' : 'FINAL_INSPECTION');
+                    }}
+                    className="px-2.5 py-1 rounded text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                  >
+                    {isSelectedBoughtOut ? 'Open Inward QC' : 'Open Final Inspection'}
+                  </button>
+                )}
               </div>
               {packingGateError && <div className="text-[11px]">{packingGateError}</div>}
             </div>
@@ -2903,7 +2932,7 @@ export const DeliveryChallanModal: React.FC<{
                   })
                 : [];
             const passedNames = lines
-              .map((l) => computeFinalQcPassSummary(l.itemName, qcRecords).passedReports)
+              .map((l) => computeFinalQcPassSummary(l.itemName, qcRecords, items).passedReports)
               .flat()
               .map((r) => r.reportNo)
               .filter(Boolean);

@@ -46,11 +46,18 @@ export const AiActionPreviewCard: React.FC<AiActionPreviewCardProps> = ({
         out[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
       }
     });
+    if (
+      (action.type === 'LOG_QC_INSPECTION' || action.type === 'LOG_HYDRO_TEST') &&
+      !out.inspectorName &&
+      bridge.activeUserName
+    ) {
+      out.inspectorName = bridge.activeUserName;
+    }
     if (Object.keys(out).length === 0 && isWriteActionType(action.type)) {
       out.remark = 'Confirmed via GVPL Dost AI';
     }
     return out;
-  }, [action]);
+  }, [action, bridge.activeUserName]);
 
   const [fields, setFields] = useState<Record<string, string>>(initialPayload);
   const [editing, setEditing] = useState(false);
@@ -89,7 +96,7 @@ export const AiActionPreviewCard: React.FC<AiActionPreviewCardProps> = ({
     const typedPayload: Record<string, unknown> = {};
     Object.entries(fields).forEach(([k, val]) => {
       const trimmed = val.trim();
-      if (/^(qty|rate|minStockQty|stockQty|price|weightKg|gstPercent|creditDays|acceptedQty|rejectedQty|challanQty|inspectedQty|shellPressureBar|seatPressureBar|pneumaticPressureBar|holdTimeSec|downtimeMinutes|netAmount|expectedValue|overtimeHours|amount)$/i.test(k)) {
+      if (/^(qty|rate|minStockQty|stockQty|price|weightKg|gstPercent|creditDays|acceptedQty|rejectedQty|shortQty|challanQty|inspectedQty|shellPressureBar|seatPressureBar|pneumaticPressureBar|holdTimeSec|downtimeMinutes|netAmount|expectedValue|overtimeHours|amount)$/i.test(k)) {
         const n = Number(trimmed);
         typedPayload[k] = Number.isFinite(n) ? n : trimmed;
       } else {
@@ -232,11 +239,15 @@ export const AiActionPreviewCard: React.FC<AiActionPreviewCardProps> = ({
                     if (dest === 'PURCHASE' && outcome.jumpSubSection) bridge.setPurchaseSubSection(outcome.jumpSubSection as never);
                     if (dest === 'STORE' && outcome.jumpSubSection) bridge.setStoreSubSection(outcome.jumpSubSection as never);
                     if (dest === 'PRODUCTION' && outcome.jumpSubSection) bridge.setProductionSubSection(outcome.jumpSubSection as never);
+                    if (dest === 'QUALITY_NDT' && outcome.jumpSubSection && bridge.setQualitySubSection) {
+                      bridge.setQualitySubSection(outcome.jumpSubSection as never);
+                    }
+                    if (dest === 'SALES' && outcome.jumpSubSection) bridge.setSalesSubSection(outcome.jumpSubSection as never);
                   }
                 }}
                 className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
               >
-                Open Record <ArrowRight className="h-3 w-3" />
+                {outcome.ctaLabel || 'Open Record'} <ArrowRight className="h-3 w-3" />
               </button>
             )}
           </div>

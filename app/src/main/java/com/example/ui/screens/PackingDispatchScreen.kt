@@ -180,7 +180,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
     val packingMaterials = remember(items) { items.filter { it.itemType == "PACKING_MATERIAL" } }
     val fgReadiness = remember(items, qcRecords, prcPool, dispatchPool) {
         items.filter { it.itemType == "FINISH_GOODS" || it.itemType == "SEMI_FINISH" }.map { fg ->
-            val qcSummary = ErpValidation.computeFinalQcPassSummary(fg.itemName, qcRecords)
+            val qcSummary = ErpValidation.computeFinalQcPassSummary(fg.itemName, qcRecords, items)
             val dispQty = ErpValidation.computeConsumedQtyByItem(fg.itemName, dispatchPool, "DELIVERY_CHALLAN")
             val qcRem = (qcSummary.second - dispQty).coerceAtLeast(0.0)
             val unpacked = ErpValidation.computeUnpackedPrcBatches(fg.itemName, items, prcPool, dispatchPool)

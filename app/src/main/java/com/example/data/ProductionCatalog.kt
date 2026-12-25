@@ -36,6 +36,13 @@ object ProductionCatalog {
         val shortageQty: Double
     )
 
+    data class MrpDemandBreakdownEntry(
+        val sourceType: String,
+        val refDoc: String,
+        val label: String,
+        val qty: Double
+    )
+
     data class MrpForecastRow(
         val id: String,
         val itemName: String,
@@ -45,12 +52,16 @@ object ProductionCatalog {
         val materialGrade: String,
         val hsnCode: String,
         val price: Double,
+        val directDemand: Double = 0.0,
+        val bomDemand: Double = 0.0,
         val demand: Double,
         val availableStock: Double,
         val wipStock: Double,
         val prGenerated: Double,
         val pendingPo: Double,
-        val netShortage: Double
+        val netBalance: Double = 0.0,
+        val netShortage: Double,
+        val demandBreakdown: List<MrpDemandBreakdownEntry> = emptyList()
     )
 
     data class PrcRequiredMaterialLine(
@@ -324,10 +335,10 @@ object ProductionCatalog {
         "vc_gvpl_3" to OutsourceChallanRecord(challanNo = "VC/26-27/3", challanDate = "23-06-2026", deliveryDate = "28-06-2026", vendorName = "RADHARAMAN INDUTRIES", prcNo = "PRC/26-27/6", productName = "15MM BODY 800# A-105", processName = "Cutting", batchNo = "CE002", hsnCode = "73261990", materialGrade = "ASTM A 105", descriptionOfGoods = "Forged Artical", challanQty = 600.0, okQty = 600.0, pendingQty = 0.0, rate = 2.25, approxRate = 1350.0, materialWeight = 0.996, materialPrice = 77.0, preProcessCost = 1350.0, materialValue = 50003.8, nextProcess = "Forging", nextProcessQty = 600.0, netWeightBefore = 597.6, netWeightAfter = 597.6, transportName = "CHAUDHARY PARCEL", status = "COMPLETED")
     )
 
-    fun computeLiveOpenDemandByItem(
+    private fun computeLiveOpenDemandDetails(
         salesDocs: List<SalesDocRecord>,
         dispatches: List<DispatchRecord> = emptyList()
-    ): Map<String, Double> {
+    ): Pair<Map<String, Double>, Map<String, List<MrpDemandBreakdownEntry>>> {
         val dispatchedBySoItem = mutableMapOf<String, Double>()
         dispatches.forEach { dc ->
             if (GvplSalesCatalog.effectiveDispatchType(dc) != "DELIVERY_CHALLAN") return@forEach
@@ -345,11 +356,12 @@ object ProductionCatalog {
             }
         }
 
-        val liveOpenDemandByItem = mutableMapOf<String, Double>()
+        val totals = mutableMapOf<String, Double>()
+        val entries = mutableMapOf<String, MutableList<MrpDemandBreakdownEntry>>()
         salesDocs.forEach { so ->
             if (!so.docType.equals("SALES_ORDER", true)) return@forEach
             val st = so.status.trim().uppercase()
-            if (st != "PENDING" && st != "APPROVED") return@forEach
+            if (st != "PENDING" && st != "APPROVED" && st != "OPEN") return@forEach
             val soKey = so.docNo.trim().lowercase()
             val orderedByItem = mutableMapOf<String, Double>()
             GvplSalesCatalog.parseSalesLines(so.itemsJson).forEach { ln ->
@@ -362,12 +374,25 @@ object ProductionCatalog {
                 val dispQty = dispatchedBySoItem["$soKey::$iKey"] ?: 0.0
                 val openQty = (orderedQty - dispQty).coerceAtLeast(0.0)
                 if (openQty > 0.001) {
-                    liveOpenDemandByItem[iKey] = (liveOpenDemandByItem[iKey] ?: 0.0) + openQty
+                    totals[iKey] = (totals[iKey] ?: 0.0) + openQty
+                    entries.getOrPut(iKey) { mutableListOf() }.add(
+                        MrpDemandBreakdownEntry(
+                            sourceType = "DIRECT_SO",
+                            refDoc = so.docNo,
+                            label = "Direct Sales Order ${so.docNo}",
+                            qty = openQty
+                        )
+                    )
                 }
             }
         }
-        return liveOpenDemandByItem
+        return totals to entries
     }
+
+    fun computeLiveOpenDemandByItem(
+        salesDocs: List<SalesDocRecord>,
+        dispatches: List<DispatchRecord> = emptyList()
+    ): Map<String, Double> = computeLiveOpenDemandDetails(salesDocs, dispatches).first
 
     fun computeOrderDemandRows(
         items: List<ItemRecord>,
@@ -435,11 +460,13 @@ object ProductionCatalog {
         }
 
         // Live open Sales Order demand (strictly 0 for COMPLETED / SHORT_CLOSED / CANCELLED SOs)
-        val liveOpenDemandByItem = if (salesDocs != null) {
-            computeLiveOpenDemandByItem(salesDocs, dispatches)
+        val liveDemandDetails = if (salesDocs != null) {
+            computeLiveOpenDemandDetails(salesDocs, dispatches)
         } else {
-            emptyMap()
+            emptyMap<String, Double>() to emptyMap()
         }
+        val liveOpenDemandByItem = liveDemandDetails.first
+        val liveSoEntriesByItem = liveDemandDetails.second
 
         val packedByBatch = ErpValidation.computePackedQtyByBatch(dispatches)
         val dispatchedByBatch = ErpValidation.computeDispatchedQtyByBatch(dispatches)
@@ -465,6 +492,8 @@ object ProductionCatalog {
             .associate { it.itemName.trim().lowercase() to BomSerializer.parse(it.bomSummary) }
 
         val bomComponentDemand = mutableMapOf<String, Double>()
+        val bomBreakdownByComp = mutableMapOf<String, MutableList<MrpDemandBreakdownEntry>>()
+
         items.filter { it.itemType == "FINISH_GOODS" || it.itemType == "SEMI_FINISH" }.forEach { fg ->
             val groupLines = BomSerializer.parseGroups(fg.groupName)
                 .flatMap { grp -> bomByGroup[grp.lowercase()].orEmpty() }
@@ -503,7 +532,16 @@ object ProductionCatalog {
                         val compKey = ln.itemName.trim().lowercase()
                         val perUnit = ln.qty.coerceAtLeast(0.0)
                         if (compKey.isNotEmpty() && perUnit > 0.0) {
-                            bomComponentDemand[compKey] = (bomComponentDemand[compKey] ?: 0.0) + parentNetNeed * perUnit
+                            val explodedQty = parentNetNeed * perUnit
+                            bomComponentDemand[compKey] = (bomComponentDemand[compKey] ?: 0.0) + explodedQty
+                            bomBreakdownByComp.getOrPut(compKey) { mutableListOf() }.add(
+                                MrpDemandBreakdownEntry(
+                                    sourceType = "BOM_EXPLOSION",
+                                    refDoc = fg.itemCode.ifBlank { fg.itemName },
+                                    label = "BOM for ${fg.itemName} ($parentNetNeed x $perUnit)",
+                                    qty = explodedQty
+                                )
+                            )
                         }
                     }
                 }
@@ -541,10 +579,39 @@ object ProductionCatalog {
 
             val avail = it.stockQty.coerceAtLeast(0.0)
             val itemOpenSoDemand = if (salesDocs != null) liveOpenDemandByItem[key] ?: 0.0 else it.demandQty
-            val directDemand = maxOf(itemOpenSoDemand, it.minStockQty)
+            val minStock = it.minStockQty.coerceAtLeast(0.0)
+            val directDemand = maxOf(itemOpenSoDemand, minStock)
             val bomDemand = bomComponentDemand[key] ?: 0.0
-            val demand = maxOf(directDemand, bomDemand)
-            val netShortage = (demand - (avail + wipStock + prGen + pendingPo)).coerceAtLeast(0.0)
+            val demand = directDemand + bomDemand
+            val totalSupply = avail + wipStock + prGen + pendingPo
+            val netBalance = totalSupply - demand
+            val netShortage = (-netBalance).coerceAtLeast(0.0)
+
+            val breakdown = buildList {
+                if (salesDocs != null && itemOpenSoDemand >= minStock) {
+                    addAll(liveSoEntriesByItem[key].orEmpty())
+                } else if (salesDocs == null && itemOpenSoDemand > 0.0 && itemOpenSoDemand >= minStock) {
+                    add(
+                        MrpDemandBreakdownEntry(
+                            sourceType = "DIRECT_SO",
+                            refDoc = it.itemCode.ifBlank { it.itemName },
+                            label = "Direct Item Demand",
+                            qty = itemOpenSoDemand
+                        )
+                    )
+                } else if (minStock > 0.0) {
+                    add(
+                        MrpDemandBreakdownEntry(
+                            sourceType = "MIN_STOCK",
+                            refDoc = it.itemCode.ifBlank { "MIN" },
+                            label = "Minimum Safety Stock Level",
+                            qty = minStock
+                        )
+                    )
+                }
+                addAll(bomBreakdownByComp[key].orEmpty())
+            }
+
             MrpForecastRow(
                 id = it.id,
                 itemName = it.itemName,
@@ -554,12 +621,16 @@ object ProductionCatalog {
                 materialGrade = it.materialGrade,
                 hsnCode = it.hsnCode,
                 price = it.price,
+                directDemand = directDemand,
+                bomDemand = bomDemand,
                 demand = demand,
                 availableStock = avail,
                 wipStock = wipStock,
                 prGenerated = prGen,
                 pendingPo = pendingPo,
-                netShortage = netShortage
+                netBalance = netBalance,
+                netShortage = netShortage,
+                demandBreakdown = breakdown
             )
         }
     }

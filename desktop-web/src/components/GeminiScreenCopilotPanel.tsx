@@ -243,9 +243,12 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
     setStoreSubSection,
     productionSubSection,
     setProductionSubSection,
+    setQualitySubSection,
     salesSubSection,
     setSalesSubSection,
     packingDispatchSubSection,
+    currentMember,
+    user,
     financialYear,
     setFinancialYear,
     setThemeMode,
@@ -311,6 +314,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
   const [attachedImage, setAttachedImage] = useState<AttachedScreenImage | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string>('');
   const [emblemOverride, setEmblemOverride] = useState<DostVisualState | null>(null);
+  const [dismissedFallbackTurnIds, setDismissedFallbackTurnIds] = useState<Record<string, boolean>>({});
 
   const providerSettings = useAiProviderSettings();
   const stopMicRef = useRef<(() => void) | null>(null);
@@ -435,12 +439,14 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
       financialYear,
       canWrite,
       isAdmin,
+      activeUserName: currentMember?.displayName || user?.displayName || user?.email || 'GVPL QC Engineer',
       canWriteModule,
       setDestination,
       setItemSubSection: setItemSubSection as (s: never) => void,
       setPurchaseSubSection: setPurchaseSubSection as (s: never) => void,
       setStoreSubSection: setStoreSubSection as (s: never) => void,
       setProductionSubSection: setProductionSubSection as (s: never) => void,
+      setQualitySubSection: setQualitySubSection as (s: never) => void,
       setSalesSubSection: setSalesSubSection as (s: never) => void,
       setFinancialYear,
       setThemeMode,
@@ -452,18 +458,24 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
       sendTeamMessage,
       adjustItemStock,
       items,
+      storeTxns: allStoreTxns.length > 0 ? allStoreTxns : storeTxns,
+      prcOrders: allPrcOrders.length > 0 ? allPrcOrders : prcOrders,
+      qcRecords: allQcRecords.length > 0 ? allQcRecords : qcRecords,
       notify,
     }),
     [
       financialYear,
       canWrite,
       isAdmin,
+      currentMember,
+      user,
       canWriteModule,
       setDestination,
       setItemSubSection,
       setPurchaseSubSection,
       setStoreSubSection,
       setProductionSubSection,
+      setQualitySubSection,
       setSalesSubSection,
       setFinancialYear,
       setThemeMode,
@@ -474,6 +486,12 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
       sendTeamMessage,
       adjustItemStock,
       items,
+      allStoreTxns,
+      storeTxns,
+      allPrcOrders,
+      prcOrders,
+      allQcRecords,
+      qcRecords,
       notify,
     ]
   );
@@ -1308,19 +1326,31 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
                   </div>
                 </div>
 
-                {(turn.isFallbackOffline || turn.fallbackReason) && (
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300/60 bg-amber-50/60 px-2.5 py-1 text-[10px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-                    <span className="truncate">{turn.fallbackReason || 'Answered locally from live ERP data'}</span>
-                    {resolvedAiKey.apiKey && turn.isFallbackOffline && (
+                {(turn.isFallbackOffline || turn.fallbackReason) && !dismissedFallbackTurnIds[turn.id] && (
+                  <div className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-amber-300/60 bg-amber-50/60 px-2.5 py-1.5 text-[10px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                    <span className="min-w-0 flex-1 break-words leading-snug">
+                      {turn.fallbackReason || 'Answered locally from live ERP data'}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {resolvedAiKey.apiKey && turn.isFallbackOffline && (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void runScreenAnalysis(turn.questionAsked || DEFAULT_AUTO_ANALYZE_PROMPT, false)}
+                          className="font-bold text-[var(--gvpl-accent)] hover:underline"
+                        >
+                          Retry Cloud
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={loading}
-                        onClick={() => void runScreenAnalysis(turn.questionAsked || DEFAULT_AUTO_ANALYZE_PROMPT, false)}
-                        className="shrink-0 font-bold text-[var(--gvpl-accent)] hover:underline"
+                        aria-label="Dismiss fallback notice"
+                        onClick={() => setDismissedFallbackTurnIds((prev) => ({ ...prev, [turn.id]: true }))}
+                        className="rounded p-0.5 text-amber-800/80 hover:bg-amber-200/60 dark:text-amber-200/80 dark:hover:bg-amber-900/50"
                       >
-                        Retry Cloud
+                        <X className="h-3 w-3" />
                       </button>
-                    )}
+                    </div>
                   </div>
                 )}
 

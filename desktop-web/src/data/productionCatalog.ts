@@ -451,6 +451,13 @@ export interface OrderDemandRow {
   shortageQty: number;
 }
 
+export interface MrpDemandBreakdownEntry {
+  sourceType: 'DIRECT_SO' | 'MIN_STOCK' | 'BOM_EXPLOSION';
+  refDoc: string;
+  label: string;
+  qty: number;
+}
+
 export interface MrpForecastRow {
   id: string;
   itemName: string;
@@ -460,12 +467,16 @@ export interface MrpForecastRow {
   materialGrade: string;
   hsnCode: string;
   price: number;
+  directDemand: number;
+  bomDemand: number;
   demand: number;
   availableStock: number;
   wipStock: number;
   prGenerated: number;
   pendingPo: number;
+  netBalance: number;
   netShortage: number;
+  demandBreakdown: MrpDemandBreakdownEntry[];
 }
 
 export interface PrcRequiredMaterialLine {
@@ -499,10 +510,13 @@ export interface StageBoardCard {
   activePrcCount: number;
 }
 
-export function computeLiveOpenDemandByItem(
+function computeLiveOpenDemandDetails(
   salesDocs: SalesDocRecord[],
   dispatches: DispatchRecord[] = []
-): Map<string, number> {
+): {
+  totals: Map<string, number>;
+  entriesByItem: Map<string, MrpDemandBreakdownEntry[]>;
+} {
   const dispatchedBySoItem = new Map<string, number>();
   dispatches.forEach((dc) => {
     if (effectiveDispatchType(dc) !== 'DELIVERY_CHALLAN') return;
@@ -520,11 +534,12 @@ export function computeLiveOpenDemandByItem(
     }
   });
 
-  const liveOpenDemandByItem = new Map<string, number>();
+  const totals = new Map<string, number>();
+  const entriesByItem = new Map<string, MrpDemandBreakdownEntry[]>();
   salesDocs.forEach((so) => {
     if (String(so.docType || '').toUpperCase() !== 'SALES_ORDER') return;
     const st = String(so.status || '').toUpperCase();
-    if (st !== 'PENDING' && st !== 'APPROVED') return;
+    if (st !== 'PENDING' && st !== 'APPROVED' && st !== 'OPEN') return;
     const soKey = so.docNo.trim().toLowerCase();
     const orderedByItem = new Map<string, number>();
     parseSalesLines(so.itemsJson).forEach((ln) => {
@@ -536,11 +551,26 @@ export function computeLiveOpenDemandByItem(
       const dispatchedQty = dispatchedBySoItem.get(`${soKey}::${iKey}`) || 0;
       const openQty = Math.max(0, orderedQty - dispatchedQty);
       if (openQty > 0.001) {
-        liveOpenDemandByItem.set(iKey, (liveOpenDemandByItem.get(iKey) || 0) + openQty);
+        totals.set(iKey, (totals.get(iKey) || 0) + openQty);
+        const list = entriesByItem.get(iKey) || [];
+        list.push({
+          sourceType: 'DIRECT_SO',
+          refDoc: so.docNo,
+          label: `Direct Sales Order ${so.docNo}`,
+          qty: openQty,
+        });
+        entriesByItem.set(iKey, list);
       }
     });
   });
-  return liveOpenDemandByItem;
+  return { totals, entriesByItem };
+}
+
+export function computeLiveOpenDemandByItem(
+  salesDocs: SalesDocRecord[],
+  dispatches: DispatchRecord[] = []
+): Map<string, number> {
+  return computeLiveOpenDemandDetails(salesDocs, dispatches).totals;
 }
 
 function buildPackedAndDispatchedBatchMaps(dispatches: DispatchRecord[]) {
@@ -649,9 +679,10 @@ export function computeMrpRows(
   const bomDefinitions = options?.bomDefinitions || [];
 
   // Live open Sales Order demand (strictly 0 for COMPLETED / SHORT_CLOSED / CANCELLED SOs)
-  const liveOpenDemandByItem = liveSalesDocs
-    ? computeLiveOpenDemandByItem(liveSalesDocs, liveDispatches)
-    : new Map<string, number>();
+  const liveDemandDetails = liveSalesDocs
+    ? computeLiveOpenDemandDetails(liveSalesDocs, liveDispatches)
+    : { totals: new Map<string, number>(), entriesByItem: new Map<string, MrpDemandBreakdownEntry[]>() };
+  const liveOpenDemandByItem = liveDemandDetails.totals;
 
   // Packed / dispatched quantities keyed by PRC / batchNo so fulfilled PRCs drop out of WIP demand
   const packedByBatch = new Map<string, number>();
@@ -710,6 +741,7 @@ export function computeMrpRows(
     });
 
   const bomComponentDemand = new Map<string, number>();
+  const bomBreakdownByComp = new Map<string, MrpDemandBreakdownEntry[]>();
   items
     .filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH')
     .forEach((fg) => {
@@ -754,7 +786,16 @@ export function computeMrpRows(
         const rawQty = Number(ln.qty);
         const perUnit = Number.isFinite(rawQty) ? Math.max(0, rawQty) : 0;
         if (!compKey || perUnit <= 0) return;
-        bomComponentDemand.set(compKey, (bomComponentDemand.get(compKey) || 0) + parentNetNeed * perUnit);
+        const explodedQty = parentNetNeed * perUnit;
+        bomComponentDemand.set(compKey, (bomComponentDemand.get(compKey) || 0) + explodedQty);
+        const list = bomBreakdownByComp.get(compKey) || [];
+        list.push({
+          sourceType: 'BOM_EXPLOSION',
+          refDoc: fg.itemCode || fg.itemName,
+          label: `BOM for ${fg.itemName} (${parentNetNeed} x ${perUnit})`,
+          qty: explodedQty,
+        });
+        bomBreakdownByComp.set(compKey, list);
       });
     });
 
@@ -800,10 +841,35 @@ export function computeMrpRows(
     // Live stock uses authoritative Item Master stockQty synced across all Store transactions
     const availableStock = Math.max(0, Number(it.stockQty || 0));
     const itemOpenSoDemand = liveSalesDocs ? liveOpenDemandByItem.get(key) || 0 : Number(it.demandQty || 0);
-    const directDemand = Math.max(itemOpenSoDemand, Number(it.minStockQty || 0));
+    const minStock = Math.max(0, Number(it.minStockQty || 0));
+    const directDemand = Math.max(itemOpenSoDemand, minStock);
     const bomDemand = bomComponentDemand.get(key) || 0;
-    const demand = Math.max(directDemand, bomDemand);
-    const netShortage = Math.max(0, demand - (availableStock + wipStock + prGenerated + pendingPo));
+    const demand = directDemand + bomDemand;
+    const totalSupply = availableStock + wipStock + prGenerated + pendingPo;
+    const netBalance = totalSupply - demand;
+    const netShortage = Math.max(0, -netBalance);
+
+    const demandBreakdown: MrpDemandBreakdownEntry[] = [];
+    if (liveSalesDocs && itemOpenSoDemand >= minStock) {
+      const soEntries = liveDemandDetails.entriesByItem.get(key) || [];
+      demandBreakdown.push(...soEntries);
+    } else if (!liveSalesDocs && itemOpenSoDemand > 0 && itemOpenSoDemand >= minStock) {
+      demandBreakdown.push({
+        sourceType: 'DIRECT_SO',
+        refDoc: it.itemCode || it.itemName,
+        label: 'Direct Item Demand',
+        qty: itemOpenSoDemand,
+      });
+    } else if (minStock > 0) {
+      demandBreakdown.push({
+        sourceType: 'MIN_STOCK',
+        refDoc: it.itemCode || 'MIN',
+        label: 'Minimum Safety Stock Level',
+        qty: minStock,
+      });
+    }
+    const bomEntries = bomBreakdownByComp.get(key) || [];
+    demandBreakdown.push(...bomEntries);
 
     return {
       id: it.id,
@@ -814,12 +880,16 @@ export function computeMrpRows(
       materialGrade: it.materialGrade || '',
       hsnCode: it.hsnCode || '',
       price: Number(it.price || 0),
+      directDemand,
+      bomDemand,
       demand,
       availableStock,
       wipStock,
       prGenerated,
       pendingPo,
+      netBalance,
       netShortage,
+      demandBreakdown,
     };
   });
 }

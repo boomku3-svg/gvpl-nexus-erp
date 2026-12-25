@@ -244,6 +244,39 @@ export function calculateSalesTaxSummary(
   };
 }
 
+export function computeSalesDocTotals(doc: Partial<SalesDocRecord> | null | undefined): SalesTaxSummary {
+  if (!doc) {
+    return calculateSalesTaxSummary([], 0, 0, 'LOCAL');
+  }
+  const lines = parseSalesLines(doc.itemsJson);
+  const rawGst = String(doc.gstType || 'LOCAL').trim().toUpperCase();
+  const gstType: 'LOCAL' | 'INTERSTATE' | 'WITHOUT_GST' =
+    rawGst === 'INTERSTATE'
+      ? 'INTERSTATE'
+      : rawGst === 'WITHOUT_GST'
+        ? 'WITHOUT_GST'
+        : 'LOCAL';
+  if (lines.length === 0) {
+    const net = r2(Math.max(0, Number(doc.netAmount) || 0));
+    return {
+      subTotal: r2(Math.max(0, Number(doc.subTotal) || net)),
+      freightAmount: r2(Math.max(0, Number(doc.freightAmount) || 0)),
+      packingAmount: r2(Math.max(0, Number(doc.packingAmount) || 0)),
+      cgstAmount: r2(Math.max(0, Number(doc.cgstAmount) || 0)),
+      sgstAmount: r2(Math.max(0, Number(doc.sgstAmount) || 0)),
+      igstAmount: r2(Math.max(0, Number(doc.igstAmount) || 0)),
+      roundOffAmount: r2(Number(doc.roundOffAmount) || 0),
+      netAmount: net,
+    };
+  }
+  return calculateSalesTaxSummary(
+    lines,
+    Number(doc.freightAmount) || 0,
+    Number(doc.packingAmount) || 0,
+    gstType
+  );
+}
+
 export function nextSalesDocNo(prefix: string, fyShort: string, docs: SalesDocRecord[]): string {
   const base = `${prefix}/${fyShort}/`;
   let maxSeq = 0;

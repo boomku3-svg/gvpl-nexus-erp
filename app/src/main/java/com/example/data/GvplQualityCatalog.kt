@@ -139,19 +139,24 @@ object GvplQualityCatalog {
 
     fun effectiveModule(qc: QcRecord): String {
         val m = qc.qcModule.trim().uppercase()
-        if (m.isNotBlank() && m != "HYDRO_NDT") return m
-        return when (qc.testCategory.trim().uppercase()) {
-            "INWARD_QC" -> "INWARD_QC"
-            "TP_QC" -> "TP_QC"
-            "REJECTION_REVIEW" -> "REJECTION_REVIEW"
-            "SAR" -> "SAR"
-            "IPR" -> "IPR"
-            "VENDOR_INSPECTION" -> "VENDOR_INSPECTION"
-            "PDI" -> "PDI"
-            "GAUGE_STOCK" -> "GAUGE_STOCK"
-            "QC_CHALLAN" -> "QC_CHALLAN"
-            else -> "HYDRO_NDT"
+        val cat = qc.testCategory.trim().uppercase()
+        if (m.isBlank() || m == "HYDRO_NDT" || m == "LINE_QC" || m == "LINE_INSPECTION") {
+            return when (cat) {
+                "FINAL_INSPECTION" -> "FINAL_INSPECTION"
+                "HYDRO_PNEUMATIC", "HYDROSTATIC_TEST", "HYDRO", "NDT" -> "HYDRO_NDT"
+                "INWARD_QC" -> "INWARD_QC"
+                "TP_QC" -> "TP_QC"
+                "REJECTION_REVIEW" -> "REJECTION_REVIEW"
+                "SAR" -> "SAR"
+                "IPR" -> "IPR"
+                "VENDOR_INSPECTION" -> "VENDOR_INSPECTION"
+                "PDI" -> "PDI"
+                "GAUGE_STOCK" -> "GAUGE_STOCK"
+                "QC_CHALLAN" -> "QC_CHALLAN"
+                else -> if (m.isBlank()) "HYDRO_NDT" else m
+            }
         }
+        return m
     }
 
     fun parseDetails(json: String?): QualityDetails {

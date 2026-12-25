@@ -150,13 +150,14 @@ export const InlineFormError: React.FC<{ message: string | null }> = ({ message 
 
 export const SaveActionButton: React.FC<{
   saving: boolean;
+  disabled?: boolean;
   label?: string;
   savingLabel?: string;
   onClick: () => void;
-}> = ({ saving, label = 'Save to Cloud', savingLabel = 'Saving...', onClick }) => (
+}> = ({ saving, disabled = false, label = 'Save to Cloud', savingLabel = 'Saving...', onClick }) => (
   <button
     type="button"
-    disabled={saving}
+    disabled={saving || disabled}
     onClick={onClick}
     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white hover:opacity-95 disabled:opacity-60 disabled:cursor-not-allowed"
   >

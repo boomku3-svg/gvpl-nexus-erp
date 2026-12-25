@@ -96,13 +96,18 @@ const HydroNdtSubView: React.FC = () => {
   const productOptions = useMemo(
     () =>
       items
-        .filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH')
+        .filter(
+          (i) =>
+            i.itemType === 'FINISH_GOODS' ||
+            i.itemType === 'SEMI_FINISH' ||
+            i.itemType === 'CONSUMABLE'
+        )
         .map((i) => ({
           value: i.itemName,
           label: i.itemName,
-          sublabel: [i.itemCode, i.materialGrade, i.category].filter(Boolean).join(' • '),
+          sublabel: [i.itemCode, i.materialGrade, i.category || i.itemType].filter(Boolean).join(' • '),
           badge: `${i.stockQty || 0} ${i.uom || 'NOS'}`,
-          keywords: `${i.itemCode} ${i.materialGrade}`,
+          keywords: `${i.itemCode} ${i.materialGrade} ${i.itemType}`,
         })),
     [items]
   );
@@ -268,13 +273,19 @@ const HydroNdtSubView: React.FC = () => {
                   notify(msg, 'error');
                   return;
                 }
-                const shell = Number(shellPressureBar) || 0;
-                const seat = Number(seatPressureBar) || 0;
-                const pneu = Number(pneumaticPressureBar) || 0;
-                const hold = Number(holdTimeSec) || 0;
+                const shell = Math.max(0, Math.min(2000, Number(shellPressureBar) || 0));
+                const seat = Math.max(0, Math.min(2000, Number(seatPressureBar) || 0));
+                const pneu = Math.max(0, Math.min(500, Number(pneumaticPressureBar) || 0));
+                const hold = Math.max(0, Math.min(86400, Math.round(Number(holdTimeSec) || 0)));
                 const insp = Number(inspectedQty) || 0;
                 const acc = Number(acceptedQty) || 0;
                 const rej = Number(rejectedQty) || 0;
+                const canonicalModule =
+                  testCategory === 'FINAL_INSPECTION'
+                    ? 'FINAL_INSPECTION'
+                    : testCategory === 'HYDRO_PNEUMATIC' || testCategory === 'NDT'
+                      ? 'HYDRO_NDT'
+                      : 'LINE_QC';
                 const check = validateHydroNdtRecord({
                   reportNo: reportNo.trim(),
                   inspectionDate: inspectionDate.trim(),
@@ -310,7 +321,7 @@ const HydroNdtSubView: React.FC = () => {
                       productName: productName.trim(),
                       customerName: customerName.trim(),
                       testCategory,
-                      qcModule: testCategory,
+                      qcModule: canonicalModule,
                       subStatus:
                         testCategory === 'FINAL_INSPECTION'
                           ? result === 'PASS' || result === 'FAIL'
@@ -328,7 +339,7 @@ const HydroNdtSubView: React.FC = () => {
                       rejectedQty: rej,
                       inspectorName: inspectorName.trim() || 'GVPL QC Engineer',
                       result,
-                      remarks: remarks.trim(),
+                      remarks: remarks.trim().slice(0, 500),
                       photoProofDataUrl,
                     },
                     'Quality & NDT',

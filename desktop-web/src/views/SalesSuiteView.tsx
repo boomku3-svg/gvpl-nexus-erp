@@ -39,6 +39,7 @@ import {
 } from './SalesSuiteModals';
 import {
   buildOrderMonitorLines,
+  computeSalesDocTotals,
   effectiveDispatchType,
   nextDispatchDocNo,
   nextRevisionNo,
@@ -344,7 +345,10 @@ export const SalesSuiteView: React.FC = () => {
   );
 
   const openOrderValue = useMemo(
-    () => orders.filter((o) => o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED').reduce((s, o) => s + (o.netAmount || 0), 0),
+    () =>
+      orders
+        .filter((o) => o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED')
+        .reduce((s, o) => s + computeSalesDocTotals(o).netAmount, 0),
     [orders]
   );
   const overdueCount = useMemo(
@@ -1713,7 +1717,7 @@ export const SalesSuiteView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2.5 text-center font-mono">{o.deliveryDate || '-'}</td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold">
-                        {o.currency} {Number(o.netAmount || 0).toFixed(2)}
+                        {o.currency} {computeSalesDocTotals(o).netAmount.toFixed(2)}
                       </td>
                       <td className="px-3 py-2.5 text-center">
                         <div className="inline-flex flex-wrap items-center justify-center gap-1">

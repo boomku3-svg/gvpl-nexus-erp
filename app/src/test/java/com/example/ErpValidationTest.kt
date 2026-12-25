@@ -35,8 +35,8 @@ class ErpValidationTest {
         )
         assertFalse(result.valid)
         assertNotNull(result.error)
-        assertTrue(result.error!!.contains("5300.0"))
-        assertTrue(result.error!!.contains("500.0"))
+        assertTrue(result.error?.contains("5300.0") == true)
+        assertTrue(result.error?.contains("500.0") == true)
     }
 
     @Test
@@ -46,7 +46,7 @@ class ErpValidationTest {
             maxQty = 500.0
         )
         assertFalse(negative.valid)
-        assertTrue(negative.error!!.contains("negative"))
+        assertTrue(negative.error?.contains("negative") == true)
 
         val zero = ErpValidation.validateBreakdownWithinLimit(
             parts = listOf("OK Qty" to 0.0, "Rejected Qty" to 0.0, "Short Qty" to 0.0),

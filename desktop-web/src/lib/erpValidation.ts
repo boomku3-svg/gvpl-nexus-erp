@@ -205,6 +205,11 @@ export function resolvePartyTaxDefaults(party: Partial<PartyRecord> | null | und
   return { ledgerGroup, tdsApplicable, tdsPercent, tcsApplicable, tcsPercent };
 }
 
+export function isBoughtOutItemType(itemType?: string): boolean {
+  const t = String(itemType || '').trim().toUpperCase();
+  return t === 'CONSUMABLE' || t === 'RAW_MATERIAL' || t === 'PACKING_MATERIAL' || t === 'HARDWARE';
+}
+
 function isFinalQcPassRecord(qc: QcRecord): boolean {
   if (String(qc.result || '').trim().toUpperCase() !== 'PASS') return false;
   const mod = String(qc.qcModule || '').trim().toUpperCase();
@@ -214,12 +219,25 @@ function isFinalQcPassRecord(qc: QcRecord): boolean {
     mod === 'HYDRO_NDT' ||
     mod === 'PDI' ||
     cat === 'FINAL_INSPECTION' ||
-    cat === 'HYDRO_PNEUMATIC'
+    cat === 'HYDRO_PNEUMATIC' ||
+    cat === 'HYDROSTATIC_TEST'
   );
 }
 
-function qcPassedQty(qc: QcRecord): number {
-  if (!isFinalQcPassRecord(qc)) return 0;
+function isInwardQcPassRecord(qc: QcRecord): boolean {
+  if (String(qc.result || '').trim().toUpperCase() !== 'PASS') return false;
+  const mod = String(qc.qcModule || '').trim().toUpperCase();
+  const cat = String(qc.testCategory || '').trim().toUpperCase();
+  return mod === 'INWARD_QC' || cat === 'INWARD_QC';
+}
+
+function isQcPassEligibleForItem(qc: QcRecord, allowInwardPass: boolean): boolean {
+  if (isFinalQcPassRecord(qc)) return true;
+  return allowInwardPass && isInwardQcPassRecord(qc);
+}
+
+function qcPassedQty(qc: QcRecord, allowInwardPass = false): number {
+  if (!isQcPassEligibleForItem(qc, allowInwardPass)) return 0;
   const acc = Number(qc.acceptedQty) || 0;
   if (acc > 0) return roundQty(acc);
   const insp = Number(qc.inspectedQty) || 0;
@@ -307,15 +325,22 @@ export function computeConsumedQtyByItem(
 
 export function computeFinalQcPassSummary(
   productName: string,
-  qcRecords: QcRecord[]
-): { passedReports: QcRecord[]; totalPassedQty: number } {
+  qcRecords: QcRecord[],
+  items?: ItemRecord[]
+): { passedReports: QcRecord[]; totalPassedQty: number; allowInwardPass: boolean } {
   const key = String(productName || '').trim().toLowerCase();
-  if (!key) return { passedReports: [], totalPassedQty: 0 };
+  if (!key) return { passedReports: [], totalPassedQty: 0, allowInwardPass: false };
+  const matchedItem = items?.find((i) => String(i.itemName || '').trim().toLowerCase() === key);
+  const allowInwardPass = isBoughtOutItemType(matchedItem?.itemType);
   const passedReports = qcRecords.filter(
-    (q) => isFinalQcPassRecord(q) && String(q.productName || '').trim().toLowerCase() === key
+    (q) =>
+      isQcPassEligibleForItem(q, allowInwardPass) &&
+      String(q.productName || '').trim().toLowerCase() === key
   );
-  const totalPassedQty = roundQty(passedReports.reduce((acc, q) => acc + qcPassedQty(q), 0));
-  return { passedReports, totalPassedQty };
+  const totalPassedQty = roundQty(
+    passedReports.reduce((acc, q) => acc + qcPassedQty(q, allowInwardPass), 0)
+  );
+  return { passedReports, totalPassedQty, allowInwardPass };
 }
 
 export function computeUnpackedPrcBatches(
@@ -429,14 +454,17 @@ export function evaluatePackingGate(params: {
     return `Packing Qty (${roundQty(packingQty)}) for ${cleanName} exceeds unpacked available stock (${effectiveUnpacked}).`;
   }
 
-  const { passedReports, totalPassedQty } = computeFinalQcPassSummary(cleanName, qcRecords);
+  const { passedReports, totalPassedQty, allowInwardPass } = computeFinalQcPassSummary(cleanName, qcRecords, items);
+  const reqLabel = allowInwardPass
+    ? 'Inward QC / Final Inspection'
+    : 'Final Inspection / Hydro-Pneumatic';
   if (passedReports.length === 0 || totalPassedQty <= EPS) {
-    return `QC Gate Blocked: No Final Inspection / Hydro-Pneumatic PASS report found for ${cleanName}.`;
+    return `QC Gate Blocked: No ${reqLabel} PASS report found for ${cleanName}.`;
   }
   const consumedQcQty = Math.max(alreadyPackedAll, alreadyDispatchedAll);
   const remainingQcPassQty = roundQty(Math.max(0, totalPassedQty - consumedQcQty));
   if (packingQty > remainingQcPassQty + EPS) {
-    return `QC Gate Blocked: Packing Qty (${roundQty(packingQty)}) exceeds remaining Final QC PASS qty (${remainingQcPassQty} of ${totalPassedQty} passed) for ${cleanName}.`;
+    return `QC Gate Blocked: Packing Qty (${roundQty(packingQty)}) exceeds remaining ${reqLabel} PASS qty (${remainingQcPassQty} of ${totalPassedQty} passed) for ${cleanName}.`;
   }
   return null;
 }
@@ -497,17 +525,20 @@ export function evaluateDeliveryChallanGate(params: {
       );
     }
 
-    const { passedReports, totalPassedQty } = computeFinalQcPassSummary(displayName, qcRecords);
+    const { passedReports, totalPassedQty, allowInwardPass } = computeFinalQcPassSummary(displayName, qcRecords, items);
+    const reqLabel = allowInwardPass
+      ? 'Inward QC / Final Inspection'
+      : 'Final Inspection / Hydro-Pneumatic';
     if (passedReports.length === 0 || totalPassedQty <= EPS) {
       errors.push(
-        `QC Gate Blocked: No Final Inspection / Hydro-Pneumatic PASS report found for ${displayName}.`
+        `QC Gate Blocked: No ${reqLabel} PASS report found for ${displayName}.`
       );
     } else {
       const alreadyDispatched = computeConsumedQtyByItem(displayName, dispatches, 'DELIVERY_CHALLAN', excludeDispatchId);
       const remainingQcPass = roundQty(Math.max(0, totalPassedQty - alreadyDispatched));
       if (qty > remainingQcPass + EPS) {
         errors.push(
-          `QC Gate Blocked: ${displayName} dispatch qty (${qty}) exceeds remaining Final QC PASS qty (${remainingQcPass} of ${totalPassedQty} passed).`
+          `QC Gate Blocked: ${displayName} dispatch qty (${qty}) exceeds remaining ${reqLabel} PASS qty (${remainingQcPass} of ${totalPassedQty} passed).`
         );
       }
     }

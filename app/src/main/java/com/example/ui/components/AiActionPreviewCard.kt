@@ -248,7 +248,11 @@ fun AiActionPreviewCard(
                                 modifier = Modifier.heightIn(min = 48.dp),
                                 border = BorderStroke(1.dp, t.accentPrimary)
                             ) {
-                                Text("Open", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = t.accentPrimary)
+                                Text(
+                                    currentOutcome.ctaLabel ?: "Open",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = t.accentPrimary
+                                )
                             }
                         }
                     }

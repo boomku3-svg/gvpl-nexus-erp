@@ -5,12 +5,14 @@ export interface AiActionContextBridge {
   financialYear: string;
   canWrite: boolean;
   isAdmin: boolean;
+  activeUserName?: string;
   canWriteModule: (moduleKey: string) => boolean;
   setDestination: (d: ErpDestination) => void;
   setItemSubSection: (s: never) => void;
   setPurchaseSubSection: (s: never) => void;
   setStoreSubSection: (s: never) => void;
   setProductionSubSection: (s: never) => void;
+  setQualitySubSection?: (s: never) => void;
   setSalesSubSection: (s: never) => void;
   setFinancialYear: (fy: string) => void;
   setThemeMode: (m: 'LIGHT' | 'DARK' | 'SYSTEM') => void;
@@ -33,7 +35,49 @@ export interface AiActionContextBridge {
     priority?: 'NORMAL' | 'URGENT'
   ) => Promise<{ ok: boolean; error?: string }>;
   adjustItemStock: (itemName: string, delta: number, absoluteValue?: number) => Promise<void>;
-  items: Array<{ id: string; itemName: string; uom: string; minStockQty: number; itemCode: string; hsnCode: string; materialGrade: string }>;
+  items: Array<{
+    id: string;
+    itemName: string;
+    uom: string;
+    minStockQty: number;
+    itemCode: string;
+    hsnCode: string;
+    materialGrade: string;
+    itemType?: string;
+    stockQty?: number;
+  }>;
+  storeTxns?: Array<{
+    id?: string;
+    txnNo?: string;
+    txnType?: string;
+    itemName?: string;
+    qty?: number;
+    status?: string;
+    heatBatchNo?: string;
+    qcStatus?: string;
+  }>;
+  prcOrders?: Array<{
+    id?: string;
+    prcNo?: string;
+    productName?: string;
+    batchNo?: string;
+    heatNo?: string;
+    qty?: number;
+    completedQty?: number;
+    pendingQcQty?: number;
+    status?: string;
+  }>;
+  qcRecords?: Array<{
+    id?: string;
+    reportNo?: string;
+    productName?: string;
+    prcNo?: string;
+    grnNo?: string;
+    refDocNo?: string;
+    inspectedQty?: number;
+    qcModule?: string;
+    testCategory?: string;
+  }>;
   notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -43,6 +87,7 @@ export interface ActionExecutionOutcome {
   docNo?: string;
   jumpDestination?: ErpDestination;
   jumpSubSection?: string;
+  ctaLabel?: string;
 }
 
 function todayIso(): string {
@@ -702,37 +747,200 @@ export async function executeConfirmedAgentAction(
       case 'LOG_HYDRO_TEST': {
         const isHydro = type === 'LOG_HYDRO_TEST';
         const reportNo = makeDocNo(isHydro ? 'HYD' : 'QC');
-        const productName = strVal(p.productName, 'Valve Assembly');
-        const inspectedQty = Math.max(1, numVal(p.inspectedQty, 5));
-        const acceptedQty = Math.max(0, numVal(p.acceptedQty, inspectedQty));
-        const rejectedQty = Math.max(0, numVal(p.rejectedQty, 0));
+        const rawProductName = strVal(p.productName);
+        if (!rawProductName) {
+          return {
+            ok: false,
+            message: 'Item / Product name is required. Select a valid item from Item Master before saving QC.',
+          };
+        }
+        const matchedItem = bridge.items.find(
+          (i) =>
+            i.itemName.trim().toLowerCase() === rawProductName.toLowerCase() ||
+            i.itemCode.trim().toLowerCase() === rawProductName.toLowerCase() ||
+            i.id === rawProductName
+        );
+        if (!matchedItem) {
+          return {
+            ok: false,
+            message: `Item "${rawProductName}" was not found in Item Master. Create or select an exact Item Master record before saving QC.`,
+          };
+        }
+        const productName = matchedItem.itemName;
+        const uom = matchedItem.uom || 'NOS';
+
+        const inspectedQty = numVal(p.inspectedQty, 0);
+        const acceptedQty = numVal(p.acceptedQty, inspectedQty);
+        const rejectedQty = numVal(p.rejectedQty, 0);
+        const shortQty = numVal(p.shortQty, 0);
+        if (!Number.isFinite(inspectedQty) || inspectedQty <= 0) {
+          return {
+            ok: false,
+            message: `Inspected Qty must be greater than 0 ${uom}.`,
+          };
+        }
+        if (acceptedQty < 0 || rejectedQty < 0 || shortQty < 0) {
+          return {
+            ok: false,
+            message: 'Accepted, Rejected, and Short quantities cannot be negative.',
+          };
+        }
+
+        const rawCat = strVal(p.testCategory, isHydro ? 'HYDRO_PNEUMATIC' : 'LINE_INSPECTION').toUpperCase();
+        const normalizedCategory =
+          isHydro || rawCat === 'HYDROSTATIC_TEST' || rawCat === 'HYDRO' || rawCat === 'HYDRO_PNEUMATIC'
+            ? 'HYDRO_PNEUMATIC'
+            : rawCat === 'LINE_QC' || rawCat === 'LINE_INSPECTION'
+              ? 'LINE_INSPECTION'
+              : ['INWARD_QC', 'FINAL_INSPECTION', 'NDT', 'TP_QC', 'REJECTION_REVIEW', 'PDI', 'SAR', 'IPR', 'VENDOR_INSPECTION', 'GAUGE_STOCK', 'QC_CHALLAN'].includes(rawCat)
+                ? rawCat
+                : 'LINE_INSPECTION';
+
+        const qtySum =
+          normalizedCategory === 'INWARD_QC'
+            ? acceptedQty + rejectedQty + shortQty
+            : acceptedQty + rejectedQty;
+        if (Math.abs(qtySum - inspectedQty) > 0.001) {
+          return {
+            ok: false,
+            message:
+              normalizedCategory === 'INWARD_QC'
+                ? `Accepted (${acceptedQty}) + Rejected (${rejectedQty}) + Short (${shortQty}) must equal Inspected Qty (${inspectedQty}).`
+                : `Accepted (${acceptedQty}) + Rejected (${rejectedQty}) must equal Inspected Qty (${inspectedQty}).`,
+          };
+        }
+
+        const prcNo = strVal(p.prcNo);
+        const grnNo = strVal(p.grnNo || p.refDocNo);
+        const prcList = bridge.prcOrders || [];
+        const txnList = bridge.storeTxns || [];
+        const existingQc = bridge.qcRecords || [];
+
+        const matchedPrc = prcNo
+          ? prcList.find((r) => String(r.prcNo || '').trim().toLowerCase() === prcNo.toLowerCase())
+          : undefined;
+        const matchedGrn = grnNo
+          ? txnList.find((t) => String(t.txnNo || '').trim().toLowerCase() === grnNo.toLowerCase())
+          : undefined;
+
+        let maxInspectable = 0;
+        if (normalizedCategory === 'INWARD_QC' && matchedGrn) {
+          const alreadyInspected = existingQc
+            .filter(
+              (q) =>
+                String(q.grnNo || q.refDocNo || '').trim().toLowerCase() === grnNo.toLowerCase() &&
+                String(q.productName || '').trim().toLowerCase() === productName.toLowerCase()
+            )
+            .reduce((s, q) => s + (Number(q.inspectedQty) || 0), 0);
+          maxInspectable = Math.max(0, (Number(matchedGrn.qty) || 0) - alreadyInspected);
+        } else if (matchedPrc) {
+          maxInspectable = Math.max(
+            0,
+            Number(matchedPrc.pendingQcQty || 0),
+            Number(matchedPrc.completedQty || 0),
+            Number(matchedPrc.qty || 0)
+          );
+        } else {
+          const itemStock = Math.max(0, Number(matchedItem.stockQty) || 0);
+          const pendingPrcSum = prcList
+            .filter(
+              (r) =>
+                String(r.productName || '').trim().toLowerCase() === productName.toLowerCase() &&
+                String(r.status || '').toUpperCase() !== 'CANCELLED'
+            )
+            .reduce((s, r) => s + Math.max(0, Number(r.pendingQcQty || 0) || Number(r.completedQty || 0)), 0);
+          const pendingGrnSum = txnList
+            .filter(
+              (t) =>
+                String(t.txnType || '').toUpperCase().includes('GRN') &&
+                String(t.itemName || '').trim().toLowerCase() === productName.toLowerCase() &&
+                String(t.status || '').toUpperCase() !== 'CANCELLED'
+            )
+            .reduce((s, t) => s + Math.max(0, Number(t.qty || 0)), 0);
+          maxInspectable = Math.max(itemStock, pendingPrcSum, pendingGrnSum);
+        }
+
+        if (inspectedQty > maxInspectable + 0.001) {
+          const docCtx = matchedGrn
+            ? `GRN ${matchedGrn.txnNo}`
+            : matchedPrc
+              ? `PRC ${matchedPrc.prcNo}`
+              : 'this item';
+          return {
+            ok: false,
+            message: `Cannot inspect ${inspectedQty} ${uom} — available/pending stock for ${docCtx} (${productName}) is only ${maxInspectable} ${uom}.`,
+          };
+        }
+
         const resultRaw = strVal(p.result, 'PASS').toUpperCase();
         const result = ['PASS', 'FAIL', 'PENDING', 'HOLD'].includes(resultRaw) ? resultRaw : 'PASS';
+        const qcModule =
+          normalizedCategory === 'FINAL_INSPECTION'
+            ? 'FINAL_INSPECTION'
+            : normalizedCategory === 'INWARD_QC'
+              ? 'INWARD_QC'
+              : normalizedCategory === 'HYDRO_PNEUMATIC' || normalizedCategory === 'NDT'
+                ? 'HYDRO_NDT'
+                : normalizedCategory === 'TP_QC' || normalizedCategory === 'VENDOR_INSPECTION' || normalizedCategory === 'PDI' || normalizedCategory === 'REJECTION_REVIEW'
+                  ? normalizedCategory
+                  : 'LINE_QC';
+
+        const tabMeta =
+          qcModule === 'FINAL_INSPECTION'
+            ? { sub: 'FINAL_INSPECTION', cta: 'Open Quality - Final Inspection' }
+            : qcModule === 'INWARD_QC'
+              ? { sub: 'INWARD_QC', cta: 'Open Quality - Inward QC' }
+              : qcModule === 'HYDRO_NDT'
+                ? { sub: 'HYDRO_NDT', cta: 'Open Quality - Hydro & NDT' }
+                : qcModule === 'PDI'
+                  ? { sub: 'PDI', cta: 'Open Quality - PDI' }
+                  : qcModule === 'REJECTION_REVIEW'
+                    ? { sub: 'REJECTION_REVIEW', cta: 'Open Quality - Rejection Review' }
+                    : { sub: 'FINAL_INSPECTION', cta: 'Open Quality - Final Inspection' };
+
+        const defaultInspector = strVal(bridge.activeUserName, 'GVPL QC Engineer');
+        const inspectorName = strVal(p.inspectorName, defaultInspector);
+        const safeRemarks = strVal(p.remarks, 'Logged via GVPL Dost AI').slice(0, 500);
+        const holdTimeSec = Math.max(0, Math.min(86400, Math.round(numVal(p.holdTimeSec, isHydro ? 60 : 0))));
+        const shellPressureBar = Math.max(0, Math.min(2000, numVal(p.shellPressureBar, isHydro ? 30 : 0)));
+        const seatPressureBar = Math.max(0, Math.min(2000, numVal(p.seatPressureBar, isHydro ? 22 : 0)));
+        const pneumaticPressureBar = Math.max(0, Math.min(500, numVal(p.pneumaticPressureBar, 0)));
+
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.QC_RECORDS,
           null,
           {
             reportNo,
             inspectionDate: todayIso(),
-            prcNo: strVal(p.prcNo),
-            batchNo: strVal(p.batchNo),
-            heatNo: strVal(p.heatNo),
+            prcNo: matchedPrc?.prcNo || prcNo,
+            grnNo: matchedGrn?.txnNo || grnNo,
+            refDocNo: matchedGrn?.txnNo || grnNo || matchedPrc?.prcNo || prcNo,
+            batchNo: strVal(p.batchNo, matchedPrc?.batchNo || ''),
+            heatNo: strVal(p.heatNo, matchedPrc?.heatNo || matchedGrn?.heatBatchNo || ''),
+            itemId: matchedItem.id,
             productName,
             customerName: strVal(p.customerName),
-            testCategory: isHydro ? 'HYDROSTATIC_TEST' : strVal(p.testCategory, 'LINE_INSPECTION'),
-            testMethod: isHydro ? 'API 598 Hydrostatic' : 'Visual & Dimensional',
-            standardSpec: isHydro ? 'API 598 / BS EN 12266' : 'GVPL QAP',
-            shellPressureBar: numVal(p.shellPressureBar, isHydro ? 30 : 0),
-            seatPressureBar: numVal(p.seatPressureBar, isHydro ? 22 : 0),
-            pneumaticPressureBar: numVal(p.pneumaticPressureBar, 0),
-            holdTimeSec: numVal(p.holdTimeSec, isHydro ? 60 : 0),
+            testCategory: normalizedCategory,
+            testMethod: isHydro || normalizedCategory === 'HYDRO_PNEUMATIC' ? 'API 598 Hydrostatic' : 'Visual & Dimensional',
+            standardSpec: isHydro || normalizedCategory === 'HYDRO_PNEUMATIC' ? 'API 598 / BS EN 12266' : 'GVPL QAP',
+            shellPressureBar,
+            seatPressureBar,
+            pneumaticPressureBar,
+            holdTimeSec,
             inspectedQty,
             acceptedQty,
             rejectedQty,
-            inspectorName: strVal(p.inspectorName, 'QA Engineer'),
+            inspectorName,
             result,
-            remarks: strVal(p.remarks, 'Logged via GVPL Dost AI'),
-            qcModule: isHydro ? 'HYDRO_NDT' : 'LINE_QC',
+            remarks: safeRemarks,
+            qcModule,
+            subStatus: result === 'PASS' || result === 'FAIL' ? 'COMPLETED' : 'INPROGRESS',
+            detailsJson:
+              normalizedCategory === 'INWARD_QC' && shortQty > 0
+                ? JSON.stringify({ shortQty, grnId: matchedGrn?.id || '' })
+                : matchedGrn?.id
+                  ? JSON.stringify({ grnId: matchedGrn.id })
+                  : '',
           },
           'Quality & NDT',
           reportNo
@@ -741,7 +949,9 @@ export async function executeConfirmedAgentAction(
           ok: true,
           docNo: reportNo,
           jumpDestination: 'QUALITY_NDT',
-          message: `Saved ${isHydro ? 'Hydrostatic Test' : 'QC Report'} ${reportNo} (${productName}, Result: ${result}).`,
+          jumpSubSection: tabMeta.sub,
+          ctaLabel: tabMeta.cta,
+          message: `Saved ${normalizedCategory === 'HYDRO_PNEUMATIC' ? 'Hydrostatic Test' : 'QC Report'} ${reportNo} (${productName}, Result: ${result}).`,
         };
       }
 

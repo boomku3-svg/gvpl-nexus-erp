@@ -10,7 +10,8 @@ data class AiActionExecutionOutcome(
     val message: String,
     val docNo: String = "",
     val jumpDestination: ErpDestination? = null,
-    val jumpSubSection: String? = null
+    val jumpSubSection: String? = null,
+    val ctaLabel: String? = null
 )
 
 object AiActionExecutor {
@@ -503,41 +504,175 @@ object AiActionExecutor {
             "LOG_QC_INSPECTION", "LOG_HYDRO_TEST" -> {
                 val isHydro = type == "LOG_HYDRO_TEST"
                 val reportNo = makeDocNo(if (isHydro) "HYD" else "QC")
-                val productName = p.str("productName", "Valve Assembly")
-                val insp = maxOf(1.0, p.dbl("inspectedQty", 5.0))
-                val acc = maxOf(0.0, p.dbl("acceptedQty", insp))
-                val rej = maxOf(0.0, p.dbl("rejectedQty", 0.0))
-                val resultRaw = p.str("result", "PASS").uppercase()
+                val rawProductName = p.str("productName")
+                if (rawProductName.isBlank()) {
+                    return AiActionExecutionOutcome(
+                        ok = false,
+                        message = "Item / Product name is required. Select a valid item from Item Master before saving QC."
+                    )
+                }
+                val matchedItem = viewModel.items.value.firstOrNull {
+                    it.itemName.trim().equals(rawProductName, ignoreCase = true) ||
+                        it.itemCode.trim().equals(rawProductName, ignoreCase = true) ||
+                        it.id == rawProductName
+                } ?: return AiActionExecutionOutcome(
+                    ok = false,
+                    message = "Item \"$rawProductName\" was not found in Item Master. Select an exact Item Master record before saving QC."
+                )
+
+                val productName = matchedItem.itemName
+                val uom = matchedItem.uom.ifBlank { "NOS" }
+                val insp = p.dbl("inspectedQty", 0.0)
+                val acc = p.dbl("acceptedQty", insp)
+                val rej = p.dbl("rejectedQty", 0.0)
+                val shortQty = p.dbl("shortQty", 0.0)
+
+                if (!insp.isFinite() || insp <= 0.0) {
+                    return AiActionExecutionOutcome(
+                        ok = false,
+                        message = "Inspected Qty must be greater than 0 $uom."
+                    )
+                }
+                if (acc < 0.0 || rej < 0.0 || shortQty < 0.0) {
+                    return AiActionExecutionOutcome(
+                        ok = false,
+                        message = "Accepted, Rejected, and Short quantities cannot be negative."
+                    )
+                }
+
+                val rawCat = p.str("testCategory", if (isHydro) "HYDRO_PNEUMATIC" else "LINE_INSPECTION").uppercase(Locale.US)
+                val normalizedCategory = when {
+                    isHydro || rawCat == "HYDROSTATIC_TEST" || rawCat == "HYDRO" || rawCat == "HYDRO_PNEUMATIC" -> "HYDRO_PNEUMATIC"
+                    rawCat == "LINE_QC" || rawCat == "LINE_INSPECTION" -> "LINE_INSPECTION"
+                    rawCat in setOf("INWARD_QC", "FINAL_INSPECTION", "NDT", "TP_QC", "REJECTION_REVIEW", "PDI", "SAR", "IPR", "VENDOR_INSPECTION", "GAUGE_STOCK", "QC_CHALLAN") -> rawCat
+                    else -> "LINE_INSPECTION"
+                }
+                val qtySum = if (normalizedCategory == "INWARD_QC") acc + rej + shortQty else acc + rej
+                if (kotlin.math.abs(qtySum - insp) > 0.001) {
+                    return AiActionExecutionOutcome(
+                        ok = false,
+                        message = if (normalizedCategory == "INWARD_QC") {
+                            "Accepted ($acc) + Rejected ($rej) + Short ($shortQty) must equal Inspected Qty ($insp)."
+                        } else {
+                            "Accepted ($acc) + Rejected ($rej) must equal Inspected Qty ($insp)."
+                        }
+                    )
+                }
+
+                val prcNo = p.str("prcNo")
+                val grnNo = p.str("grnNo").ifBlank { p.str("refDocNo") }
+                val prcList = viewModel.allPrcs.value
+                val txnList = viewModel.allStoreTxns.value
+                val existingQc = viewModel.allQcRecords.value
+
+                val matchedPrc = prcNo.takeIf { it.isNotBlank() }?.let { no ->
+                    prcList.firstOrNull { it.prcNo.trim().equals(no, ignoreCase = true) }
+                }
+                val matchedGrn = grnNo.takeIf { it.isNotBlank() }?.let { no ->
+                    txnList.firstOrNull { it.docNo.trim().equals(no, ignoreCase = true) }
+                }
+
+                val maxInspectable = when {
+                    normalizedCategory == "INWARD_QC" && matchedGrn != null -> {
+                        val alreadyInspected = existingQc
+                            .filter {
+                                it.refDocNo.trim().equals(grnNo, ignoreCase = true) &&
+                                    it.productName.trim().equals(productName, ignoreCase = true)
+                            }
+                            .sumOf { it.inspectedQty }
+                        (matchedGrn.qty - alreadyInspected).coerceAtLeast(0.0)
+                    }
+                    matchedPrc != null -> maxOf(0.0, matchedPrc.pendingQcQty, matchedPrc.completedQty, matchedPrc.qty)
+                    else -> {
+                        val itemStock = matchedItem.stockQty.coerceAtLeast(0.0)
+                        val pendingPrcSum = prcList
+                            .filter {
+                                it.productName.trim().equals(productName, ignoreCase = true) &&
+                                    !it.status.equals("CANCELLED", ignoreCase = true)
+                            }
+                            .sumOf { if (it.pendingQcQty > 0.0) it.pendingQcQty else it.completedQty.coerceAtLeast(0.0) }
+                        val pendingGrnSum = txnList
+                            .filter {
+                                it.txnType.uppercase(Locale.US).contains("GRN") &&
+                                    it.itemName.trim().equals(productName, ignoreCase = true) &&
+                                    !it.status.equals("CANCELLED", ignoreCase = true)
+                            }
+                            .sumOf { it.qty.coerceAtLeast(0.0) }
+                        maxOf(itemStock, pendingPrcSum, pendingGrnSum)
+                    }
+                }
+
+                if (insp > maxInspectable + 0.001) {
+                    val docCtx = when {
+                        matchedGrn != null -> "GRN ${matchedGrn.docNo}"
+                        matchedPrc != null -> "PRC ${matchedPrc.prcNo}"
+                        else -> "this item"
+                    }
+                    return AiActionExecutionOutcome(
+                        ok = false,
+                        message = "Cannot inspect $insp $uom — available/pending stock for $docCtx ($productName) is only $maxInspectable $uom."
+                    )
+                }
+
+                val resultRaw = p.str("result", "PASS").uppercase(Locale.US)
                 val res = if (resultRaw in listOf("PASS", "FAIL", "PENDING", "HOLD")) resultRaw else "PASS"
+                val qcModule = when (normalizedCategory) {
+                    "FINAL_INSPECTION" -> "FINAL_INSPECTION"
+                    "INWARD_QC" -> "INWARD_QC"
+                    "HYDRO_PNEUMATIC", "NDT" -> "HYDRO_NDT"
+                    "TP_QC", "VENDOR_INSPECTION", "PDI", "REJECTION_REVIEW" -> normalizedCategory
+                    else -> "LINE_QC"
+                }
+                val (subSec, ctaLabel) = when (qcModule) {
+                    "FINAL_INSPECTION" -> "FINAL_INSPECTION" to "Open Quality - Final Inspection"
+                    "INWARD_QC" -> "INWARD_QC" to "Open Quality - Inward QC"
+                    "HYDRO_NDT" -> "HYDRO_NDT" to "Open Quality - Hydro & NDT"
+                    "PDI" -> "PDI" to "Open Quality - PDI"
+                    "REJECTION_REVIEW" -> "REJECTION_REVIEW" to "Open Quality - Rejection Review"
+                    else -> "FINAL_INSPECTION" to "Open Quality - Final Inspection"
+                }
+                val defaultInspector = viewModel.signedInEmail.substringBefore("@").ifBlank { "GVPL QC Engineer" }
+                val inspectorName = p.str("inspectorName", defaultInspector)
+                val safeRemarks = p.str("remarks", "Logged via GVPL Dost AI").take(500)
+                val shell = p.dbl("shellPressureBar", if (isHydro) 30.0 else 0.0).coerceIn(0.0, 2000.0)
+                val seat = p.dbl("seatPressureBar", if (isHydro) 22.0 else 0.0).coerceIn(0.0, 2000.0)
+                val pneu = p.dbl("pneumaticPressureBar", 0.0).coerceIn(0.0, 500.0)
+                val holdSec = p.intVal("holdTimeSec", if (isHydro) 60 else 0).coerceIn(0, 86400)
+
                 viewModel.saveQcRecord(
                     QcRecord(
                         reportNo = reportNo,
                         inspectionDate = todayIso(),
-                        prcNo = p.str("prcNo"),
-                        batchNo = p.str("batchNo"),
-                        heatNo = p.str("heatNo"),
+                        prcNo = matchedPrc?.prcNo ?: prcNo,
+                        refDocNo = matchedGrn?.docNo ?: grnNo.ifBlank { matchedPrc?.prcNo ?: prcNo },
+                        batchNo = p.str("batchNo", matchedPrc?.batchNo.orEmpty()),
+                        heatNo = p.str("heatNo", matchedPrc?.heatNo.orEmpty().ifBlank { matchedGrn?.heatBatchNo.orEmpty() }),
                         productName = productName,
                         customerName = p.str("customerName"),
-                        testCategory = if (isHydro) "HYDRO_PNEUMATIC" else p.str("testCategory", "LINE_INSPECTION"),
-                        testMethod = if (isHydro) "API 598 Hydrostatic" else "Visual & Dimensional",
-                        standardSpec = if (isHydro) "API 598 / ASME B16.34" else "GVPL QAP",
-                        shellPressureBar = p.dbl("shellPressureBar", if (isHydro) 30.0 else 0.0),
-                        seatPressureBar = p.dbl("seatPressureBar", if (isHydro) 22.0 else 0.0),
-                        holdTimeSec = p.intVal("holdTimeSec", if (isHydro) 60 else 0),
+                        testCategory = normalizedCategory,
+                        testMethod = if (isHydro || normalizedCategory == "HYDRO_PNEUMATIC") "API 598 Hydrostatic" else "Visual & Dimensional",
+                        standardSpec = if (isHydro || normalizedCategory == "HYDRO_PNEUMATIC") "API 598 / ASME B16.34" else "GVPL QAP",
+                        shellPressureBar = shell,
+                        seatPressureBar = seat,
+                        pneumaticPressureBar = pneu,
+                        holdTimeSec = holdSec,
                         inspectedQty = insp,
                         acceptedQty = acc,
                         rejectedQty = rej,
-                        inspectorName = p.str("inspectorName", "QA Engineer"),
+                        inspectorName = inspectorName,
                         result = res,
-                        remarks = p.str("remarks", "Logged via GVPL Dost AI"),
-                        qcModule = if (isHydro) "HYDRO_NDT" else "LINE_QC"
+                        remarks = safeRemarks,
+                        qcModule = qcModule,
+                        subStatus = if (res == "PASS" || res == "FAIL") "COMPLETED" else "INPROGRESS"
                     )
                 )
                 AiActionExecutionOutcome(
                     ok = true,
                     docNo = reportNo,
                     jumpDestination = ErpDestination.QUALITY_NDT,
-                    message = "Saved ${if (isHydro) "Hydro Test" else "QC Report"} $reportNo ($res)."
+                    jumpSubSection = subSec,
+                    ctaLabel = ctaLabel,
+                    message = "Saved ${if (normalizedCategory == "HYDRO_PNEUMATIC") "Hydro Test" else "QC Report"} $reportNo ($productName, $res)."
                 )
             }
 

@@ -25,6 +25,7 @@ import { useErp } from '../context/ErpContext';
 import {
   DataGrid,
   Field,
+  Modal,
   SaveActionButton,
   StatusBadge,
   type ColumnDef,
@@ -175,6 +176,7 @@ export const ProductionView: React.FC = () => {
   const [reqMaterialPrc, setReqMaterialPrc] = useState<PrcRecord | null>(null);
   const [routePrc, setRoutePrc] = useState<PrcRecord | null>(null);
   const [startGatePrc, setStartGatePrc] = useState<PrcRecord | null>(null);
+  const [mrpBreakdownRow, setMrpBreakdownRow] = useState<MrpForecastRow | null>(null);
 
   // SOP Desk filters
   const [sopTab, setSopTab] = useState<SopStatusTab>('PLANNING');
@@ -750,11 +752,18 @@ export const ProductionView: React.FC = () => {
       key: 'netShortage',
       label: 'Net Shortage',
       align: 'right',
-      accessor: (r) => r.netShortage,
+      accessor: (r) => r.netBalance,
       render: (r) => (
-        <span className={`font-mono font-bold ${r.netShortage > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-          {r.netShortage} {r.uom}
-        </span>
+        <button
+          type="button"
+          onClick={() => setMrpBreakdownRow(r)}
+          title="Click to view Direct SO & BOM Demand Breakdown"
+          className={`font-mono font-bold underline decoration-dotted underline-offset-2 hover:opacity-80 ${
+            r.netBalance < 0 ? 'text-rose-600' : 'text-emerald-600'
+          }`}
+        >
+          {r.netBalance > 0 ? `+${r.netBalance}` : r.netBalance} {r.uom}
+        </button>
       ),
     },
   ];
@@ -2047,6 +2056,80 @@ export const ProductionView: React.FC = () => {
         onOpenRoute={(p) => setRoutePrc(p)}
         onClose={() => setStartGatePrc(null)}
       />
+      <Modal
+        open={mrpBreakdownRow !== null}
+        onClose={() => setMrpBreakdownRow(null)}
+        title={mrpBreakdownRow ? `MRP Demand Breakdown — ${mrpBreakdownRow.itemName}` : 'MRP Demand Breakdown'}
+        subtitle="Cumulative Direct Open SO / Min Stock demand plus exploded BOM child requirements"
+        maxWidthClass="max-w-2xl"
+        footer={
+          <button
+            type="button"
+            onClick={() => setMrpBreakdownRow(null)}
+            className="px-4 py-2 text-xs rounded-md border border-[var(--gvpl-border)]"
+          >
+            Close
+          </button>
+        }
+      >
+        {mrpBreakdownRow && (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Direct Demand</div>
+                <div className="font-mono font-bold text-sm">{mrpBreakdownRow.directDemand} {mrpBreakdownRow.uom}</div>
+              </div>
+              <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">BOM Demand</div>
+                <div className="font-mono font-bold text-sm">{mrpBreakdownRow.bomDemand} {mrpBreakdownRow.uom}</div>
+              </div>
+              <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Total Supply</div>
+                <div className="font-mono font-bold text-sm">
+                  {mrpBreakdownRow.availableStock + mrpBreakdownRow.wipStock + mrpBreakdownRow.prGenerated + mrpBreakdownRow.pendingPo} {mrpBreakdownRow.uom}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-2.5">
+                <div className="text-[10px] font-semibold uppercase text-[var(--gvpl-text-meta)]">Net Balance</div>
+                <div className={`font-mono font-bold text-sm ${mrpBreakdownRow.netBalance < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                  {mrpBreakdownRow.netBalance > 0 ? `+${mrpBreakdownRow.netBalance}` : mrpBreakdownRow.netBalance} {mrpBreakdownRow.uom}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[var(--gvpl-border)] overflow-hidden">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-800 text-white">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Source</th>
+                    <th className="px-3 py-2 text-left">Ref</th>
+                    <th className="px-3 py-2 text-left">Contributing Line</th>
+                    <th className="px-3 py-2 text-right">Qty</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--gvpl-border)]">
+                  {mrpBreakdownRow.demandBreakdown.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-3 py-4 text-center text-[var(--gvpl-text-meta)]">
+                        No active SO, Min Stock, or BOM demand lines for this item.
+                      </td>
+                    </tr>
+                  ) : (
+                    mrpBreakdownRow.demandBreakdown.map((entry, idx) => (
+                      <tr key={`${entry.sourceType}-${entry.refDoc}-${idx}`} className="bg-[var(--gvpl-card)]">
+                        <td className="px-3 py-2 font-semibold">{entry.sourceType.replace('_', ' ')}</td>
+                        <td className="px-3 py-2 font-mono">{entry.refDoc}</td>
+                        <td className="px-3 py-2">{entry.label}</td>
+                        <td className="px-3 py-2 text-right font-mono font-bold">{entry.qty} {mrpBreakdownRow.uom}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };
