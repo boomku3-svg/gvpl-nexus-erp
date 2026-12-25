@@ -76,4 +76,54 @@ contextBridge.exposeInMainWorld('gvplDesktop', {
     ipcRenderer.on('gvpl:api-portal-closed', handler);
     return () => ipcRenderer.removeListener('gvpl:api-portal-closed', handler);
   },
+  nexus: {
+    getWorkspaceInfo: () => ipcRenderer.invoke('gvpl:nexus-workspace-info'),
+    pickFolder: () => ipcRenderer.invoke('gvpl:nexus-pick-folder'),
+    fsList: (params) => ipcRenderer.invoke('gvpl:nexus-fs-list', params || {}),
+    fsRead: (params) => ipcRenderer.invoke('gvpl:nexus-fs-read', params || {}),
+    fsWrite: (params) => ipcRenderer.invoke('gvpl:nexus-fs-write', params || {}),
+    execCommand: (params, handlers) => {
+      const execId = `cli_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      const onData = (_ev, data) => {
+        if (data && data.execId === execId) {
+          handlers?.onData?.(data.stream || 'stdout', data.chunk || '');
+        }
+      };
+      const cleanup = () => {
+        ipcRenderer.removeListener('gvpl:nexus-exec-data', onData);
+        ipcRenderer.removeListener('gvpl:nexus-exec-done', onDone);
+      };
+      const onDone = (_ev, data) => {
+        if (data && data.execId === execId) {
+          cleanup();
+          handlers?.onDone?.({
+            code: typeof data.code === 'number' ? data.code : 1,
+            signal: data.signal || null,
+            error: data.error || undefined,
+            durationMs: data.durationMs || 0,
+          });
+        }
+      };
+      ipcRenderer.on('gvpl:nexus-exec-data', onData);
+      ipcRenderer.on('gvpl:nexus-exec-done', onDone);
+      ipcRenderer.send('gvpl:nexus-exec-start', {
+        execId,
+        command: params?.command || '',
+        cwd: params?.cwd || '',
+        timeoutMs: params?.timeoutMs || 120000,
+        scrubSecrets: Array.isArray(params?.scrubSecrets) ? params.scrubSecrets : [],
+      });
+      return {
+        cancel: () => {
+          cleanup();
+          ipcRenderer.send('gvpl:nexus-exec-cancel', execId);
+        },
+      };
+    },
+    lanScan: (params) => ipcRenderer.invoke('gvpl:nexus-lan-scan', params || {}),
+    discoverTvs: () => ipcRenderer.invoke('gvpl:nexus-tv-discover'),
+    openYoutubeOnTv: (params) => ipcRenderer.invoke('gvpl:nexus-tv-open-youtube', params || {}),
+    osAction: (params) => ipcRenderer.invoke('gvpl:nexus-os-action', params || {}),
+    webSearch: (params) => ipcRenderer.invoke('gvpl:nexus-web-search', params || {}),
+  },
 });

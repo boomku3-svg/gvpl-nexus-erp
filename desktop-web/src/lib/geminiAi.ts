@@ -599,6 +599,7 @@ export async function callGeminiErpAgent(params: {
   learningRules?: AiLearningRuleRecord[];
   offlineContext?: OfflineFallbackContext;
   allowOfflineFallback?: boolean;
+  extraSystemInstruction?: string;
 }): Promise<AgentResponse> {
   const persona: DostPersonaOptions = params.persona || {
     vibe: 'FUNNY_DOST',
@@ -639,13 +640,17 @@ export async function callGeminiErpAgent(params: {
   ];
 
   try {
+    const baseSys = buildSystemInstruction(params.agentEnabled, persona, learningMemoryBlock);
+    const fullSys = params.extraSystemInstruction?.trim()
+      ? `${baseSys}\n\n${params.extraSystemInstruction.trim()}`
+      : baseSys;
     const { rawText, modelUsed, modelsAttempted } = await callWithFallback({
       apiKey,
       model: params.model,
-      systemInstruction: buildSystemInstruction(params.agentEnabled, persona, learningMemoryBlock),
+      systemInstruction: fullSys,
       contents,
       temperature: resolveTemperature(persona),
-      maxOutputTokens: 2200,
+      maxOutputTokens: 2400,
     });
 
     const { cleanText, actions, followUps } = parseAgentPayload(rawText);

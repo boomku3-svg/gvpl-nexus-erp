@@ -116,7 +116,9 @@ data class AgentResponse(
     val fallbackReason: String = "",
     val modelsAttempted: List<String> = emptyList(),
     val reasoningContent: String = "",
-    val providerUsed: String = "DEFAULT"
+    val providerUsed: String = "DEFAULT",
+    val clarify: NexusClarifyRequest? = null,
+    val nexusPlan: NexusPlan? = null
 )
 
 enum class ScreenCopilotLanguage(val label: String, val localeTag: String) {
@@ -480,6 +482,7 @@ class AiSettingsRepository(private val context: Context) {
         humor: AiHumorLevel = AiHumorLevel.PLAYFUL,
         languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO,
         learningMemoryBlock: String = "",
+        extraSystemInstruction: String = "",
         offlineFallbackInput: OfflineBrainInput? = null,
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
@@ -493,6 +496,7 @@ class AiSettingsRepository(private val context: Context) {
                 humor = humor,
                 languageMode = languageMode,
                 learningMemoryBlock = learningMemoryBlock,
+                extraSystemInstruction = extraSystemInstruction,
                 onPartialText = onPartialText
             )
         } else {
@@ -505,7 +509,8 @@ class AiSettingsRepository(private val context: Context) {
                 persona = persona,
                 humor = humor,
                 languageMode = languageMode,
-                learningMemoryBlock = learningMemoryBlock
+                learningMemoryBlock = learningMemoryBlock,
+                extraSystemInstruction = extraSystemInstruction
             )
         }
         if (cloudResult.isSuccess || offlineFallbackInput == null) {
@@ -529,10 +534,18 @@ class AiSettingsRepository(private val context: Context) {
         humor: AiHumorLevel,
         languageMode: ScreenCopilotLanguage,
         learningMemoryBlock: String = "",
+        extraSystemInstruction: String = "",
         onPartialText: (String) -> Unit
     ): Result<AgentResponse> {
         val chosenPrimary = normalizeSupportedModel(modelName)
-        val systemInstructionText = buildSystemInstruction(agentEnabled, persona, humor, languageMode, learningMemoryBlock)
+        val systemInstructionText = buildSystemInstruction(
+            agentEnabled = agentEnabled,
+            persona = persona,
+            humor = humor,
+            languageMode = languageMode,
+            learningMemoryBlock = learningMemoryBlock,
+            extraSystemInstruction = extraSystemInstruction
+        )
         val temp = resolveTemperature(persona, humor)
         val candidates = buildCandidateChain(chosenPrimary, firebaseOnly = true)
         val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt, persona, humor, languageMode)
@@ -560,8 +573,19 @@ class AiSettingsRepository(private val context: Context) {
             if (rawText.isBlank()) {
                 Result.failure(IllegalStateException("Gemini returned an empty response."))
             } else {
-                val (cleanText, actions, followUps) = parseAgentPayload(rawText)
-                Result.success(AgentResponse(cleanText, actions, usedModel, followUps, modelsAttempted = attempted))
+                val nexusParsed = NexusAgentEngine.parseNexusAgentBlocks(rawText)
+                val (cleanText, actions, followUps) = parseAgentPayload(nexusParsed.cleanText)
+                Result.success(
+                    AgentResponse(
+                        text = cleanText,
+                        actions = actions,
+                        modelUsed = usedModel,
+                        followUps = followUps,
+                        modelsAttempted = attempted,
+                        clarify = nexusParsed.clarify,
+                        nexusPlan = nexusParsed.plan
+                    )
+                )
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Firebase AI generation timed out across fallback chain", e)
@@ -682,7 +706,8 @@ class AiSettingsRepository(private val context: Context) {
         persona: AiPersonaVibe = AiPersonaVibe.FUNNY_DOST,
         humor: AiHumorLevel = AiHumorLevel.PLAYFUL,
         languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO,
-        learningMemoryBlock: String = ""
+        learningMemoryBlock: String = "",
+        extraSystemInstruction: String = ""
     ): Result<AgentResponse> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val chosenModel = model.ifBlank { ErpConstants.AI_MODELS.first() }
@@ -691,7 +716,14 @@ class AiSettingsRepository(private val context: Context) {
                 IllegalStateException("No Gemini API Key configured. Switch to Auto / Firebase AI Logic or enter an API key in AI Settings.")
             )
         }
-        val systemInstruction = buildSystemInstruction(agentEnabled, persona, humor, languageMode, learningMemoryBlock)
+        val systemInstruction = buildSystemInstruction(
+            agentEnabled = agentEnabled,
+            persona = persona,
+            humor = humor,
+            languageMode = languageMode,
+            learningMemoryBlock = learningMemoryBlock,
+            extraSystemInstruction = extraSystemInstruction
+        )
         val fullPrompt = buildFullPrompt(erpContextSummary, userPrompt, persona, humor, languageMode)
         val requestJson = JSONObject().apply {
             put("system_instruction", JSONObject().apply {
@@ -753,8 +785,19 @@ class AiSettingsRepository(private val context: Context) {
                             if (rawText.isBlank()) {
                                 Result.failure(IllegalStateException("Model returned an empty response."))
                             } else {
-                                val (cleanText, actions, followUps) = parseAgentPayload(rawText)
-                                Result.success(AgentResponse(cleanText, actions, candidateId, followUps, modelsAttempted = attempted))
+                                val nexusParsed = NexusAgentEngine.parseNexusAgentBlocks(rawText)
+                                val (cleanText, actions, followUps) = parseAgentPayload(nexusParsed.cleanText)
+                                Result.success(
+                                    AgentResponse(
+                                        text = cleanText,
+                                        actions = actions,
+                                        modelUsed = candidateId,
+                                        followUps = followUps,
+                                        modelsAttempted = attempted,
+                                        clarify = nexusParsed.clarify,
+                                        nexusPlan = nexusParsed.plan
+                                    )
+                                )
                             }
                         }
                     }
@@ -931,10 +974,12 @@ class AiSettingsRepository(private val context: Context) {
         persona: AiPersonaVibe,
         humor: AiHumorLevel,
         languageMode: ScreenCopilotLanguage = ScreenCopilotLanguage.AUTO,
-        learningMemoryBlock: String = ""
+        learningMemoryBlock: String = "",
+        extraSystemInstruction: String = ""
     ): String {
         val personaBlock = buildPersonaBlock(persona, humor, languageMode)
         val memorySection = if (learningMemoryBlock.isNotBlank()) "\n\n$learningMemoryBlock" else ""
+        val extraSection = if (extraSystemInstruction.isNotBlank()) "\n\n$extraSystemInstruction" else ""
         val baseInstruction = """
             You are GVPL Dost — the AI operations companion for Ghanshyam Valves Private Limited (Padavala, Rajkot, India) inside GVPL Nexus ERP.
             $personaBlock$memorySection
@@ -949,12 +994,12 @@ class AiSettingsRepository(private val context: Context) {
         """.trimIndent()
 
         return if (!agentEnabled) {
-            "$baseInstruction\nAt the end, optionally add <FOLLOWUPS>[\"Next question 1?\",\"Next question 2?\"]</FOLLOWUPS> in the active output language."
+            "$baseInstruction$extraSection\nAt the end, optionally add <FOLLOWUPS>[\"Next question 1?\",\"Next question 2?\"]</FOLLOWUPS> in the active output language."
         } else {
             """
             $baseInstruction
 
-            ${buildActionSchemaDocs()}
+            ${buildActionSchemaDocs()}$extraSection
 
             Always end helpful responses with 2-3 clickable next-step chips inside <FOLLOWUPS>["short question 1","short question 2"]</FOLLOWUPS> written strictly in the active output language.
             When creating/logging ERP records or opening screens, append <ACTIONS>[...]</ACTIONS> right before or after <FOLLOWUPS>.
@@ -978,12 +1023,8 @@ class AiSettingsRepository(private val context: Context) {
         $userPrompt
     """.trimIndent()
 
-    internal fun stripStructuredTagsForStreaming(raw: String): String {
-        val aIdx = raw.indexOf("<ACTIONS", ignoreCase = true)
-        val fIdx = raw.indexOf("<FOLLOWUPS", ignoreCase = true)
-        val cutAt = listOf(aIdx, fIdx).filter { it >= 0 }.minOrNull() ?: -1
-        return (if (cutAt >= 0) raw.substring(0, cutAt) else raw).trim()
-    }
+    internal fun stripStructuredTagsForStreaming(raw: String): String =
+        NexusAgentEngine.stripNexusStructuredTagsForStreaming(raw)
 
     internal fun parseAgentPayload(rawText: String): Triple<String, List<AgentAction>, List<String>> {
         val actions = mutableListOf<AgentAction>()

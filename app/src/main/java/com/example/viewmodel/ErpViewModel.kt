@@ -43,6 +43,21 @@ import com.example.data.ResolvedAiStatus
 import com.example.data.RuleImportCandidate
 import com.example.data.OfflineBrainInput
 import com.example.data.OfflineErpBrain
+import com.example.data.GithubRepoSummary
+import com.example.data.NexusAgentEngine
+import com.example.data.NexusClarifyRequest
+import com.example.data.NexusLanScanResult
+import com.example.data.NexusOnlineSearchResult
+import com.example.data.NexusPlan
+import com.example.data.NexusPlanStatus
+import com.example.data.NexusPlanStep
+import com.example.data.NexusRiskLevel
+import com.example.data.NexusStepKind
+import com.example.data.NexusStepStatus
+import com.example.data.NexusTvDiagnosticReport
+import com.example.data.NexusVaultState
+import com.example.data.ResolvedPhoneCandidate
+import com.example.services.NexusDeviceBridge
 import com.example.data.AlertSeverity
 import com.example.data.AppSettingsRepository
 import com.example.data.AuditLogRecord
@@ -266,7 +281,9 @@ data class AiChatMessage(
     val fallbackReason: String = "",
     val feedback: String? = null,
     val reasoningContent: String = "",
-    val providerUsed: String = "DEFAULT"
+    val providerUsed: String = "DEFAULT",
+    val clarify: NexusClarifyRequest? = null,
+    val nexusPlan: NexusPlan? = null
 )
 
 data class PendingDeleteEntry(
@@ -307,6 +324,32 @@ class ErpViewModel(
 
     private val _nvidiaTesting = MutableStateFlow(false)
     val nvidiaTesting: StateFlow<Boolean> = _nvidiaTesting.asStateFlow()
+
+    private val nexusBridge = NexusDeviceBridge(aiRepository.appContext)
+
+    val nexusVault: StateFlow<NexusVaultState> = nexusBridge.vaultFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, NexusVaultState())
+
+    private val _nexusLanScanning = MutableStateFlow(false)
+    val nexusLanScanning: StateFlow<Boolean> = _nexusLanScanning.asStateFlow()
+
+    private val _nexusLanResult = MutableStateFlow<NexusLanScanResult?>(null)
+    val nexusLanResult: StateFlow<NexusLanScanResult?> = _nexusLanResult.asStateFlow()
+
+    private val _nexusTvDiscovering = MutableStateFlow(false)
+    val nexusTvDiscovering: StateFlow<Boolean> = _nexusTvDiscovering.asStateFlow()
+
+    private val _nexusTvReport = MutableStateFlow<NexusTvDiagnosticReport?>(null)
+    val nexusTvReport: StateFlow<NexusTvDiagnosticReport?> = _nexusTvReport.asStateFlow()
+
+    private val _nexusRepos = MutableStateFlow<List<GithubRepoSummary>>(emptyList())
+    val nexusRepos: StateFlow<List<GithubRepoSummary>> = _nexusRepos.asStateFlow()
+
+    private val _nexusOnlineResults = MutableStateFlow<List<NexusOnlineSearchResult>>(emptyList())
+    val nexusOnlineResults: StateFlow<List<NexusOnlineSearchResult>> = _nexusOnlineResults.asStateFlow()
+
+    private val _nexusSearchingOnline = MutableStateFlow(false)
+    val nexusSearchingOnline: StateFlow<Boolean> = _nexusSearchingOnline.asStateFlow()
 
     private val _aiStreamingReasoning = MutableStateFlow<String?>(null)
     val aiStreamingReasoning: StateFlow<String?> = _aiStreamingReasoning.asStateFlow()
@@ -1514,6 +1557,7 @@ class ErpViewModel(
                 .collect { (uid, email) ->
                     aiRepository.setActiveUserScope(uid, email)
                     aiProviderRepository.setActiveUserScope(uid, email)
+                    nexusBridge.setActiveUserScope(uid, email)
                 }
         }
         refreshSession()
@@ -7739,8 +7783,37 @@ class ErpViewModel(
 
             val currentSettings = aiSettings.value
             val providerSettings = aiProviderSettings.value
+            val localNexus = NexusAgentEngine.tryBuildLocalNexusIntent(
+                prompt = clean,
+                vault = nexusVault.value,
+                employees = employees.value,
+                parties = parties.value
+            )
+            if (localNexus != null) {
+                _aiStreamingText.value = null
+                _aiStreamingReasoning.value = null
+                _aiGenerating.value = false
+                val replyTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+                val msg = AiChatMessage(
+                    id = "a_asst_${System.currentTimeMillis()}",
+                    isUser = false,
+                    content = localNexus.replyText,
+                    timestamp = replyTime,
+                    modelUsed = "GVPL Nexus Agent",
+                    followUps = localNexus.followUps,
+                    providerUsed = "NEXUS",
+                    clarify = localNexus.clarify,
+                    nexusPlan = localNexus.plan
+                )
+                _aiMessages.value = _aiMessages.value + msg
+                return@launch
+            }
+
             val erpSnapshotText = buildLiveErpContextSnapshot()
             val memoryBlock = activeLearningMemoryBlock(_activeDestination.value)
+            val extraNexusDoc = if (NexusAgentEngine.shouldUseNexusToolsPrompt(clean)) {
+                NexusAgentEngine.NEXUS_SYSTEM_CAPABILITIES_DOC
+            } else ""
             val offlineInput = buildOfflineBrainInput(
                 prompt = clean,
                 screenTitle = "GVPL Dost Command Center",
@@ -7758,7 +7831,8 @@ class ErpViewModel(
                             persona = currentSettings.personaVibe,
                             humor = currentSettings.humorLevel,
                             languageMode = currentSettings.aiLanguage,
-                            learningMemoryBlock = memoryBlock
+                            learningMemoryBlock = memoryBlock,
+                            extraSystemInstruction = extraNexusDoc
                         )
                     )
                     append("\n\nACTIVE ERP MODULE / SCREEN: ${_activeDestination.value.title}")
@@ -7783,7 +7857,7 @@ class ErpViewModel(
                     config = activeConfig,
                     messages = msgs,
                     onContentDelta = { _, fullContent ->
-                        _aiStreamingText.value = aiRepository.stripStructuredTagsForStreaming(fullContent)
+                        _aiStreamingText.value = NexusAgentEngine.stripNexusStructuredTagsForStreaming(fullContent)
                     },
                     onReasoningDelta = { _, fullReasoning ->
                         _aiStreamingReasoning.value = fullReasoning
@@ -7791,9 +7865,11 @@ class ErpViewModel(
                 )
                 val nvOk = nvRes.getOrNull()
                 if (nvOk != null) {
-                    val (cleanText, actions, followUps) = aiRepository.parseAgentPayload(nvOk.content)
+                    val nexusParsed = NexusAgentEngine.parseNexusAgentBlocks(nvOk.content)
+                    val (cleanText, actions, followUps) = aiRepository.parseAgentPayload(nexusParsed.cleanText)
                     val safeText = cleanText.trim().ifBlank {
                         if (nvOk.reasoning.isNotBlank()) "Completed reasoning without a final text block. Expand Thought Process to inspect."
+                        else if (nexusParsed.plan != null || nexusParsed.clarify != null) "Review the interactive step card below."
                         else "No response text returned."
                     }
                     Result.success(
@@ -7803,7 +7879,9 @@ class ErpViewModel(
                             modelUsed = nvOk.modelUsed,
                             followUps = followUps,
                             reasoningContent = nvOk.reasoning,
-                            providerUsed = activeProvider.name
+                            providerUsed = activeProvider.name,
+                            clarify = nexusParsed.clarify,
+                            nexusPlan = nexusParsed.plan
                         )
                     )
                 } else {
@@ -7826,6 +7904,7 @@ class ErpViewModel(
                             humor = currentSettings.humorLevel,
                             languageMode = currentSettings.aiLanguage,
                             learningMemoryBlock = memoryBlock,
+                            extraSystemInstruction = extraNexusDoc,
                             offlineFallbackInput = offlineInput,
                             onPartialText = { partial -> _aiStreamingText.value = partial }
                         ).map { fb ->
@@ -7850,6 +7929,7 @@ class ErpViewModel(
                     humor = currentSettings.humorLevel,
                     languageMode = currentSettings.aiLanguage,
                     learningMemoryBlock = memoryBlock,
+                    extraSystemInstruction = extraNexusDoc,
                     offlineFallbackInput = offlineInput,
                     onPartialText = { partial ->
                         _aiStreamingText.value = partial
@@ -7873,7 +7953,9 @@ class ErpViewModel(
                         isFallbackOffline = res.isFallbackOffline,
                         fallbackReason = res.fallbackReason,
                         reasoningContent = res.reasoningContent,
-                        providerUsed = res.providerUsed
+                        providerUsed = res.providerUsed,
+                        clarify = res.clarify,
+                        nexusPlan = res.nexusPlan
                     )
                 },
                 onFailure = { err ->
@@ -13079,7 +13161,396 @@ class ErpViewModel(
             )
         }
     }
+
+    // --- GVPL DOST NEXUS AGENT CONTROLS & EXECUTION ---
+
+    suspend fun verifyAndSaveNexusGithubToken(token: String): Result<String> {
+        val clean = token.trim()
+        val fmtErr = NexusAgentEngine.validateGithubTokenFormat(clean)
+        if (fmtErr != null) return Result.failure(IllegalArgumentException(fmtErr))
+        return nexusBridge.verifyGithubToken(clean).map { (login, _) ->
+            nexusBridge.saveVaultSettings(githubToken = clean, githubUsername = login)
+            login
+        }
+    }
+
+    fun clearNexusGithubToken() {
+        viewModelScope.launch {
+            nexusBridge.clearGithubToken()
+            _nexusRepos.value = emptyList()
+            showMessage("Disconnected local GitHub token.")
+        }
+    }
+
+    fun refreshNexusGithubRepos() {
+        viewModelScope.launch {
+            val tok = nexusVault.value.githubToken
+            nexusBridge.listGithubRepos(tok).fold(
+                onSuccess = { _nexusRepos.value = it },
+                onFailure = { showMessage(it.message ?: "Could not load GitHub repositories.") }
+            )
+        }
+    }
+
+    fun scanLanDevices() {
+        viewModelScope.launch {
+            _nexusLanScanning.value = true
+            val res = nexusBridge.scanLocalNetwork()
+            _nexusLanResult.value = res
+            _nexusLanScanning.value = false
+            if (!res.ok && res.error.isNotBlank()) showMessage(res.error)
+        }
+    }
+
+    fun discoverTvsAndOpenYoutube(
+        videoQuery: String = "",
+        targetIp: String = "",
+        applicationUrl: String = ""
+    ) {
+        viewModelScope.launch {
+            _nexusTvDiscovering.value = true
+            if (targetIp.isNotBlank()) {
+                val (ok, msg) = nexusBridge.launchYoutubeOnTv(targetIp, applicationUrl, videoQuery)
+                showMessage(msg)
+                if (!ok) _nexusTvReport.value = nexusBridge.discoverSmartTvs()
+            } else {
+                val report = nexusBridge.discoverSmartTvs()
+                _nexusTvReport.value = report
+                if (report.ok && report.tvs.isNotEmpty()) {
+                    val tv = report.tvs.first()
+                    val (_, msg) = nexusBridge.launchYoutubeOnTv(tv.ip, tv.applicationUrl, videoQuery)
+                    showMessage(msg)
+                } else {
+                    showMessage(report.error.ifBlank { "No Smart TV found; troubleshooting report ready." })
+                }
+            }
+            _nexusTvDiscovering.value = false
+        }
+    }
+
+    fun searchOnlineForNexus(query: String) {
+        viewModelScope.launch {
+            _nexusSearchingOnline.value = true
+            _nexusOnlineResults.value = nexusBridge.runOnlineResearch(query, nexusVault.value.githubToken)
+            _nexusSearchingOnline.value = false
+        }
+    }
+
+    fun resolvePhoneCandidatesForNexus(query: String): List<ResolvedPhoneCandidate> =
+        NexusAgentEngine.resolvePhoneForCall(query, employees.value, parties.value)
+
+    fun dialNexusPhone(phone: String) {
+        nexusBridge.openDialer(phone).fold(
+            onSuccess = { showMessage(it) },
+            onFailure = { showMessage(it.message ?: "Could not open phone dialer.") }
+        )
+    }
+
+    fun launchNexusExternalApp(appName: String) {
+        nexusBridge.launchAppByName(appName).fold(
+            onSuccess = { showMessage(it) },
+            onFailure = { showMessage(it.message ?: "Could not launch app.") }
+        )
+    }
+
+    fun openNexusWifiOrHotspot(target: String) {
+        nexusBridge.openWifiOrHotspotSettings(target).fold(
+            onSuccess = { showMessage(it) },
+            onFailure = { showMessage(it.message ?: "Could not open Connectivity Settings.") }
+        )
+    }
+
+    fun openNexusExternalUrl(url: String) {
+        nexusBridge.openExternalUrl(url).fold(
+            onSuccess = {},
+            onFailure = { showMessage(it.message ?: "Could not open link.") }
+        )
+    }
+
+    fun copyNexusCommand(command: String) {
+        nexusBridge.copyToClipboard("GVPL Nexus Command", command)
+        showMessage("Command copied to clipboard (ready for Termux or Desktop CLI).")
+    }
+
+    private fun updateNexusPlanInMessage(msgId: String, transform: (NexusPlan) -> NexusPlan) {
+        _aiMessages.value = _aiMessages.value.map { msg ->
+            if (msg.id == msgId && msg.nexusPlan != null) {
+                msg.copy(nexusPlan = transform(msg.nexusPlan))
+            } else msg
+        }
+    }
+
+    fun toggleNexusPlanStep(msgId: String, stepId: String) {
+        updateNexusPlanInMessage(msgId) { plan ->
+            plan.copy(steps = plan.steps.map { if (it.id == stepId) it.copy(enabled = !it.enabled) else it })
+        }
+    }
+
+    fun editNexusPlanStepCommand(msgId: String, stepId: String, newCommand: String) {
+        updateNexusPlanInMessage(msgId) { plan ->
+            plan.copy(steps = plan.steps.map { if (it.id == stepId) it.copy(command = newCommand) else it })
+        }
+    }
+
+    fun submitNexusClarify(msgId: String, values: Map<String, String>) {
+        val msg = _aiMessages.value.firstOrNull { it.id == msgId } ?: return
+        val clarify = msg.clarify ?: return
+        viewModelScope.launch {
+            val tokenKey = clarify.fields.firstOrNull { it.key.contains("token", ignoreCase = true) || it.type == "password" }?.key
+            if (tokenKey != null) {
+                val tok = values[tokenKey].orEmpty().trim()
+                if (tok.isNotBlank()) {
+                    verifyAndSaveNexusGithubToken(tok).fold(
+                        onSuccess = { login -> showMessage("Connected GitHub as @$login (device-local).") },
+                        onFailure = { err ->
+                            showMessage(err.message ?: "GitHub token check failed.")
+                            return@launch
+                        }
+                    )
+                }
+            }
+            var nextPrompt = clarify.resumePromptTemplate.ifBlank {
+                "Proceed with: " + values.entries
+                    .filter { !it.key.contains("token", ignoreCase = true) && it.value.isNotBlank() }
+                    .joinToString(", ") { "${it.key}=${it.value}" }
+            }
+            values.forEach { (k, v) ->
+                val replacement = if (k.contains("token", ignoreCase = true)) "[TOKEN_SAVED_LOCALLY]" else v
+                nextPrompt = nextPrompt.replace("{{$k}}", replacement)
+            }
+            _aiMessages.value = _aiMessages.value.map { m ->
+                if (m.id == msgId) m.copy(clarify = null) else m
+            }
+            if (nextPrompt.isNotBlank()) {
+                sendAiAssistantPrompt(nextPrompt)
+            }
+        }
+    }
+
+    fun applyNexusSelfHeal(msgId: String) {
+        val plan = _aiMessages.value.firstOrNull { it.id == msgId }?.nexusPlan ?: return
+        val fixSteps = plan.diagnosis?.suggestedFixSteps.orEmpty()
+        if (fixSteps.isEmpty()) return
+        approveAndRunNexusPlan(msgId, extraSteps = fixSteps)
+    }
+
+    fun approveAndRunNexusPlan(msgId: String, extraSteps: List<NexusPlanStep>? = null) {
+        viewModelScope.launch {
+            val basePlan = _aiMessages.value.firstOrNull { it.id == msgId }?.nexusPlan ?: return@launch
+            val workingSteps = if (extraSteps != null) {
+                basePlan.steps.filter { it.status == NexusStepStatus.SUCCEEDED } + extraSteps
+            } else {
+                basePlan.steps
+            }
+            var currentPlan = basePlan.copy(status = NexusPlanStatus.RUNNING, diagnosis = null, steps = workingSteps)
+            updateNexusPlanInMessage(msgId) { currentPlan }
+
+            var hadFailure = false
+            for (idx in currentPlan.steps.indices) {
+                val step = currentPlan.steps[idx]
+                if (!step.enabled) {
+                    currentPlan = currentPlan.copy(
+                        steps = currentPlan.steps.map { if (it.id == step.id) it.copy(status = NexusStepStatus.SKIPPED) else it }
+                    )
+                    updateNexusPlanInMessage(msgId) { currentPlan }
+                    continue
+                }
+
+                currentPlan = currentPlan.copy(
+                    steps = currentPlan.steps.map { if (it.id == step.id) it.copy(status = NexusStepStatus.RUNNING, outputLog = "Executing...") else it }
+                )
+                updateNexusPlanInMessage(msgId) { currentPlan }
+
+                var ok = false
+                var logText = ""
+                var exitCode = 0
+
+                when (step.kind) {
+                    NexusStepKind.LAN_SCAN -> {
+                        _nexusLanScanning.value = true
+                        val scan = nexusBridge.scanLocalNetwork()
+                        _nexusLanResult.value = scan
+                        _nexusLanScanning.value = false
+                        ok = scan.ok
+                        exitCode = if (ok) 0 else 1
+                        logText = if (ok) {
+                            "Subnet ${scan.subnet} | Gateway ${scan.gatewayIp} | Found ${scan.devices.size} active hosts."
+                        } else scan.error
+                    }
+
+                    NexusStepKind.TV_DISCOVER -> {
+                        _nexusTvDiscovering.value = true
+                        val report = nexusBridge.discoverSmartTvs()
+                        _nexusTvReport.value = report
+                        _nexusTvDiscovering.value = false
+                        ok = report.ok
+                        exitCode = if (ok) 0 else 1
+                        logText = if (ok) {
+                            "Discovered ${report.tvs.size} Smart TV(s): " + report.tvs.joinToString { "${it.friendlyName} (${it.ip})" }
+                        } else {
+                            "${report.error}\nCauses: ${report.probableCauses.joinToString("; ")}"
+                        }
+                    }
+
+                    NexusStepKind.TV_OPEN_YOUTUBE -> {
+                        val existingTv = _nexusTvReport.value?.tvs?.firstOrNull()
+                        val (launched, msg) = nexusBridge.launchYoutubeOnTv(
+                            targetIp = step.target.ifBlank { existingTv?.ip.orEmpty() },
+                            applicationUrl = existingTv?.applicationUrl.orEmpty(),
+                            videoQuery = step.param
+                        )
+                        ok = launched
+                        exitCode = if (ok) 0 else 1
+                        logText = msg
+                    }
+
+                    NexusStepKind.GITHUB_INSPECT -> {
+                        val insp = nexusBridge.inspectGithubRepoForSetup(
+                            repoInput = step.target.ifBlank { currentPlan.repoUrl },
+                            token = nexusVault.value.githubToken
+                        )
+                        ok = insp.ok
+                        exitCode = if (ok) 0 else 1
+                        if (ok && insp.recipe != null) {
+                            val r = insp.recipe
+                            logText = buildString {
+                                appendLine("Inspected ${insp.slug} (${insp.defaultBranch})")
+                                appendLine("Stacks: ${r.detectedStacks.joinToString(", ").ifBlank { "General" }}")
+                                r.installCommands.forEach { (title, cmd) -> appendLine("- $title: $cmd") }
+                                r.startCommand?.let { (title, cmd) -> appendLine("- $title: $cmd") }
+                            }
+                            // Inject auto-detected install step command into next CLI_COMMAND step if present
+                            val installCmd = r.installCommands.firstOrNull()?.second.orEmpty()
+                            if (installCmd.isNotBlank()) {
+                                val updated = currentPlan.steps.mapIndexed { sIdx, s ->
+                                    if (sIdx > idx && s.kind == NexusStepKind.CLI_COMMAND && s.command.contains("ls -la")) {
+                                        s.copy(command = "${s.command.substringBefore(" && ls -la")} && $installCmd")
+                                    } else s
+                                }
+                                currentPlan = currentPlan.copy(steps = updated)
+                            }
+                        } else {
+                            logText = insp.error
+                        }
+                    }
+
+                    NexusStepKind.ONLINE_SEARCH -> {
+                        _nexusSearchingOnline.value = true
+                        val res = nexusBridge.runOnlineResearch(
+                            query = step.target.ifBlank { step.command },
+                            githubToken = nexusVault.value.githubToken
+                        )
+                        _nexusOnlineResults.value = res
+                        _nexusSearchingOnline.value = false
+                        ok = res.isNotEmpty()
+                        exitCode = if (ok) 0 else 1
+                        logText = if (ok) {
+                            res.joinToString("\n") { "[${it.source}] ${it.title} -> ${it.url}" }
+                        } else "No matching public results returned."
+                    }
+
+                    NexusStepKind.WRITE_FILE -> {
+                        val wf = nexusBridge.writeWorkspaceFile(step.filePath, step.fileContent)
+                        ok = wf.isSuccess
+                        exitCode = if (ok) 0 else 1
+                        logText = wf.fold(
+                            onSuccess = { "Wrote ${it.absolutePath} (${it.length()} bytes)." },
+                            onFailure = { it.message ?: "Write failed" }
+                        )
+                    }
+
+                    NexusStepKind.READ_FILE -> {
+                        val rf = nexusBridge.readWorkspaceFile(step.filePath)
+                        ok = rf.isSuccess
+                        exitCode = if (ok) 0 else 1
+                        logText = rf.getOrElse { it.message ?: "Read failed" }
+                    }
+
+                    NexusStepKind.CLI_COMMAND -> {
+                        // On Android Play-compliant builds, copy prepared shell command + save script file in sandboxed workspace & hand off cleanly
+                        val cmd = step.command.ifBlank { step.target }
+                        val saved = nexusBridge.writeWorkspaceFile("nexus_step_${idx + 1}.sh", "#!/usr/bin/env sh\n$cmd\n")
+                        nexusBridge.copyToClipboard("GVPL Nexus Command", cmd)
+                        ok = saved.isSuccess && cmd.isNotBlank()
+                        exitCode = if (ok) 0 else 1
+                        logText = buildString {
+                            appendLine("Prepared shell script: ${saved.getOrNull()?.name ?: "command"}")
+                            appendLine("Command copied to clipboard (ready for Termux or Desktop Electron CLI):")
+                            appendLine("$cmd")
+                        }
+                    }
+
+                    NexusStepKind.OS_CALL -> {
+                        val res = nexusBridge.openDialer(step.target)
+                        ok = res.isSuccess
+                        exitCode = if (ok) 0 else 1
+                        logText = res.getOrElse { it.message ?: "Failed to open dialer." }
+                    }
+
+                    NexusStepKind.OS_OPEN_APP -> {
+                        val res = nexusBridge.launchAppByName(step.target)
+                        ok = res.isSuccess
+                        exitCode = if (ok) 0 else 1
+                        logText = res.getOrElse { it.message ?: "Failed to open app." }
+                    }
+
+                    NexusStepKind.OS_WIFI_HOTSPOT -> {
+                        val res = nexusBridge.openWifiOrHotspotSettings(step.target)
+                        ok = res.isSuccess
+                        exitCode = if (ok) 0 else 1
+                        logText = res.getOrElse { it.message ?: "Failed to open settings." }
+                    }
+                }
+
+                currentPlan = currentPlan.copy(
+                    steps = currentPlan.steps.map {
+                        if (it.id == step.id) {
+                            it.copy(
+                                status = if (ok) NexusStepStatus.SUCCEEDED else NexusStepStatus.FAILED,
+                                outputLog = logText,
+                                exitCode = exitCode
+                            )
+                        } else it
+                    }
+                )
+                updateNexusPlanInMessage(msgId) { currentPlan }
+
+                if (!ok) {
+                    hadFailure = true
+                    if (currentPlan.autoHealEnabled && step.kind != NexusStepKind.TV_DISCOVER) {
+                        currentPlan = currentPlan.copy(status = NexusPlanStatus.SELF_HEALING)
+                        updateNexusPlanInMessage(msgId) { currentPlan }
+                        val diagnosis = NexusAgentEngine.diagnoseCliFailure(
+                            command = step.command.ifBlank { step.target },
+                            outputText = logText
+                        )
+                        val refs = runCatching {
+                            nexusBridge.runOnlineResearch(
+                                query = diagnosis.rootCause.take(100),
+                                githubToken = nexusVault.value.githubToken
+                            )
+                        }.getOrDefault(emptyList())
+                        currentPlan = currentPlan.copy(
+                            status = NexusPlanStatus.FAILED,
+                            diagnosis = diagnosis.copy(onlineReferences = refs)
+                        )
+                        updateNexusPlanInMessage(msgId) { currentPlan }
+                    } else {
+                        currentPlan = currentPlan.copy(status = NexusPlanStatus.FAILED)
+                        updateNexusPlanInMessage(msgId) { currentPlan }
+                    }
+                    break
+                }
+            }
+
+            if (!hadFailure) {
+                currentPlan = currentPlan.copy(status = NexusPlanStatus.COMPLETED, diagnosis = null)
+                updateNexusPlanInMessage(msgId) { currentPlan }
+            }
+        }
+    }
 }
+
 
 
 

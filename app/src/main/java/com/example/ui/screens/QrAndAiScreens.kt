@@ -98,6 +98,9 @@ import com.example.ui.components.CollapsibleThinkingBlock
 import com.example.ui.components.DostMascotMood
 import com.example.ui.components.GvplCard
 import com.example.ui.components.GvplDostEmblem
+import com.example.ui.components.NexusClarifyCard
+import com.example.ui.components.NexusDeviceHubDialog
+import com.example.ui.components.NexusPlanApprovalCard
 import com.example.ui.components.MarkdownChatText
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -363,7 +366,16 @@ fun AiAssistantDialog(
     var promptInput by remember { mutableStateOf("") }
     var showCommandPicker by remember { mutableStateOf(false) }
     var showTrainAiDialog by remember { mutableStateOf(false) }
+    var showNexusHub by remember { mutableStateOf(false) }
     var teachDraft by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    val nexusVault by viewModel.nexusVault.collectAsStateWithLifecycle()
+    val nexusLanScanning by viewModel.nexusLanScanning.collectAsStateWithLifecycle()
+    val nexusLanResult by viewModel.nexusLanResult.collectAsStateWithLifecycle()
+    val nexusTvDiscovering by viewModel.nexusTvDiscovering.collectAsStateWithLifecycle()
+    val nexusTvReport by viewModel.nexusTvReport.collectAsStateWithLifecycle()
+    val nexusRepos by viewModel.nexusRepos.collectAsStateWithLifecycle()
+    val nexusOnlineResults by viewModel.nexusOnlineResults.collectAsStateWithLifecycle()
+    val nexusSearchingOnline by viewModel.nexusSearchingOnline.collectAsStateWithLifecycle()
 
     var ttsReady by remember { mutableStateOf(false) }
     var ttsState by remember { mutableIntStateOf(0) } // 0=IDLE, 1=SPEAKING, 2=PAUSED
@@ -559,6 +571,12 @@ fun AiAssistantDialog(
                         modifier = Modifier.padding(end = 4.dp)
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = { showNexusHub = true },
+                            modifier = Modifier.testTag("ai_dialog_nexus_btn")
+                        ) {
+                            Icon(GvplIcons.DesktopPc, contentDescription = "Nexus CLI and Devices Hub", tint = GvplRoyalBlue, modifier = Modifier.size(19.dp))
+                        }
                         IconButton(
                             onClick = { showTrainAiDialog = true },
                             modifier = Modifier.testTag("ai_dialog_train_btn")
@@ -1080,6 +1098,34 @@ fun AiAssistantDialog(
                                         }
                                     }
 
+                                    if (!msg.isUser && msg.clarify != null) {
+                                        Spacer(Modifier.height(10.dp))
+                                        NexusClarifyCard(
+                                            clarify = msg.clarify,
+                                            onOpenUrl = viewModel::openNexusExternalUrl,
+                                            onVerifyGithubToken = viewModel::verifyAndSaveNexusGithubToken,
+                                            onSubmit = { vals -> viewModel.submitNexusClarify(msg.id, vals) }
+                                        )
+                                    }
+
+                                    if (!msg.isUser && msg.nexusPlan != null) {
+                                        Spacer(Modifier.height(10.dp))
+                                        NexusPlanApprovalCard(
+                                            plan = msg.nexusPlan,
+                                            lanScanResult = nexusLanResult,
+                                            tvDiagnosticReport = nexusTvReport,
+                                            onToggleStep = { stepId -> viewModel.toggleNexusPlanStep(msg.id, stepId) },
+                                            onEditStepCommand = { stepId, cmd -> viewModel.editNexusPlanStepCommand(msg.id, stepId, cmd) },
+                                            onApproveAndRun = { viewModel.approveAndRunNexusPlan(msg.id) },
+                                            onApplySelfHeal = { viewModel.applyNexusSelfHeal(msg.id) },
+                                            onCopyCommand = viewModel::copyNexusCommand,
+                                            onOpenUrl = viewModel::openNexusExternalUrl,
+                                            onOpenTvOnIp = { ip, appUrl ->
+                                                viewModel.discoverTvsAndOpenYoutube(targetIp = ip, applicationUrl = appUrl)
+                                            }
+                                        )
+                                    }
+
                                     if (!msg.isUser && msg.followUps.isNotEmpty()) {
                                         Spacer(Modifier.height(8.dp))
                                         Row(
@@ -1239,6 +1285,37 @@ fun AiAssistantDialog(
             initialInstruction = activeTeach.second,
             initialModuleScope = activeTeach.third,
             onDismiss = { teachDraft = null }
+        )
+    }
+
+    if (showNexusHub) {
+        NexusDeviceHubDialog(
+            vault = nexusVault,
+            lanScanning = nexusLanScanning,
+            lanResult = nexusLanResult,
+            tvDiscovering = nexusTvDiscovering,
+            tvReport = nexusTvReport,
+            repos = nexusRepos,
+            onlineResults = nexusOnlineResults,
+            searchingOnline = nexusSearchingOnline,
+            onDismiss = { showNexusHub = false },
+            onVerifyAndSaveGithubToken = viewModel::verifyAndSaveNexusGithubToken,
+            onClearGithubToken = viewModel::clearNexusGithubToken,
+            onRefreshRepos = viewModel::refreshNexusGithubRepos,
+            onInspectRepoInChat = { repo ->
+                viewModel.sendAiAssistantPrompt("Inspect and prepare GitHub repository $repo")
+            },
+            onRunOnlineSearch = viewModel::searchOnlineForNexus,
+            onScanLan = viewModel::scanLanDevices,
+            onDiscoverTvAndLaunchYoutube = { q -> viewModel.discoverTvsAndOpenYoutube(videoQuery = q) },
+            onLaunchTvIp = { ip, appUrl, q ->
+                viewModel.discoverTvsAndOpenYoutube(videoQuery = q, targetIp = ip, applicationUrl = appUrl)
+            },
+            onOpenUrl = viewModel::openNexusExternalUrl,
+            onResolveContacts = viewModel::resolvePhoneCandidatesForNexus,
+            onDialNumber = viewModel::dialNexusPhone,
+            onLaunchApp = viewModel::launchNexusExternalApp,
+            onOpenWifiHotspot = viewModel::openNexusWifiOrHotspot
         )
     }
 }

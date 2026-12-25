@@ -22,6 +22,7 @@ import {
   Sliders,
   Sparkles,
   Square,
+  Terminal,
   ThumbsDown,
   ThumbsUp,
   Trash2,
@@ -65,6 +66,15 @@ import {
 import { GvplDostEmblem } from '../components/GvplDostEmblem';
 import { AiActionPreviewCard } from '../components/AiActionPreviewCard';
 import { AiCommandDrawer } from '../components/AiCommandDrawer';
+import { NexusClarifyCard } from '../components/NexusClarifyCard';
+import { NexusPlanApprovalCard } from '../components/NexusPlanApprovalCard';
+import { NexusDeviceAndCliModal } from '../components/NexusDeviceAndCliModal';
+import {
+  stripNexusStructuredTagsForStreaming,
+  type NexusClarifyRequest,
+  type NexusPlan,
+} from '../lib/nexusAgentTypes';
+import { tryBuildLocalNexusPlanOrClarify } from '../lib/nexusAgentOrchestrator';
 import { TrainAiModal } from '../components/TrainAiModal';
 import {
   AI_POWER_COMMANDS,
@@ -118,6 +128,8 @@ interface ChatTurn {
   reasoningContent?: string;
   isStreaming?: boolean;
   providerUsed?: AiProviderId;
+  clarify?: NexusClarifyRequest;
+  nexusPlan?: NexusPlan;
 }
 
 export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
@@ -489,6 +501,7 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
 
 export const AiCopilotView: React.FC = () => {
   const {
+    user,
     financialYear,
     setFinancialYear,
     setThemeMode,
@@ -543,7 +556,9 @@ export const AiCopilotView: React.FC = () => {
   const [speakingTurnId, setSpeakingTurnId] = useState<string | null>(null);
   const [speechPaused, setSpeechPaused] = useState(false);
   const [commandDrawerOpen, setCommandDrawerOpen] = useState(false);
+  const [nexusHubOpen, setNexusHubOpen] = useState(false);
   const [trainModalOpen, setTrainModalOpen] = useState(false);
+  const nexusUserScope = user?.uid || user?.email || 'default';
   const [teachPrefill, setTeachPrefill] = useState<{
     title?: string;
     instruction?: string;
@@ -681,6 +696,37 @@ export const AiCopilotView: React.FC = () => {
       setTrainModalOpen(true);
       return;
     }
+    if (q.toLowerCase() === '/nexus' || q.toLowerCase() === '/cli') {
+      if (!customText) setPrompt('');
+      setNexusHubOpen(true);
+      return;
+    }
+
+    const localNexus = await tryBuildLocalNexusPlanOrClarify({
+      prompt: q,
+      userScope: nexusUserScope,
+      employees,
+      parties,
+    });
+    if (localNexus) {
+      if (!customText) setPrompt('');
+      setPrefs((prev) => pushRecentPrompt(prev, q));
+      setTurns((prev) => [
+        ...prev,
+        { id: `u_${Date.now()}`, role: 'user', text: q },
+        {
+          id: `a_${Date.now() + 1}`,
+          role: 'assistant',
+          text: localNexus.replyText,
+          questionAsked: q,
+          clarify: localNexus.clarify,
+          nexusPlan: localNexus.plan,
+          followUps: localNexus.followUps,
+          modelUsed: 'GVPL Dost Nexus Planner',
+        },
+      ]);
+      return;
+    }
 
     const remarkIntent = detectRemarkVoiceIntent(q);
     if (!customText) setPrompt('');
@@ -756,9 +802,10 @@ export const AiCopilotView: React.FC = () => {
         },
         onContentDelta: wantsStreamBubble
           ? (_delta, fullContent) => {
+              const cleaned = stripNexusStructuredTagsForStreaming(fullContent);
               setTurns((prev) =>
                 prev.map((t) =>
-                  t.id === assistantTurnId ? { ...t, text: fullContent } : t
+                  t.id === assistantTurnId ? { ...t, text: cleaned } : t
                 )
               );
             }
@@ -792,6 +839,8 @@ export const AiCopilotView: React.FC = () => {
         questionAsked: q,
         actions: reply.actions,
         followUps: reply.followUps,
+        clarify: reply.clarify,
+        nexusPlan: reply.nexusPlan,
         modelUsed: reply.modelUsed,
         isFallbackOffline: reply.isFallbackOffline,
         fallbackReason: reply.fallbackReason || fallbackNoticeText,
@@ -1024,6 +1073,15 @@ export const AiCopilotView: React.FC = () => {
           >
             <GraduationCap className="h-3.5 w-3.5" />
             Train AI ({aiLearningRules.filter((r) => r.recordType === 'RULE' && r.enabled).length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNexusHubOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 hover:bg-sky-500/20"
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            Nexus CLI &amp; Devices
           </button>
 
           <button
@@ -1304,6 +1362,31 @@ export const AiCopilotView: React.FC = () => {
                 </div>
               )}
 
+              {turn.clarify && (
+                <div className="pt-1.5 border-t border-[var(--gvpl-border)]">
+                  <NexusClarifyCard
+                    request={turn.clarify}
+                    userScope={nexusUserScope}
+                    onSubmitted={(_vals, resumePrompt) => {
+                      void submitPrompt(resumePrompt);
+                    }}
+                  />
+                </div>
+              )}
+
+              {turn.nexusPlan && (
+                <div className="pt-1.5 border-t border-[var(--gvpl-border)]">
+                  <NexusPlanApprovalCard
+                    initialPlan={turn.nexusPlan}
+                    userScope={nexusUserScope}
+                    onNotify={notify}
+                    onAskAiForFollowup={(followPrompt) => {
+                      void submitPrompt(followPrompt);
+                    }}
+                  />
+                </div>
+              )}
+
               {turn.followUps && turn.followUps.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[var(--gvpl-border)]">
                   <span className="text-[10px] font-bold text-[var(--gvpl-text-meta)]">Try next:</span>
@@ -1395,6 +1478,16 @@ export const AiCopilotView: React.FC = () => {
         open={trainModalOpen}
         onClose={() => setTrainModalOpen(false)}
         prefill={teachPrefill}
+      />
+
+      <NexusDeviceAndCliModal
+        open={nexusHubOpen}
+        onClose={() => setNexusHubOpen(false)}
+        userScope={nexusUserScope}
+        onSendPromptToChat={(p) => {
+          void submitPrompt(p);
+        }}
+        onNotify={notify}
       />
     </div>
   );

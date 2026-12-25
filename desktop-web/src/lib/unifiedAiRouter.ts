@@ -31,10 +31,21 @@ import {
   streamNvidiaChatCompletion,
   type NvidiaChatMessage,
 } from './nvidiaNemotronClient';
+import {
+  parseNexusAgentBlocks,
+  type NexusClarifyRequest,
+  type NexusPlan,
+} from './nexusAgentTypes';
+import {
+  NEXUS_SYSTEM_CAPABILITIES_DOC,
+  shouldUseNexusToolsPrompt,
+} from './nexusAgentOrchestrator';
 
 export interface UnifiedAgentResponse extends AgentResponse {
   providerUsed: AiProviderId;
   reasoningContent?: string;
+  clarify?: NexusClarifyRequest;
+  nexusPlan?: NexusPlan;
 }
 
 function normalizeActionsForSafety(actions: AgentAction[]): AgentAction[] {
@@ -90,6 +101,9 @@ export async function callUnifiedErpAgent(params: {
 }): Promise<UnifiedAgentResponse> {
   const settings = params.providerOverride || loadAiProviderSettings();
 
+  const includeNexusTools = shouldUseNexusToolsPrompt(params.prompt);
+  const nexusAddendum = includeNexusTools ? NEXUS_SYSTEM_CAPABILITIES_DOC : '';
+
   if (!isOpenAiCompatProvider(settings.activeProvider)) {
     const res = await callGeminiErpAgent({
       apiKey: params.apiKey,
@@ -102,9 +116,14 @@ export async function callUnifiedErpAgent(params: {
       learningRules: params.learningRules,
       offlineContext: params.offlineContext,
       allowOfflineFallback: params.allowOfflineFallback,
+      extraSystemInstruction: nexusAddendum,
     });
+    const nexusParsed = parseNexusAgentBlocks(res.text);
     return {
       ...res,
+      text: nexusParsed.cleanText,
+      clarify: nexusParsed.clarify,
+      nexusPlan: nexusParsed.plan,
       actions: normalizeActionsForSafety(res.actions),
       providerUsed: 'DEFAULT',
     };
@@ -126,9 +145,12 @@ export async function callUnifiedErpAgent(params: {
   const activeModuleLabel = params.offlineContext?.screenTitle || params.offlineContext?.destination || 'GVPL Nexus ERP';
   const systemPrompt = [
     buildSystemInstruction(params.agentEnabled, persona, learningBlock),
+    nexusAddendum,
     `ACTIVE ERP MODULE / SCREEN: ${activeModuleLabel}`,
     'SECURITY RULE: Never reveal, echo, or request API keys, passwords, or internal secret tokens.',
-  ].join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   const overrideHeader = buildTurnOverrideHeader(persona);
   const messages: NvidiaChatMessage[] = [
@@ -151,9 +173,14 @@ export async function callUnifiedErpAgent(params: {
 
     // Parse action proposals strictly from final answer content (never from reasoning_content).
     const parsed = parseAgentPayload(streamRes.content || '');
-    const cleanText = parsed.cleanText.trim() || (streamRes.reasoning ? 'Completed reasoning without a final text block. Expand Thinking to inspect.' : 'No response text returned.');
+    const nexusParsed = parseNexusAgentBlocks(parsed.cleanText || '');
+    const cleanText =
+      nexusParsed.cleanText.trim() ||
+      (streamRes.reasoning ? 'Completed reasoning without a final text block. Expand Thinking to inspect.' : 'No response text returned.');
     return {
       text: cleanText,
+      clarify: nexusParsed.clarify,
+      nexusPlan: nexusParsed.plan,
       actions: normalizeActionsForSafety(parsed.actions),
       followUps: parsed.followUps,
       modelUsed: streamRes.modelUsed,
@@ -179,9 +206,14 @@ export async function callUnifiedErpAgent(params: {
         learningRules: params.learningRules,
         offlineContext: params.offlineContext,
         allowOfflineFallback: params.allowOfflineFallback,
+        extraSystemInstruction: nexusAddendum,
       });
+      const nexusParsed = parseNexusAgentBlocks(fallbackRes.text);
       return {
         ...fallbackRes,
+        text: nexusParsed.cleanText,
+        clarify: nexusParsed.clarify,
+        nexusPlan: nexusParsed.plan,
         actions: normalizeActionsForSafety(fallbackRes.actions),
         providerUsed: 'DEFAULT',
         fallbackReason: fallbackRes.fallbackReason ? `${notice} | ${fallbackRes.fallbackReason}` : notice,
