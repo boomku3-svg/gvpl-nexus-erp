@@ -515,13 +515,16 @@ interface ErpContextValue {
   syncErrors: Record<string, string>;
   pendingSyncCount: number;
   fromCacheCount: number;
+  isDeviceOffline: boolean;
+  offlineGraceElapsed: boolean;
+  isForceSyncing: boolean;
   sanitizedRecordCount: number;
   sanitizedCollections: Record<string, number>;
   lastSyncedAt: string | null;
   lastServerSyncAt: string | null;
   isPrimaryCloudTarget: boolean;
   resetToPrimaryCloudConfig: () => Promise<void>;
-  resyncAll: () => Promise<void>;
+  resyncAll: (manual?: boolean) => Promise<void>;
   clearLocalCacheAndReload: () => Promise<void>;
   globalRollup: ErpRollupRecord | null;
   collectionWindowMeta: Record<string, CollectionWindowMeta>;
@@ -1493,6 +1496,17 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [sanitizedCollections, setSanitizedCollections] = useState<Record<string, number>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [lastServerSyncAt, setLastServerSyncAt] = useState<string | null>(null);
+  const [isForceSyncing, setIsForceSyncing] = useState(false);
+  const [isDeviceOffline, setIsDeviceOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [offlineGraceElapsed, setOfflineGraceElapsed] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const forceResyncInFlightRef = useRef(false);
+  const collectionsWithoutUpdatedAtRef = useRef<Set<string>>(new Set());
+  const updatedAtProbeAttemptedRef = useRef<Set<string>>(new Set());
+  const offlineGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [chatReadMap, setChatReadMap] = useState<Record<string, number>>(loadChatReadMap);
 
   const [workspace, setWorkspace] = useState<WorkspaceMeta | null>(null);
@@ -1977,7 +1991,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
 
-      // Helper for workspace subcollections: bounded real-time live window + cursor pagination + LRU ceiling
+      // Helper for workspace subcollections: bounded real-time live window + cursor pagination + per-doc fault isolation
       const bindCollection = <T extends { id: string }>(
         colName: string,
         setter: React.Dispatch<React.SetStateAction<T[]>>,
@@ -1986,66 +2000,96 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         collectionSetterRef.current[colName] = setter;
         collectionMapperRef.current[colName] = mapper as ((id: string, data: Record<string, unknown>) => unknown) | undefined;
         const winLimit = liveWindowLimitFor(colName);
-        const colQ = supportsSingleFieldOrderByUpdatedAt(colName)
-          ? query(wsCol(db, colName), orderBy('updatedAt', 'desc'), limit(winLimit))
-          : query(wsCol(db, colName), limit(winLimit));
+        const attachColListener = (useOrderBy: boolean) => {
+          const colQ = useOrderBy
+            ? query(wsCol(db, colName), orderBy('updatedAt', 'desc'), limit(winLimit))
+            : query(wsCol(db, colName), limit(winLimit));
 
-        unsubsRef.current.push(
-          onSnapshot(
-            colQ,
-            { includeMetadataChanges: true },
-            (snap) => {
-              let fixedCount = 0;
-              let pendingCount = 0;
-              const normalized = snap.docs.map((d) => {
-                if (d.metadata.hasPendingWrites) pendingCount += 1;
-                const rawData = (d.data() || {}) as Record<string, unknown>;
-                const { doc: sanitized, hadFixes } = sanitizeFirestoreDoc<T>(colName, d.id, rawData);
-                if (hadFixes) fixedCount += 1;
-                if (!mapper) return sanitized;
-                const mapped = mapper(d.id, sanitized as unknown as Record<string, unknown>);
-                return { ...sanitized, ...mapped };
-              });
-              collectionLiveTailRef.current[colName] = normalized;
-              if (!(collectionPagedHistoryRef.current[colName]?.length)) {
-                collectionCursorRef.current[colName] = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-                collectionHasMoreRef.current[colName] = snap.docs.length >= winLimit;
-              }
-              emitMergedCollection(colName, setter);
-
-              if (snap.docs.length >= winLimit && !serverCountRequestedRef.current.has(colName)) {
-                serverCountRequestedRef.current.add(colName);
-                void getCountFromServer(wsCol(db, colName))
-                  .then((countSnap) => {
-                    const c = countSnap.data().count;
-                    collectionServerCountRef.current[colName] = c;
-                    updateWindowMetaEntry(
-                      colName,
-                      Math.min(
-                        HYPERSCALE_LIMITS.MAX_IN_MEMORY_ROWS_PER_COLLECTION,
-                        (collectionLiveTailRef.current[colName]?.length || 0) +
-                          (collectionPagedHistoryRef.current[colName]?.length || 0)
-                      ),
-                      false
-                    );
-                  })
-                  .catch(() => {});
-              }
-
-              setSanitizedCollections((prev) => {
-                if (fixedCount === 0 && !(colName in prev)) return prev;
-                if (fixedCount === 0) {
-                  const next = { ...prev };
-                  delete next[colName];
-                  return next;
+          unsubsRef.current.push(
+            onSnapshot(
+              colQ,
+              { includeMetadataChanges: true },
+              (snap) => {
+                let fixedCount = 0;
+                let pendingCount = 0;
+                const normalized: T[] = [];
+                for (const d of snap.docs) {
+                  try {
+                    if (d.metadata.hasPendingWrites) pendingCount += 1;
+                    const rawData = (d.data() || {}) as Record<string, unknown>;
+                    const { doc: sanitized, hadFixes } = sanitizeFirestoreDoc<T>(colName, d.id, rawData);
+                    if (hadFixes) fixedCount += 1;
+                    if (!mapper) {
+                      normalized.push(sanitized);
+                    } else {
+                      const mapped = mapper(d.id, sanitized as unknown as Record<string, unknown>);
+                      normalized.push({ ...sanitized, ...mapped });
+                    }
+                  } catch (docErr) {
+                    fixedCount += 1;
+                    console.warn(`[GVPL Sync] Skipped malformed doc ${d.id} in ${colName}:`, docErr);
+                  }
                 }
-                if (prev[colName] === fixedCount) return prev;
-                return { ...prev, [colName]: fixedCount };
-              });
-              recordSyncOk(colName, pendingCount || (snap.metadata.hasPendingWrites ? 1 : 0), snap.metadata.fromCache);
-            },
-            (err) => recordSyncErr(colName, err)
-          )
+                if (
+                  useOrderBy &&
+                  snap.docs.length === 0 &&
+                  !snap.metadata.fromCache &&
+                  !updatedAtProbeAttemptedRef.current.has(colName)
+                ) {
+                  updatedAtProbeAttemptedRef.current.add(colName);
+                  void getDocs(query(wsCol(db, colName), limit(1)))
+                    .then((probe) => {
+                      if (!probe.empty && !collectionsWithoutUpdatedAtRef.current.has(colName)) {
+                        collectionsWithoutUpdatedAtRef.current.add(colName);
+                        attachColListener(false);
+                      }
+                    })
+                    .catch(() => {});
+                }
+                collectionLiveTailRef.current[colName] = normalized;
+                if (!(collectionPagedHistoryRef.current[colName]?.length)) {
+                  collectionCursorRef.current[colName] = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+                  collectionHasMoreRef.current[colName] = snap.docs.length >= winLimit;
+                }
+                emitMergedCollection(colName, setter);
+
+                if (snap.docs.length >= winLimit && !serverCountRequestedRef.current.has(colName)) {
+                  serverCountRequestedRef.current.add(colName);
+                  void getCountFromServer(wsCol(db, colName))
+                    .then((countSnap) => {
+                      const c = countSnap.data().count;
+                      collectionServerCountRef.current[colName] = c;
+                      updateWindowMetaEntry(
+                        colName,
+                        Math.min(
+                          HYPERSCALE_LIMITS.MAX_IN_MEMORY_ROWS_PER_COLLECTION,
+                          (collectionLiveTailRef.current[colName]?.length || 0) +
+                            (collectionPagedHistoryRef.current[colName]?.length || 0)
+                        ),
+                        false
+                      );
+                    })
+                    .catch(() => {});
+                }
+
+                setSanitizedCollections((prev) => {
+                  if (fixedCount === 0 && !(colName in prev)) return prev;
+                  if (fixedCount === 0) {
+                    const next = { ...prev };
+                    delete next[colName];
+                    return next;
+                  }
+                  if (prev[colName] === fixedCount) return prev;
+                  return { ...prev, [colName]: fixedCount };
+                });
+                recordSyncOk(colName, pendingCount || (snap.metadata.hasPendingWrites ? 1 : 0), snap.metadata.fromCache);
+              },
+              (err) => recordSyncErr(colName, err)
+            )
+          );
+        };
+        attachColListener(
+          supportsSingleFieldOrderByUpdatedAt(colName) && !collectionsWithoutUpdatedAtRef.current.has(colName)
         );
       };
 
@@ -2878,9 +2922,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [handles, user, notify]
   );
 
-  const resyncAll = async () => {
-    if (!handles || !user) return;
-    notify('Force re-syncing live GVPL Cloud workspace from server...', 'info');
+  const resyncAll = async (manual = true) => {
+    if (!handles || !user || forceResyncInFlightRef.current) return;
+    forceResyncInFlightRef.current = true;
+    setIsForceSyncing(true);
+    if (manual) {
+      notify('Force re-syncing live GVPL Cloud workspace from server...', 'info');
+    }
     try {
       const flushState = await waitForCloudWrites(handles.db, 5000);
       const cols = [
@@ -2940,53 +2988,109 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               query(wsCol(handles.db, c), where('createdBy', '==', user.uid), limit(lim))
             );
           }
-          const boundedQ = supportsSingleFieldOrderByUpdatedAt(c)
-            ? query(wsCol(handles.db, c), orderBy('updatedAt', 'desc'), limit(lim))
-            : query(wsCol(handles.db, c), limit(lim));
-          return getDocsFromServer(boundedQ);
+          const useOrderBy = supportsSingleFieldOrderByUpdatedAt(c) && !collectionsWithoutUpdatedAtRef.current.has(c);
+          let res = await getDocsFromServer(
+            useOrderBy ? query(wsCol(handles.db, c), orderBy('updatedAt', 'desc'), limit(lim)) : query(wsCol(handles.db, c), limit(lim))
+          );
+          if (useOrderBy && res.empty) {
+            const fallbackRes = await getDocsFromServer(query(wsCol(handles.db, c), limit(lim)));
+            if (!fallbackRes.empty) {
+              collectionsWithoutUpdatedAtRef.current.add(c);
+              res = fallbackRes;
+            }
+          }
+          return res;
         })
       );
       const summary = evaluateServerResyncResults(cols, settled);
-      await bootstrapAndSubscribe(handles, user, true);
-      if (summary.hasErrors) {
-        setSyncErrors((prev) => ({ ...prev, ...summary.failedCollections }));
-      }
+      // Do NOT tear down and recreate healthy real-time listeners during Force Sync
+      setSyncErrors((prev) => {
+        const next = { ...prev };
+        cols.forEach((c) => {
+          if (!(c in summary.failedCollections)) {
+            delete next[c];
+          }
+        });
+        return { ...next, ...summary.failedCollections };
+      });
       if (summary.succeededCount > 0) {
         const ts = nowDisplayTime();
         setLastSyncedAt(ts);
         setLastServerSyncAt(ts);
       }
-      if (summary.allFailed) {
-        const firstErr = Object.values(summary.failedCollections)[0] || 'Server unreachable';
-        notify(`Force Re-Sync FAILED across all collections: ${firstErr}`, 'error');
-      } else if (summary.hasErrors) {
-        const failedNames = Object.keys(summary.failedCollections).join(', ');
-        notify(
-          `Synced ${summary.succeededCount}/${cols.length} collections (${summary.totalDocs} docs). Failed: ${failedNames}.`,
-          'error'
-        );
-      } else if (flushState === 'PENDING_TIMEOUT') {
-        notify(
-          `Fetched ${summary.totalDocs} server docs, but some local changes are still pending upload. Keep online & retry.`,
-          'error'
-        );
-      } else {
-        notify(
-          `Server Re-Sync verified ${summary.totalDocs} docs across all ${summary.succeededCount} collections.`,
-          'success'
-        );
+      if (manual) {
+        if (summary.allFailed) {
+          const firstErr = Object.values(summary.failedCollections)[0] || 'Server unreachable';
+          notify(`Force Re-Sync FAILED across all collections: ${firstErr}`, 'error');
+        } else if (summary.hasErrors) {
+          const failedNames = Object.keys(summary.failedCollections).join(', ');
+          notify(
+            `Synced ${summary.succeededCount}/${cols.length} collections (${summary.totalDocs} docs). Failed: ${failedNames}.`,
+            'error'
+          );
+        } else if (flushState === 'PENDING_TIMEOUT') {
+          notify(
+            `Fetched ${summary.totalDocs} server docs, but some local changes are still pending upload. Keep online & retry.`,
+            'error'
+          );
+        } else {
+          notify(
+            `Server Re-Sync verified ${summary.totalDocs} docs across all ${summary.succeededCount} collections.`,
+            'success'
+          );
+        }
       }
     } catch (err) {
-      notify(
-        formatCloudError(err, 'Force Re-Sync failed.', {
-          email: user?.email,
-          role: currentMember?.role,
-          databaseId: firebaseConfig?.databaseId,
-        }),
-        'error'
-      );
+      if (manual) {
+        notify(
+          formatCloudError(err, 'Force Re-Sync failed.', {
+            email: user?.email,
+            role: currentMember?.role,
+            databaseId: firebaseConfig?.databaseId,
+          }),
+          'error'
+        );
+      }
+    } finally {
+      setIsForceSyncing(false);
+      forceResyncInFlightRef.current = false;
     }
   };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      if (offlineGraceTimerRef.current) {
+        clearTimeout(offlineGraceTimerRef.current);
+        offlineGraceTimerRef.current = null;
+      }
+      setIsDeviceOffline(false);
+      setOfflineGraceElapsed(false);
+      if (handles && user) {
+        void resyncAll(false);
+      }
+    };
+    const handleOffline = () => {
+      setIsDeviceOffline(true);
+      setOfflineGraceElapsed(false);
+      if (offlineGraceTimerRef.current) clearTimeout(offlineGraceTimerRef.current);
+      offlineGraceTimerRef.current = setTimeout(() => {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          setOfflineGraceElapsed(true);
+        }
+      }, 5000);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      handleOffline();
+    }
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      if (offlineGraceTimerRef.current) clearTimeout(offlineGraceTimerRef.current);
+    };
+  }, [handles, user]);
 
   const clearLocalCacheAndReload = async (): Promise<void> => {
     const ok = await confirmAction({
@@ -3923,7 +4027,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tone: 'SUCCESS',
       });
       if (direction === 'PULL') {
-        await resyncAll();
+        await resyncAll(false);
       }
       notify(
         `2-Way ${report.direction} verified (${report.verifiedCollections}/${report.totalCollections} SHA-256 matched). Source data protected.`,
@@ -7990,6 +8094,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncErrors,
     pendingSyncCount,
     fromCacheCount,
+    isDeviceOffline,
+    offlineGraceElapsed,
+    isForceSyncing,
     sanitizedRecordCount: Object.values(sanitizedCollections).reduce((sum, n) => sum + n, 0),
     sanitizedCollections,
     lastSyncedAt,

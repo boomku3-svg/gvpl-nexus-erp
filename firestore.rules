@@ -2035,7 +2035,7 @@ service cloud.firestore {
       }
 
       match /storage_config/{docId} {
-        allow list: if isSignedIn() && isValidId(docId) && (
+        allow list: if isSignedIn() && (
           isWorkspaceAdmin(workspaceId) ||
           (isActiveMember(workspaceId) && resource.id == 'main')
         );

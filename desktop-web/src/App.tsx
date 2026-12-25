@@ -7,10 +7,12 @@ import {
   Bot,
   Boxes,
   Calculator,
+  Check,
   ChevronDown,
   ChevronRight,
   CircleDot,
   ClipboardList,
+  Copy,
   Download,
   Factory,
   HelpCircle,
@@ -162,6 +164,9 @@ const ErpWorkspaceShell: React.FC = () => {
     syncErrors,
     pendingSyncCount,
     fromCacheCount,
+    isDeviceOffline,
+    offlineGraceElapsed,
+    isForceSyncing,
     sanitizedRecordCount,
     sanitizedCollections,
     lastSyncedAt,
@@ -196,6 +201,8 @@ const ErpWorkspaceShell: React.FC = () => {
   const [trainAiOpen, setTrainAiOpen] = useState(false);
   const [dataHealthDismissed, setDataHealthDismissed] = useState(false);
   const [qrLookupOpen, setQrLookupOpen] = useState(false);
+  const [syncDiagOpen, setSyncDiagOpen] = useState(false);
+  const [syncDiagCopied, setSyncDiagCopied] = useState(false);
 
   // Auto-update state
   const [updateOpen, setUpdateOpen] = useState(false);
@@ -596,36 +603,49 @@ const ErpWorkspaceShell: React.FC = () => {
                   : currentNav?.title || 'GVPL Nexus ERP'}
               </h1>
               <div className="text-[11px] text-[var(--gvpl-text-meta)] flex items-center gap-2">
-                <span
-                  className="inline-flex items-center gap-1"
-                  title={`Project: ${firebaseConfig?.projectId || '-'} | DB: ${firebaseConfig?.databaseId || '-'} | Last Server Sync: ${lastServerSyncAt || 'Not yet verified'}`}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSyncDiagCopied(false);
+                    setSyncDiagOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 hover:text-[var(--gvpl-text)] cursor-pointer"
+                  title={`Open Sync Status & Diagnostics | DB: ${firebaseConfig?.databaseId || '-'} | Last Server Sync: ${lastServerSyncAt || 'Not yet verified'}`}
                 >
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      syncStatus === 'ERROR'
+                      Object.keys(syncErrors).length >= 34
                         ? 'bg-rose-500'
-                        : !isPrimaryCloudTarget || (syncStatus === 'LIVE' && fromCacheCount > 0)
+                        : isDeviceOffline && offlineGraceElapsed
                         ? 'bg-amber-500'
-                        : syncStatus === 'LIVE'
-                        ? 'bg-emerald-500'
-                        : 'bg-amber-500 animate-pulse'
+                        : Object.keys(syncErrors).length > 0
+                        ? 'bg-amber-500'
+                        : !isPrimaryCloudTarget
+                        ? 'bg-amber-500'
+                        : isForceSyncing || pendingSyncCount > 0 || !lastServerSyncAt
+                        ? 'bg-amber-500 animate-pulse'
+                        : 'bg-emerald-500'
                     }`}
                   />
-                  {syncStatus === 'ERROR'
-                    ? `Sync Warning (${Object.keys(syncErrors).length})`
+                  {Object.keys(syncErrors).length >= 34
+                    ? `Sync Error (${Object.keys(syncErrors).length})`
+                    : isDeviceOffline && offlineGraceElapsed
+                    ? `Offline Cache • ${onlineCount} Online`
+                    : Object.keys(syncErrors).length > 0
+                    ? `Partial Sync (${Object.keys(syncErrors).length}) • ${onlineCount} Online`
                     : !isPrimaryCloudTarget
                     ? `Custom DB • ${onlineCount} Online`
-                    : syncStatus === 'LIVE' && fromCacheCount > 0
-                    ? `Offline Cache (${fromCacheCount} col) • ${onlineCount} Online`
-                    : syncStatus === 'LIVE'
-                    ? `Cloud Live • ${onlineCount} Online`
+                    : isForceSyncing
+                    ? 'Syncing...'
                     : pendingSyncCount > 0
                     ? `Syncing (${pendingSyncCount} pending)...`
+                    : lastServerSyncAt || syncStatus === 'LIVE'
+                    ? `Cloud Live • ${onlineCount} Online`
                     : 'Syncing Cloud...'}
-                  {(lastServerSyncAt || lastSyncedAt) && syncStatus === 'LIVE'
+                  {(lastServerSyncAt || lastSyncedAt) && !isForceSyncing && !(isDeviceOffline && offlineGraceElapsed)
                     ? ` • ${lastServerSyncAt || lastSyncedAt}`
                     : ''}
-                </span>
+                </button>
               </div>
             </div>
           </div>
@@ -655,12 +675,13 @@ const ErpWorkspaceShell: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => void resyncAll()}
+              onClick={() => void resyncAll(true)}
+              disabled={isForceSyncing}
               title="Force Re-Sync Live Cloud Data"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-xs font-semibold text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)]"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] disabled:opacity-60 text-xs font-semibold text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)]"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'SYNCING' ? 'animate-spin text-amber-500' : ''}`} />
-              <span className="hidden xl:inline">Force Sync</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isForceSyncing || syncStatus === 'SYNCING' ? 'animate-spin text-amber-500' : ''}`} />
+              <span className="hidden xl:inline">{isForceSyncing ? 'Syncing...' : 'Force Sync'}</span>
             </button>
 
             <button
@@ -811,21 +832,50 @@ const ErpWorkspaceShell: React.FC = () => {
         )}
 
         {Object.keys(syncErrors).length > 0 && (
-          <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/70 border-b border-rose-300 dark:border-rose-800 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-200">
+          <div
+            className={`px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+              Object.keys(syncErrors).length >= 34
+                ? 'bg-rose-50 dark:bg-rose-950/70 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-200'
+                : 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-100'
+            }`}
+          >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span className="truncate">
-                Cloud sync issue on <strong>{Object.keys(syncErrors).join(', ')}</strong>:{' '}
+                <strong>
+                  {Object.keys(syncErrors).length >= 34
+                    ? `Sync Error (${Object.keys(syncErrors).length})`
+                    : `Partial Sync (${Object.keys(syncErrors).length})`}
+                  :
+                </strong>{' '}
+                {Object.keys(syncErrors).slice(0, 3).join(', ')}
+                {Object.keys(syncErrors).length > 3 ? ` +${Object.keys(syncErrors).length - 3} more` : ''}
+                {' — '}
                 {Object.values(syncErrors)[0]}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => void resyncAll()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold shrink-0"
-            >
-              <RefreshCw className="w-3 h-3" /> Force Re-Sync
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSyncDiagCopied(false);
+                  setSyncDiagOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-current/30 bg-white/60 dark:bg-slate-900/40 text-[11px] font-semibold"
+              >
+                Diagnostics
+              </button>
+              <button
+                type="button"
+                onClick={() => void resyncAll(true)}
+                disabled={isForceSyncing}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-white text-[11px] font-semibold disabled:opacity-60 ${
+                  Object.keys(syncErrors).length >= 34 ? 'bg-rose-600' : 'bg-amber-600'
+                }`}
+              >
+                <RefreshCw className={`w-3 h-3 ${isForceSyncing ? 'animate-spin' : ''}`} /> Force Sync
+              </button>
+            </div>
           </div>
         )}
 
@@ -992,6 +1042,173 @@ const ErpWorkspaceShell: React.FC = () => {
         }
         onAskDostLive={(question) => askDostOnScreen(question)}
       />
+
+      {syncDiagOpen && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => setSyncDiagOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Sync Status and Diagnostics"
+            className="w-full max-w-lg rounded-xl bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] shadow-2xl overflow-hidden text-[var(--gvpl-text)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[var(--gvpl-border)] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-[var(--gvpl-accent)] shrink-0" />
+                <h2 className="text-sm font-bold truncate">Sync Status &amp; Diagnostics</h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close Sync Diagnostics"
+                onClick={() => setSyncDiagOpen(false)}
+                className="p-1.5 rounded-md hover:bg-[var(--gvpl-bg)] text-[var(--gvpl-text-sec)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 max-h-[65vh] overflow-y-auto text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="p-2.5 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+                  <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">Network</div>
+                  <div className="font-semibold mt-0.5">
+                    {isDeviceOffline && offlineGraceElapsed
+                      ? 'Offline (Grace Elapsed)'
+                      : isDeviceOffline
+                      ? 'Reconnecting (5s Grace)'
+                      : 'Online'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+                  <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">Sync State</div>
+                  <div className="font-semibold mt-0.5">
+                    {Object.keys(syncErrors).length >= 34
+                      ? `Sync Error (${Object.keys(syncErrors).length})`
+                      : Object.keys(syncErrors).length > 0
+                      ? `Partial Sync (${Object.keys(syncErrors).length} failing)`
+                      : isForceSyncing
+                      ? 'Syncing...'
+                      : isDeviceOffline && offlineGraceElapsed
+                      ? 'Offline Cache'
+                      : 'Cloud Live'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+                  <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">Workspace / FY</div>
+                  <div className="font-mono font-semibold mt-0.5 truncate">
+                    {ERP_CONSTANTS.WORKSPACE_ID} / {financialYear}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+                  <div className="text-[10px] uppercase tracking-wider text-[var(--gvpl-text-meta)]">Last Server Sync</div>
+                  <div className="font-semibold mt-0.5 truncate">{lastServerSyncAt || 'Not yet verified'}</div>
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--gvpl-text-meta)]">Project</span>
+                  <span className="font-mono truncate">{firebaseConfig?.projectId || '-'}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--gvpl-text-meta)]">Database</span>
+                  <span className="font-mono truncate">{firebaseConfig?.databaseId || '-'}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--gvpl-text-meta)]">Primary Target</span>
+                  <span className="font-semibold">{isPrimaryCloudTarget ? 'Yes' : 'No (Custom DB)'}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--gvpl-text-meta)]">Pending / Cached / Sanitized</span>
+                  <span className="font-mono font-semibold">
+                    {pendingSyncCount} / {fromCacheCount} / {sanitizedRecordCount}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-[var(--gvpl-text-sec)]">
+                  Collection Status ({Object.keys(syncErrors).length} failing)
+                </div>
+                {Object.keys(syncErrors).length === 0 ? (
+                  <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200">
+                    All active cloud collections are healthy with no listener errors.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {Object.entries(syncErrors).map(([colName, errMsg]) => (
+                      <div
+                        key={colName}
+                        className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200"
+                      >
+                        <div className="font-mono font-semibold">{colName}</div>
+                        <div className="text-[11px] break-words mt-0.5">{errMsg}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="px-4 py-3 border-t border-[var(--gvpl-border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--gvpl-bg)]">
+              <button
+                type="button"
+                onClick={() => {
+                  const failingLines = Object.entries(syncErrors).map(([k, v]) => `  - ${k}: ${v}`);
+                  const diag = [
+                    'GVPL Nexus ERP Sync Diagnostics (Web/Desktop)',
+                    `Network: ${isDeviceOffline ? (offlineGraceElapsed ? 'Offline' : 'Reconnecting (grace)') : 'Online'}`,
+                    `Sync Status: ${syncStatus}`,
+                    `Project: ${firebaseConfig?.projectId || '-'}`,
+                    `Database: ${firebaseConfig?.databaseId || '-'}`,
+                    `Primary Cloud Target: ${isPrimaryCloudTarget ? 'Yes' : 'No'}`,
+                    `Workspace: ${ERP_CONSTANTS.WORKSPACE_ID}`,
+                    `Financial Year: ${financialYear}`,
+                    `Last Server Sync: ${lastServerSyncAt || 'Not yet verified'}`,
+                    `Last Local/Live Sync: ${lastSyncedAt || '-'}`,
+                    `Pending Writes: ${pendingSyncCount}`,
+                    `Cached Collections: ${fromCacheCount}`,
+                    `Sanitized Docs: ${sanitizedRecordCount}`,
+                    `Failing Collections (${failingLines.length}):`,
+                    ...(failingLines.length > 0 ? failingLines : ['  None']),
+                  ].join('\n');
+                  if (navigator?.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(diag).then(() => {
+                      setSyncDiagCopied(true);
+                      notify('Sync diagnostics copied to clipboard.', 'info');
+                    });
+                  } else {
+                    notify('Clipboard unavailable in this browser.', 'error');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs font-semibold hover:border-[var(--gvpl-accent)]"
+              >
+                {syncDiagCopied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                {syncDiagCopied ? 'Copied' : 'Copy Diagnostics'}
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSyncDiagOpen(false)}
+                  className="px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  disabled={isForceSyncing}
+                  onClick={() => void resyncAll(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isForceSyncing ? 'animate-spin' : ''}`} />
+                  {isForceSyncing ? 'Syncing...' : 'Force Sync'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <UndoDeleteViewport />
       <ToastViewport />

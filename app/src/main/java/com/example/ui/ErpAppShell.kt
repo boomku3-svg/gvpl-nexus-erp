@@ -38,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -110,6 +111,7 @@ import com.example.data.AiSettingsRepository
 import com.example.data.AppSettingsEngine
 import com.example.data.AppSettingsState
 import com.example.data.ChecksumVerifyResult
+import com.example.data.CloudSyncLevel
 import com.example.data.DisplayMode
 import com.example.data.ErpConstants
 import com.example.data.ErpDestination
@@ -701,6 +703,9 @@ private fun AdaptiveErpShell(
     val activeDatabaseId by viewModel.activeDatabaseId.collectAsStateWithLifecycle()
     val lastServerSyncAt by viewModel.lastServerSyncAt.collectAsStateWithLifecycle()
     val syncErrorDetails by viewModel.syncErrorDetails.collectAsStateWithLifecycle()
+    val syncErrorInfo by viewModel.syncErrorInfo.collectAsStateWithLifecycle()
+    val cloudSyncBadge by viewModel.cloudSyncBadge.collectAsStateWithLifecycle()
+    val isDeviceOffline by viewModel.isDeviceOffline.collectAsStateWithLifecycle()
     val sanitizedDocWarningCount by viewModel.sanitizedDocWarningCount.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
@@ -768,6 +773,8 @@ private fun AdaptiveErpShell(
     var showScreenCopilot by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showTrainAiDialog by remember { mutableStateOf(false) }
+    var showSyncDiagnosticsDialog by remember { mutableStateOf(false) }
+    var syncDiagCopied by remember { mutableStateOf(false) }
     var dataHealthDismissed by remember { mutableStateOf(false) }
     var qrLookupQuery by remember { mutableStateOf("") }
     var showFyDropdown by remember { mutableStateOf(false) }
@@ -789,6 +796,7 @@ private fun AdaptiveErpShell(
     LaunchedEffect(streamError) {
         if (!streamError.isNullOrBlank()) {
             snackbarHostState.showSnackbar("Sync notice: $streamError")
+            viewModel.clearStreamError()
         }
     }
 
@@ -881,27 +889,30 @@ private fun AdaptiveErpShell(
                                     }
                                 },
                                 actions = {
-                                    // Live Cloud Pending Writes / Offline Cache / Error Indicator + Force Server Sync (48dp target)
-                                    val syncHasErrors = syncErrorDetails.isNotEmpty()
-                                    val syncWarn = syncHasErrors || pendingSyncCount > 0 || fromCacheCount > 0
-                                    val syncTint = when {
-                                        syncHasErrors -> t.dangerInk
-                                        syncWarn -> t.warningInk
-                                        else -> t.successInk
+                                    // Debounced Cloud Sync Pill -> Opens Sync Status & Diagnostics Sheet (48dp target)
+                                    val syncTint = when (cloudSyncBadge.level) {
+                                        CloudSyncLevel.ERROR -> t.dangerInk
+                                        CloudSyncLevel.PARTIAL, CloudSyncLevel.CACHE, CloudSyncLevel.PENDING -> t.warningInk
+                                        CloudSyncLevel.SYNCING -> t.accentPrimary
+                                        CloudSyncLevel.LIVE -> t.successInk
                                     }
-                                    val syncBg = when {
-                                        syncHasErrors -> t.dangerBg
-                                        syncWarn -> t.warningBg
-                                        else -> t.successBg
+                                    val syncBg = when (cloudSyncBadge.level) {
+                                        CloudSyncLevel.ERROR -> t.dangerBg
+                                        CloudSyncLevel.PARTIAL, CloudSyncLevel.CACHE, CloudSyncLevel.PENDING -> t.warningBg
+                                        CloudSyncLevel.SYNCING -> t.accentContainer
+                                        CloudSyncLevel.LIVE -> t.successBg
                                     }
-                                    val syncBorderColor = when {
-                                        syncHasErrors -> t.dangerBorder
-                                        syncWarn -> t.warningInk.copy(alpha = 0.5f)
-                                        else -> t.successInk.copy(alpha = 0.35f)
+                                    val syncBorderColor = when (cloudSyncBadge.level) {
+                                        CloudSyncLevel.ERROR -> t.dangerBorder
+                                        CloudSyncLevel.PARTIAL, CloudSyncLevel.CACHE, CloudSyncLevel.PENDING -> t.warningInk.copy(alpha = 0.5f)
+                                        CloudSyncLevel.SYNCING -> t.accentBorder
+                                        CloudSyncLevel.LIVE -> t.successInk.copy(alpha = 0.35f)
                                     }
                                     Surface(
-                                        onClick = { viewModel.forceCloudResync() },
-                                        enabled = !isForceSyncing,
+                                        onClick = {
+                                            syncDiagCopied = false
+                                            showSyncDiagnosticsDialog = true
+                                        },
                                         shape = RoundedCornerShape(8.dp),
                                         color = syncBg,
                                         border = BorderStroke(1.dp, syncBorderColor),
@@ -924,23 +935,13 @@ private fun AdaptiveErpShell(
                                             } else {
                                                 Icon(
                                                     imageVector = GvplIcons.RefreshSync,
-                                                    contentDescription = if (lastServerSyncAt.isNullOrBlank()) {
-                                                        "Force Sync Cloud Data"
-                                                    } else {
-                                                        "Force Sync Cloud Data (Last server sync $lastServerSyncAt)"
-                                                    },
+                                                    contentDescription = "Open Sync Status & Diagnostics (${cloudSyncBadge.detail})",
                                                     tint = syncTint,
                                                     modifier = Modifier.size(15.dp)
                                                 )
                                             }
                                             Text(
-                                                text = when {
-                                                    isForceSyncing -> "Syncing"
-                                                    syncHasErrors -> "Sync Err"
-                                                    pendingSyncCount > 0 -> "Sync ($pendingSyncCount)"
-                                                    fromCacheCount > 0 -> "Offline Cache"
-                                                    else -> "Synced"
-                                                },
+                                                text = cloudSyncBadge.label,
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                 color = syncTint
                                             )
@@ -1381,11 +1382,16 @@ private fun AdaptiveErpShell(
 
                     if (syncErrorDetails.isNotEmpty()) {
                         val firstErr = syncErrorDetails.entries.first()
+                        val isAllFailed = cloudSyncBadge.level == CloudSyncLevel.ERROR
                         Surface(
-                            color = t.dangerBg,
-                            border = BorderStroke(1.dp, t.dangerBorder),
+                            color = if (isAllFailed) t.dangerBg else t.warningBg,
+                            border = BorderStroke(1.dp, if (isAllFailed) t.dangerBorder else t.warningInk.copy(alpha = 0.45f)),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable {
+                                    syncDiagCopied = false
+                                    showSyncDiagnosticsDialog = true
+                                }
                                 .testTag("sync_error_banner")
                         ) {
                             Row(
@@ -1397,29 +1403,35 @@ private fun AdaptiveErpShell(
                             ) {
                                 Icon(
                                     imageVector = GvplIcons.AlertTriangle,
-                                    contentDescription = "Cloud sync error",
-                                    tint = t.dangerInk,
+                                    contentDescription = "Partial sync issue",
+                                    tint = if (isAllFailed) t.dangerInk else t.warningInk,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Sync error on ${syncErrorDetails.size} collection(s) (${firstErr.key}): ${firstErr.value}",
+                                    text = if (isAllFailed) {
+                                        "Sync error on ${syncErrorDetails.size} collection(s) (${firstErr.key}). Tap for diagnostics."
+                                    } else {
+                                        "Partial Sync: ${syncErrorDetails.size} collection issue (${firstErr.key}). Other collections remain live."
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = t.dangerInk,
+                                    color = if (isAllFailed) t.dangerInk else t.warningInk,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(
-                                    onClick = { viewModel.forceCloudResync() },
-                                    enabled = !isForceSyncing,
+                                    onClick = {
+                                        syncDiagCopied = false
+                                        showSyncDiagnosticsDialog = true
+                                    },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("retry_sync_banner_btn")
                                 ) {
                                     Text(
-                                        text = "Retry Sync",
+                                        text = "Details",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = t.dangerInk
+                                        color = if (isAllFailed) t.dangerInk else t.warningInk
                                     )
                                 }
                             }
@@ -1772,6 +1784,131 @@ private fun AdaptiveErpShell(
         TrainMyAiDialog(
             viewModel = viewModel,
             onDismiss = { showTrainAiDialog = false }
+        )
+    }
+
+    if (showSyncDiagnosticsDialog) {
+        val diagContext = LocalContext.current
+        AlertDialog(
+            onDismissRequest = { showSyncDiagnosticsDialog = false },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Sync Status & Diagnostics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(cloudSyncBadge.detail, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = t.rowStripe,
+                        border = BorderStroke(1.dp, t.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                "Network: ${if (isDeviceOffline) "Offline (auto-reconnecting)" else "Online"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDeviceOffline) t.warningInk else t.successInk
+                            )
+                            Text("Database: $activeDatabaseId", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+                            Text("Project: $activeProjectId", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+                            Text("Workspace: ${ErpConstants.WORKSPACE_ID}  •  FY: $selectedFinancialYear", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+                            Text("Last Server Sync: ${lastServerSyncAt ?: "Not yet verified"}", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+                            Text(
+                                "Pending Writes: $pendingSyncCount  •  Cached Streams: $fromCacheCount  •  Coerced Legacy Docs: $sanitizedDocWarningCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = t.textSecondary
+                            )
+                        }
+                    }
+
+                    if (syncErrorInfo.isEmpty() && syncErrorDetails.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = t.successBg,
+                            border = BorderStroke(1.dp, t.successInk.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "All 34 synced collections are healthy with no active errors.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.successInk,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else {
+                        Text(
+                            "Failing Collections (${syncErrorInfo.size.coerceAtLeast(syncErrorDetails.size)})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = t.dangerInk
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val entries = if (syncErrorInfo.isNotEmpty()) {
+                                syncErrorInfo.values.map { Triple(it.collectionName, "${it.code} • ${it.timestamp}", it.message) }
+                            } else {
+                                syncErrorDetails.entries.map { Triple(it.key, "ERROR", it.value) }
+                            }
+                            entries.take(8).forEach { (colName, meta, msg) ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = t.dangerBg,
+                                    border = BorderStroke(1.dp, t.dangerBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("$colName ($meta)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = t.dangerInk)
+                                        Text(msg, style = MaterialTheme.typography.bodySmall, color = t.textPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        val cb = diagContext.getSystemService(android.content.ClipboardManager::class.java)
+                        cb?.setPrimaryClip(
+                            android.content.ClipData.newPlainText(
+                                "GVPL Sync Diagnostics",
+                                viewModel.buildSyncDiagnosticsText()
+                            )
+                        )
+                        syncDiagCopied = true
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("sync_diag_copy_btn")
+                ) {
+                    Text(if (syncDiagCopied) "Copied Diagnostics" else "Copy Diagnostics")
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = { showSyncDiagnosticsDialog = false },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Close")
+                    }
+                    Button(
+                        onClick = { viewModel.forceCloudResync(manual = true) },
+                        enabled = !isForceSyncing,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("sync_diag_force_sync_btn")
+                    ) {
+                        Text(if (isForceSyncing) "Syncing..." else "Force Sync")
+                    }
+                }
+            }
         )
     }
 

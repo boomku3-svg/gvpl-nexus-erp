@@ -68,6 +68,7 @@ import com.example.data.CloudStorageManager
 import com.example.data.CloudSyncBadgeState
 import com.example.data.CloudSyncLevel
 import com.example.data.CloudSyncParity
+import com.example.data.CollectionSyncError
 import com.example.data.CollectionIntegrityCheck
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
@@ -379,17 +380,28 @@ class ErpViewModel(
     private val _streamError = MutableStateFlow<String?>(null)
     val streamError: StateFlow<String?> = _streamError.asStateFlow()
 
+    private val _isDeviceOffline = MutableStateFlow(false)
+    val isDeviceOffline: StateFlow<Boolean> = _isDeviceOffline.asStateFlow()
+
+    private val _offlineGraceElapsed = MutableStateFlow(false)
+    val offlineGraceElapsed: StateFlow<Boolean> = _offlineGraceElapsed.asStateFlow()
+
+    private var offlineGraceJob: kotlinx.coroutines.Job? = null
+    private val _lastSyncDiagnosticError = MutableStateFlow<String?>(null)
+
+    val syncErrorInfo: StateFlow<Map<String, CollectionSyncError>> = repository.syncErrorInfo
+
     val sanitizedDocWarningCount: StateFlow<Int> = repository.sanitizedDocCounts
         .map { it.values.sum() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     val pendingSyncCount: StateFlow<Int> = repository.pendingWriteCollections
         .map { it.values.sum() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     val fromCacheCollectionCount: StateFlow<Int> = repository.fromCacheCollections
         .map { it.size }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     val isForceSyncing: StateFlow<Boolean> = repository.isForceSyncing
 
@@ -399,24 +411,40 @@ class ErpViewModel(
     val lastServerSyncAt: StateFlow<String?> = repository.lastServerSyncAt
     val syncErrorDetails: StateFlow<Map<String, String>> = repository.syncErrorDetails
 
+    private data class SyncBadgeInputs(
+        val errs: Map<String, String>,
+        val pending: Int,
+        val cacheCount: Int,
+        val forceSyncing: Boolean,
+        val lastSync: String?
+    )
+
     val cloudSyncBadge: StateFlow<CloudSyncBadgeState> = combine(
-        syncErrorDetails,
-        pendingSyncCount,
-        fromCacheCollectionCount,
-        isForceSyncing,
-        lastServerSyncAt
-    ) { errs, pending, cacheCount, forceSyncing, lastSync ->
+        combine(
+            syncErrorDetails,
+            pendingSyncCount,
+            fromCacheCollectionCount,
+            isForceSyncing,
+            lastServerSyncAt
+        ) { errs, pending, cacheCount, forceSyncing, lastSync ->
+            SyncBadgeInputs(errs, pending, cacheCount, forceSyncing, lastSync)
+        },
+        isDeviceOffline,
+        offlineGraceElapsed
+    ) { inputs, offline, graceElapsed ->
         DashboardMetrics.resolveCloudSyncBadge(
-            syncErrorsCount = errs.size,
-            pendingSyncCount = pending,
-            fromCacheCount = cacheCount,
-            isForceSyncing = forceSyncing,
-            lastServerSyncAt = lastSync
+            syncErrorsCount = inputs.errs.size,
+            pendingSyncCount = inputs.pending,
+            fromCacheCount = inputs.cacheCount,
+            isForceSyncing = inputs.forceSyncing,
+            lastServerSyncAt = inputs.lastSync,
+            isDeviceOffline = offline,
+            offlineGraceElapsed = graceElapsed
         )
     }.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000L),
-        CloudSyncBadgeState(CloudSyncLevel.SYNCING, "SYNCING...", "Connecting to Cloud Firestore")
+        SharingStarted.Lazily,
+        CloudSyncBadgeState(CloudSyncLevel.SYNCING, "Syncing", "Connecting to Cloud Firestore")
     )
 
     val isPrimaryCloudTarget: StateFlow<Boolean> = combine(
@@ -433,9 +461,9 @@ class ErpViewModel(
     private var lastResumeSyncAtMs = 0L
 
     fun triggerResumeServerSync(force: Boolean = false) {
-        if (_session.value.status != AccessStatus.AUTHORIZED || isForceSyncing.value) return
+        if (_session.value.status != AccessStatus.AUTHORIZED || isForceSyncing.value || _isDeviceOffline.value) return
         val now = System.currentTimeMillis()
-        if (!force && now - lastResumeSyncAtMs < 25_000L) return
+        if (!force && now - lastResumeSyncAtMs < 60_000L) return
         lastResumeSyncAtMs = now
         viewModelScope.launch {
             val s = _session.value
@@ -444,17 +472,46 @@ class ErpViewModel(
                     if (!report.hasErrors) {
                         _streamError.value = null
                     }
+                    // Silent during automatic background/resume checks (no snackbar spam)
                 },
                 onFailure = { err ->
-                    val role = _session.value.member?.role
-                    _streamError.value = repository.formatCloudError(
-                        err,
-                        "Resume server sync failed",
-                        role = role
-                    )
+                    _lastSyncDiagnosticError.value = err.localizedMessage
                 }
             )
         }
+    }
+
+    fun clearStreamError() {
+        _streamError.value = null
+    }
+
+    fun buildSyncDiagnosticsText(): String {
+        val errs = syncErrorInfo.value
+        val legacyErrs = syncErrorDetails.value
+        val lines = mutableListOf(
+            "GVPL Nexus ERP — Sync Diagnostics",
+            "Network: ${if (_isDeviceOffline.value) "Offline" else "Online"}${if (_offlineGraceElapsed.value) " (Grace Elapsed)" else ""}",
+            "Badge: ${cloudSyncBadge.value.label}",
+            "Project: ${activeProjectId.value}",
+            "Database: ${activeDatabaseId.value}",
+            "Workspace: ${ErpConstants.WORKSPACE_ID}",
+            "Financial Year: ${selectedFinancialYear.value}",
+            "Last Server Sync: ${lastServerSyncAt.value ?: "Not yet verified"}",
+            "Pending Writes: ${pendingSyncCount.value}",
+            "Cached Streams: ${fromCacheCollectionCount.value}",
+            "Sanitized Legacy Docs: ${sanitizedDocWarningCount.value}",
+            "Errors: ${errs.size.coerceAtLeast(legacyErrs.size)}"
+        )
+        if (errs.isNotEmpty()) {
+            errs.values.forEach { info ->
+                lines += "  - ${info.collectionName} [${info.code}] (${info.timestamp}): ${info.message}"
+            }
+        } else if (legacyErrs.isNotEmpty()) {
+            legacyErrs.forEach { (col, msg) ->
+                lines += "  - $col: $msg"
+            }
+        }
+        return lines.joinToString("\n")
     }
 
     fun resetToPrimaryCloudTarget() {
@@ -462,11 +519,11 @@ class ErpViewModel(
             repository.resetToDefaultFirestore()
             lastResumeSyncAtMs = 0L
             showMessage("Reset to Primary GVPL Cloud (${CloudSyncParity.PRIMARY_PROJECT_ID}). Verifying server...")
-            forceCloudResync()
+            forceCloudResync(manual = true)
         }
     }
 
-    fun forceCloudResync() {
+    fun forceCloudResync(manual: Boolean = true) {
         if (isForceSyncing.value) return
         viewModelScope.launch {
             lastResumeSyncAtMs = System.currentTimeMillis()
@@ -476,7 +533,9 @@ class ErpViewModel(
                     if (!report.hasErrors) {
                         _streamError.value = null
                     }
-                    showMessage(CloudSyncParity.formatResyncSummary(report))
+                    if (manual) {
+                        showMessage(CloudSyncParity.formatResyncSummary(report))
+                    }
                 },
                 onFailure = { err ->
                     val role = _session.value.member?.role
@@ -485,8 +544,10 @@ class ErpViewModel(
                         "Force sync failed: Check network connection",
                         role = role
                     )
-                    _streamError.value = msg
-                    showMessage(msg)
+                    _lastSyncDiagnosticError.value = msg
+                    if (manual) {
+                        showMessage(msg)
+                    }
                 }
             )
         }
@@ -615,17 +676,17 @@ class ErpViewModel(
         }
     }
 
-    // Live Firestore streams (only subscribed after authorization via UI mounting)
+    // Live Firestore streams kept alive for the whole signed-in session (never torn down on tab switch)
     private fun <T> Flow<List<T>>.safeListState(): StateFlow<List<T>> = this
         .catch { error ->
             val fsError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
                 .firstOrNull()
             if (fsError == null && error is CancellationException) throw error
-            _streamError.value = (fsError ?: error).localizedMessage ?: "Cloud sync error"
-            emit(emptyList())
+            _lastSyncDiagnosticError.value = (fsError ?: error).localizedMessage ?: "Cloud sync error"
+            // Never emit emptyList() here so healthy cached/in-memory lists are never wiped to 0 on transient error
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val workspaceMeta: StateFlow<WorkspaceMeta?> = repository.observeWorkspaceMeta()
         .catch { error ->
@@ -766,12 +827,41 @@ class ErpViewModel(
                 val cm = appCtx.getSystemService(ConnectivityManager::class.java)
                 if (cm != null) {
                     storageConnectivityManager = cm
+                    val initialCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                    val initiallyOnline = initialCaps != null &&
+                        initialCaps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    _isDeviceOffline.value = !initiallyOnline
+                    _offlineGraceElapsed.value = !initiallyOnline
                     val cb = object : ConnectivityManager.NetworkCallback() {
                         override fun onAvailable(network: Network) {
+                            offlineGraceJob?.cancel()
+                            val wasOffline = _isDeviceOffline.value
+                            _isDeviceOffline.value = false
+                            _offlineGraceElapsed.value = false
                             viewModelScope.launch {
+                                if (wasOffline) {
+                                    delay(600L)
+                                    repository.nudgeReconnect()
+                                    if (_session.value.status == AccessStatus.AUTHORIZED) {
+                                        triggerResumeServerSync(force = true)
+                                    }
+                                }
                                 if (_offlineStorageQueue.value.isNotEmpty() && !_offlineQueueSyncing.value) {
                                     delay(900L)
                                     flushOfflineStorageQueue(appCtx, manual = false)
+                                }
+                            }
+                        }
+
+                        override fun onLost(network: Network) {
+                            // Apply 5-second grace window before flipping global badge to Offline Cache
+                            offlineGraceJob?.cancel()
+                            _isDeviceOffline.value = true
+                            _offlineGraceElapsed.value = false
+                            offlineGraceJob = viewModelScope.launch {
+                                delay(5000L)
+                                if (_isDeviceOffline.value) {
+                                    _offlineGraceElapsed.value = true
                                 }
                             }
                         }

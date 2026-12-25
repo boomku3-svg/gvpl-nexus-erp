@@ -95,12 +95,12 @@ fun DashboardScreen(
     val syncBadgeTone = when (cloudSync.level) {
         CloudSyncLevel.LIVE -> BadgeTone.SUCCESS
         CloudSyncLevel.ERROR -> BadgeTone.DANGER
-        CloudSyncLevel.CACHE, CloudSyncLevel.PENDING, CloudSyncLevel.SYNCING -> BadgeTone.WARNING
+        CloudSyncLevel.CACHE, CloudSyncLevel.PARTIAL, CloudSyncLevel.PENDING, CloudSyncLevel.SYNCING -> BadgeTone.WARNING
     }
     val syncBadgeIcon = when (cloudSync.level) {
         CloudSyncLevel.LIVE -> GvplIcons.Check
         CloudSyncLevel.ERROR -> GvplIcons.AlertTriangle
-        CloudSyncLevel.CACHE, CloudSyncLevel.PENDING, CloudSyncLevel.SYNCING -> GvplIcons.ClockPending
+        CloudSyncLevel.CACHE, CloudSyncLevel.PARTIAL, CloudSyncLevel.PENDING, CloudSyncLevel.SYNCING -> GvplIcons.ClockPending
     }
 
     val activeStageWorkloads = remember(kpis.stageWorkloads) {

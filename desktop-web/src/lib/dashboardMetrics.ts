@@ -19,7 +19,7 @@ import {
   parsePackingBatches,
 } from './salesHelpers';
 
-export type CloudSyncLevel = 'LIVE' | 'SYNCING' | 'CACHE' | 'PENDING' | 'ERROR';
+export type CloudSyncLevel = 'LIVE' | 'SYNCING' | 'CACHE' | 'PARTIAL' | 'PENDING' | 'ERROR';
 
 export interface CloudSyncBadgeState {
   level: CloudSyncLevel;
@@ -174,13 +174,31 @@ export function resolveCloudSyncBadge(params: {
   fromCacheCount: number;
   syncStatus: 'SYNCING' | 'LIVE' | 'ERROR';
   lastServerSyncAt?: string | null;
+  isDeviceOffline?: boolean;
+  offlineGraceElapsed?: boolean;
+  totalCollections?: number;
 }): CloudSyncBadgeState {
-  if (params.syncErrorsCount > 0 || params.syncStatus === 'ERROR') {
-    const n = Math.max(1, params.syncErrorsCount);
+  const totalCols = params.totalCollections ?? 34;
+  if (params.syncErrorsCount >= totalCols && params.syncErrorsCount > 0) {
     return {
       level: 'ERROR',
       label: `SYNC ERROR (${params.syncErrorsCount})`,
-      detail: `${n} collection${n > 1 ? 's' : ''} failed to sync`,
+      detail: `All ${params.syncErrorsCount} collections failed to sync`,
+    };
+  }
+  if (params.isDeviceOffline && params.offlineGraceElapsed) {
+    return {
+      level: 'CACHE',
+      label: 'OFFLINE CACHE',
+      detail: 'No internet connection — auto-reconnecting when online',
+    };
+  }
+  if (params.syncErrorsCount > 0 || params.syncStatus === 'ERROR') {
+    const n = Math.max(1, params.syncErrorsCount);
+    return {
+      level: 'PARTIAL',
+      label: `PARTIAL SYNC (${n})`,
+      detail: `${n} of ${totalCols} collection${n > 1 ? 's' : ''} reported an issue; others remain live`,
     };
   }
   if (params.pendingSyncCount > 0) {
@@ -190,14 +208,14 @@ export function resolveCloudSyncBadge(params: {
       detail: `${params.pendingSyncCount} pending offline write${params.pendingSyncCount > 1 ? 's' : ''}`,
     };
   }
-  if (params.fromCacheCount > 0) {
+  if (params.fromCacheCount >= totalCols && params.offlineGraceElapsed && !params.lastServerSyncAt) {
     return {
       level: 'CACHE',
-      label: `OFFLINE CACHE (${params.fromCacheCount})`,
-      detail: `Showing cached data for ${params.fromCacheCount} collection${params.fromCacheCount > 1 ? 's' : ''}`,
+      label: 'OFFLINE CACHE',
+      detail: 'Showing cached data while waiting for server',
     };
   }
-  if (params.syncStatus !== 'LIVE') {
+  if (params.syncStatus !== 'LIVE' && !params.lastServerSyncAt) {
     return {
       level: 'SYNCING',
       label: 'SYNCING...',

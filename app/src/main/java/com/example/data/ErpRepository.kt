@@ -13,8 +13,11 @@ import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.firestoreSettings
+import com.google.firebase.firestore.persistentCacheSettings
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -60,10 +63,25 @@ data class WorkspaceSession(
     val errorMessage: String? = null
 )
 
+data class CollectionSyncError(
+    val collectionName: String,
+    val code: String,
+    val message: String,
+    val timestamp: String
+)
+
 class ErpRepository(
     private val defaultDb: FirebaseFirestore,
     private val databaseId: String = "ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491"
 ) {
+    init {
+        // Explicitly enable persistent SQLite offline cache once at startup if Firestore hasn't started yet
+        runCatching {
+            defaultDb.firestoreSettings = firestoreSettings {
+                setLocalCacheSettings(persistentCacheSettings {})
+            }
+        }
+    }
 
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -87,6 +105,14 @@ class ErpRepository(
 
     private val _syncErrorDetails = MutableStateFlow<Map<String, String>>(emptyMap())
     val syncErrorDetails: StateFlow<Map<String, String>> = _syncErrorDetails.asStateFlow()
+
+    private val _syncErrorInfo = MutableStateFlow<Map<String, CollectionSyncError>>(emptyMap())
+    val syncErrorInfo: StateFlow<Map<String, CollectionSyncError>> = _syncErrorInfo.asStateFlow()
+
+    private val _reconnectTick = MutableStateFlow(0L)
+    private val forceResyncMutex = Mutex()
+    private val collectionsWithoutUpdatedAt = ConcurrentHashMap.newKeySet<String>()
+    private val updatedAtProbeAttempted = ConcurrentHashMap.newKeySet<String>()
 
     private val _streamEpoch = MutableStateFlow(0L)
     val streamEpoch: StateFlow<Long> = _streamEpoch.asStateFlow()
@@ -149,10 +175,46 @@ class ErpRepository(
         serverExactCounts.clear()
         serverCountRequested.clear()
         liveTailSizeByCollection.clear()
+        collectionsWithoutUpdatedAt.clear()
+        updatedAtProbeAttempted.clear()
         rollupDocExists = false
         _globalRollup.value = null
         _collectionWindowMeta.value = emptyMap()
         _windowRevision.value = emptyMap()
+    }
+
+    private fun recordCollectionError(collectionName: String, error: Throwable) {
+        val fsError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        val codeName = fsError?.code?.name ?: error.javaClass.simpleName
+        val formatted = formatCloudError(
+            error = fsError ?: error,
+            fallback = (fsError ?: error).localizedMessage ?: "Cloud sync error",
+            collectionName = collectionName
+        )
+        _syncErrorDetails.value = _syncErrorDetails.value + (collectionName to formatted)
+        _syncErrorInfo.value = _syncErrorInfo.value + (
+            collectionName to CollectionSyncError(
+                collectionName = collectionName,
+                code = codeName,
+                message = formatted,
+                timestamp = nowSyncTimestamp()
+            )
+            )
+    }
+
+    private fun clearCollectionError(collectionName: String) {
+        if (collectionName in _syncErrorDetails.value) {
+            _syncErrorDetails.value = _syncErrorDetails.value - collectionName
+        }
+        if (collectionName in _syncErrorInfo.value) {
+            _syncErrorInfo.value = _syncErrorInfo.value - collectionName
+        }
+    }
+
+    fun nudgeReconnect() {
+        _reconnectTick.value = _reconnectTick.value + 1L
     }
 
     fun switchFirestore(
@@ -164,6 +226,7 @@ class ErpRepository(
         _activeDatabaseIdFlow.value = CloudSyncParity.normalizeDatabaseId(targetDatabaseId)
         _activeProjectIdFlow.value = target.app.options.projectId.orEmpty()
         _syncErrorDetails.value = emptyMap()
+        _syncErrorInfo.value = emptyMap()
         _fromCacheCollections.value = emptySet()
         _pendingWriteCollections.value = emptyMap()
         clearHyperScaleCaches()
@@ -176,6 +239,7 @@ class ErpRepository(
         _activeDatabaseIdFlow.value = CloudSyncParity.normalizeDatabaseId(databaseId)
         _activeProjectIdFlow.value = defaultDb.app.options.projectId.orEmpty()
         _syncErrorDetails.value = emptyMap()
+        _syncErrorInfo.value = emptyMap()
         _fromCacheCollections.value = emptySet()
         _pendingWriteCollections.value = emptyMap()
         clearHyperScaleCaches()
@@ -376,63 +440,61 @@ class ErpRepository(
         doc: DocumentSnapshot
     ): Pair<T?, Boolean> {
         var hadIssue = false
-        val model: T? = when (clazz) {
-            PurchaseDocRecord::class.java -> {
-                @Suppress("UNCHECKED_CAST")
-                PurchaseDocRecord.fromSnapshot(doc) as T
-            }
-            DispatchRecord::class.java -> {
-                val raw = doc.data
-                if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
-                    hadIssue = true
+        val model: T? = try {
+            when (clazz) {
+                PurchaseDocRecord::class.java -> {
+                    @Suppress("UNCHECKED_CAST")
+                    PurchaseDocRecord.fromSnapshot(doc) as T
                 }
-                @Suppress("UNCHECKED_CAST")
-                DispatchRecord.fromSnapshot(doc) as T
-            }
-            SalesDocRecord::class.java -> {
-                val raw = doc.data
-                if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
-                    hadIssue = true
+                DispatchRecord::class.java -> {
+                    val raw = doc.data
+                    if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
+                        hadIssue = true
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    DispatchRecord.fromSnapshot(doc) as T
                 }
-                @Suppress("UNCHECKED_CAST")
-                SalesDocRecord.fromSnapshot(doc) as T
-            }
-            IbrMtcRecord::class.java -> {
-                val raw = doc.data
-                if (raw != null && (raw["no"] == null || raw["no"] !is String)) {
-                    hadIssue = true
+                SalesDocRecord::class.java -> {
+                    val raw = doc.data
+                    if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
+                        hadIssue = true
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    SalesDocRecord.fromSnapshot(doc) as T
                 }
-                @Suppress("UNCHECKED_CAST")
-                IbrMtcRecord.fromSnapshot(doc) as T
-            }
-            IbrLogRecord::class.java -> {
-                val raw = doc.data
-                if (raw != null && (raw["clientName"] == null || raw["clientName"] !is String)) {
-                    hadIssue = true
+                IbrMtcRecord::class.java -> {
+                    val raw = doc.data
+                    if (raw != null && (raw["no"] == null || raw["no"] !is String)) {
+                        hadIssue = true
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    IbrMtcRecord.fromSnapshot(doc) as T
                 }
-                @Suppress("UNCHECKED_CAST")
-                IbrLogRecord.fromSnapshot(doc) as T
-            }
-            IbrMoveRecord::class.java -> {
-                @Suppress("UNCHECKED_CAST")
-                IbrMoveRecord.fromSnapshot(doc) as T
-            }
-            IbrOrderRecord::class.java -> {
-                @Suppress("UNCHECKED_CAST")
-                IbrOrderRecord.fromSnapshot(doc) as T
-            }
-            else -> {
-                try {
-                    doc.toObject(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                } catch (e: RuntimeException) {
-                    hadIssue = true
-                    android.util.Log.w(
-                        "ErpRepository",
-                        "Skipped malformed doc ${doc.id} in $collectionName: ${e.localizedMessage}"
-                    )
-                    null
+                IbrLogRecord::class.java -> {
+                    val raw = doc.data
+                    if (raw != null && (raw["clientName"] == null || raw["clientName"] !is String)) {
+                        hadIssue = true
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    IbrLogRecord.fromSnapshot(doc) as T
                 }
+                IbrMoveRecord::class.java -> {
+                    @Suppress("UNCHECKED_CAST")
+                    IbrMoveRecord.fromSnapshot(doc) as T
+                }
+                IbrOrderRecord::class.java -> {
+                    @Suppress("UNCHECKED_CAST")
+                    IbrOrderRecord.fromSnapshot(doc) as T
+                }
+                else -> doc.toObject(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
+        } catch (e: RuntimeException) {
+            hadIssue = true
+            android.util.Log.w(
+                "ErpRepository",
+                "Skipped malformed doc ${doc.id} in $collectionName: ${e.localizedMessage}"
+            )
+            null
         }
         return model to hadIssue
     }
@@ -499,98 +561,142 @@ class ErpRepository(
     private fun <T : Any> observeScopedCollection(
         collectionName: String,
         clazz: Class<T>
-    ): Flow<List<T>> = activeDbFlow.flatMapLatest { currentDb ->
-        if (currentDb == null) return@flatMapLatest emptyFlow()
-        flow {
-            val uid = requireUserId()
-            val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
-            val winLimit = HyperScaleLimits.liveWindowLimitFor(collectionName).toLong()
-            val colRef = currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
-                .collection(collectionName)
-            val colQuery: Query = if (HyperScaleLimits.supportsSingleFieldOrderByUpdatedAt(collectionName, hasWhereClause = false)) {
-                colRef.orderBy("updatedAt", Query.Direction.DESCENDING).limit(winLimit)
-            } else {
-                colRef.limit(winLimit)
-            }
-            val revFlow = _windowRevision.map { it[collectionName] ?: 0L }.distinctUntilChanged()
-            emitAll(
-                combine(colQuery.snapshots(MetadataChanges.INCLUDE), revFlow) { snap, _ ->
-                    val pendingDocs = snap.documents.count { it.metadata.hasPendingWrites() }
-                    val pendingForCol = if (pendingDocs > 0) pendingDocs else if (snap.metadata.hasPendingWrites()) 1 else 0
-                    val currPending = _pendingWriteCollections.value
-                    if (pendingForCol == 0 && collectionName in currPending) {
-                        _pendingWriteCollections.value = currPending - collectionName
-                    } else if (pendingForCol > 0 && currPending[collectionName] != pendingForCol) {
-                        _pendingWriteCollections.value = currPending + (collectionName to pendingForCol)
+    ): Flow<List<T>> = combine(activeDbFlow, _reconnectTick) { currentDb, _ -> currentDb }
+        .flatMapLatest { currentDb ->
+            if (currentDb == null) return@flatMapLatest emptyFlow()
+            flow {
+                val uid = requireUserId()
+                val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
+                val winLimit = HyperScaleLimits.liveWindowLimitFor(collectionName).toLong()
+                val colRef = currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                    .collection(collectionName)
+                val revFlow = _windowRevision.map { it[collectionName] ?: 0L }.distinctUntilChanged()
+
+                var retryDelayMs = 2000L
+                while (auth.currentUser?.uid == uid) {
+                    val useOrderBy = HyperScaleLimits.supportsSingleFieldOrderByUpdatedAt(
+                        collectionName,
+                        hasWhereClause = false
+                    ) && !collectionsWithoutUpdatedAt.contains(collectionName)
+                    val colQuery: Query = if (useOrderBy) {
+                        colRef.orderBy("updatedAt", Query.Direction.DESCENDING).limit(winLimit)
+                    } else {
+                        colRef.limit(winLimit)
                     }
-                    val isFromCache = snap.metadata.isFromCache
-                    val currCache = _fromCacheCollections.value
-                    if (isFromCache && collectionName !in currCache) {
-                        _fromCacheCollections.value = currCache + collectionName
-                    } else if (!isFromCache && collectionName in currCache) {
-                        _fromCacheCollections.value = currCache - collectionName
-                    }
-                    if (!isFromCache && pendingForCol == 0) {
-                        _lastServerSyncAt.value = nowSyncTimestamp()
-                        if (collectionName in _syncErrorDetails.value) {
-                            _syncErrorDetails.value = _syncErrorDetails.value - collectionName
+
+                    var shouldSwitchToUnordered = false
+                    var encounteredError: Throwable? = null
+                    try {
+                        emitAll(
+                            combine(colQuery.snapshots(MetadataChanges.INCLUDE), revFlow) { snap, _ ->
+                                val pendingDocs = snap.documents.count { it.metadata.hasPendingWrites() }
+                                val pendingForCol = if (pendingDocs > 0) pendingDocs else if (snap.metadata.hasPendingWrites()) 1 else 0
+                                val currPending = _pendingWriteCollections.value
+                                if (pendingForCol == 0 && collectionName in currPending) {
+                                    _pendingWriteCollections.value = currPending - collectionName
+                                } else if (pendingForCol > 0 && currPending[collectionName] != pendingForCol) {
+                                    _pendingWriteCollections.value = currPending + (collectionName to pendingForCol)
+                                }
+                                val isFromCache = snap.metadata.isFromCache
+                                val currCache = _fromCacheCollections.value
+                                if (isFromCache && collectionName !in currCache) {
+                                    _fromCacheCollections.value = currCache + collectionName
+                                } else if (!isFromCache && collectionName in currCache) {
+                                    _fromCacheCollections.value = currCache - collectionName
+                                }
+                                if (!isFromCache && pendingForCol == 0) {
+                                    _lastServerSyncAt.value = nowSyncTimestamp()
+                                    clearCollectionError(collectionName)
+                                    retryDelayMs = 2000L
+                                }
+
+                                // Detect legacy collections whose documents lack updatedAt (Firestore orderBy omits them silently)
+                                if (useOrderBy && snap.documents.isEmpty() && !isFromCache && updatedAtProbeAttempted.add(collectionName)) {
+                                    val probe = runCatching { colRef.limit(1).get().await() }.getOrNull()
+                                    if (probe != null && !probe.isEmpty) {
+                                        if (collectionsWithoutUpdatedAt.add(collectionName)) {
+                                            nudgeReconnect()
+                                        }
+                                    }
+                                }
+
+                                var badCount = 0
+                                val livePairs = snap.documents.mapNotNull { doc ->
+                                    val (model, bad) = decodeCollectionDoc(collectionName, clazz, doc)
+                                    if (bad) badCount += 1
+                                    model?.let { doc.id to it }
+                                }
+                                liveTailSizeByCollection[collectionName] = livePairs.size
+                                val existingPaged = pagedHistoryByCollection[collectionName].orEmpty()
+                                if (existingPaged.isEmpty()) {
+                                    cursorDocsByCollection[collectionName] = snap.documents.lastOrNull()
+                                    hasMoreByCollection[collectionName] = snap.documents.size >= winLimit
+                                }
+
+                                if (snap.documents.size >= winLimit && serverCountRequested.add(collectionName)) {
+                                    runCatching {
+                                        val agg = colRef.count().get(AggregateSource.SERVER).await()
+                                        serverExactCounts[collectionName] = agg.count
+                                    }
+                                }
+
+                                val currMap = _sanitizedDocCounts.value
+                                if (badCount == 0 && collectionName in currMap) {
+                                    _sanitizedDocCounts.value = currMap - collectionName
+                                } else if (badCount > 0 && currMap[collectionName] != badCount) {
+                                    _sanitizedDocCounts.value = currMap + (collectionName to badCount)
+                                }
+
+                                @Suppress("UNCHECKED_CAST")
+                                val pagedTyped = existingPaged.mapNotNull { (id, rawObj) ->
+                                    if (clazz.isInstance(rawObj)) id to (rawObj as T) else null
+                                }
+                                val (mergedPairs, capped) = HyperScaleEngine.mergeBoundedWindow(
+                                    liveTail = livePairs,
+                                    pagedHistory = pagedTyped,
+                                    idOf = { it.first },
+                                    maxInMemory = HyperScaleLimits.MAX_IN_MEMORY_ROWS_PER_COLLECTION
+                                )
+                                refreshCollectionWindowMeta(collectionName, mergedPairs.size, capped)
+                                mergedPairs.map { it.second }
+                            }
+                                .flowOn(Dispatchers.Default)
+                                .catch { error ->
+                                    val fsError = generateSequence(error) { it.cause }
+                                        .filterIsInstance<FirebaseFirestoreException>()
+                                        .firstOrNull()
+                                    if (fsError == null && error is CancellationException) throw error
+                                    encounteredError = fsError ?: error
+                                    val toLog = fsError ?: (error as? Exception)
+                                    if (toLog != null && auth.currentUser?.uid == uid) {
+                                        recordCollectionError(collectionName, toLog)
+                                        handleFirestoreError(toLog, OperationType.LIST, path)
+                                    }
+                                }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        encounteredError = e
+                        if (auth.currentUser?.uid == uid) {
+                            recordCollectionError(collectionName, e)
+                            handleFirestoreError(e, OperationType.LIST, path)
                         }
                     }
-                    var badCount = 0
-                    val livePairs = snap.documents.mapNotNull { doc ->
-                        val (model, bad) = decodeCollectionDoc(collectionName, clazz, doc)
-                        if (bad) badCount += 1
-                        model?.let { doc.id to it }
-                    }
-                    liveTailSizeByCollection[collectionName] = livePairs.size
-                    val existingPaged = pagedHistoryByCollection[collectionName].orEmpty()
-                    if (existingPaged.isEmpty()) {
-                        cursorDocsByCollection[collectionName] = snap.documents.lastOrNull()
-                        hasMoreByCollection[collectionName] = snap.documents.size >= winLimit
-                    }
 
-                    if (snap.documents.size >= winLimit && serverCountRequested.add(collectionName)) {
-                        runCatching {
-                            val agg = colRef.count().get(AggregateSource.SERVER).await()
-                            serverExactCounts[collectionName] = agg.count
-                        }
+                    if (shouldSwitchToUnordered || collectionsWithoutUpdatedAt.contains(collectionName)) {
+                        continue
                     }
-
-                    val currMap = _sanitizedDocCounts.value
-                    if (badCount == 0 && collectionName in currMap) {
-                        _sanitizedDocCounts.value = currMap - collectionName
-                    } else if (badCount > 0 && currMap[collectionName] != badCount) {
-                        _sanitizedDocCounts.value = currMap + (collectionName to badCount)
+                    if (encounteredError != null && auth.currentUser?.uid == uid) {
+                        // Exponential backoff without wiping the last valid emitted list
+                        delay(retryDelayMs)
+                        retryDelayMs = (retryDelayMs * 2L).coerceAtMost(30_000L)
+                        continue
                     }
-
-                    @Suppress("UNCHECKED_CAST")
-                    val pagedTyped = existingPaged.mapNotNull { (id, rawObj) ->
-                        if (clazz.isInstance(rawObj)) id to (rawObj as T) else null
-                    }
-                    val (mergedPairs, capped) = HyperScaleEngine.mergeBoundedWindow(
-                        liveTail = livePairs,
-                        pagedHistory = pagedTyped,
-                        idOf = { it.first },
-                        maxInMemory = HyperScaleLimits.MAX_IN_MEMORY_ROWS_PER_COLLECTION
-                    )
-                    refreshCollectionWindowMeta(collectionName, mergedPairs.size, capped)
-                    mergedPairs.map { it.second }
+                    break
                 }
-                    .flowOn(Dispatchers.Default)
-                    .catch { error ->
-                        val fsError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (fsError == null && error is CancellationException) throw error
-                        val toLog = fsError ?: (error as? Exception)
-                        if (toLog != null && auth.currentUser?.uid == uid) {
-                            handleFirestoreError(toLog, OperationType.LIST, path)
-                        }
-                        throw error
-                    }
-            )
+            }
         }
-    }
 
     suspend fun <T : Any> loadMoreCollection(collectionName: String, clazz: Class<T>): Result<Int> {
         val cursor = cursorDocsByCollection[collectionName] ?: return Result.success(0)
@@ -1643,6 +1749,9 @@ class ErpRepository(
 
     suspend fun forceServerResync(isAdmin: Boolean = true, myUid: String? = null): Result<ServerResyncReport> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}/force_resync"
+        if (!forceResyncMutex.tryLock()) {
+            return Result.failure(IllegalStateException("A cloud sync is already in progress."))
+        }
         return try {
             val currentUid = requireUserId()
             val activeDb = activeDbFlow.value
@@ -1707,37 +1816,52 @@ class ErpRepository(
                         succeededCollections += 1
                         refreshedCount += seenIds.size
                         _fromCacheCollections.value = _fromCacheCollections.value - col
+                        clearCollectionError(col)
                     } else if (col == "payroll_records" && !isAdmin) {
                         val res = wsRef.collection(col).whereEqualTo("createdBy", effectiveUid).limit(colLimit).get(Source.SERVER).await()
                         succeededCollections += 1
                         refreshedCount += res.size()
                         _fromCacheCollections.value = _fromCacheCollections.value - col
+                        clearCollectionError(col)
                     } else {
                         val baseRef = wsRef.collection(col)
-                        val boundedQ = if (HyperScaleLimits.supportsSingleFieldOrderByUpdatedAt(col, hasWhereClause = false)) {
-                            baseRef.orderBy("updatedAt", Query.Direction.DESCENDING).limit(colLimit)
+                        val useOrderBy = HyperScaleLimits.supportsSingleFieldOrderByUpdatedAt(col, hasWhereClause = false) &&
+                            !collectionsWithoutUpdatedAt.contains(col)
+                        var res = if (useOrderBy) {
+                            baseRef.orderBy("updatedAt", Query.Direction.DESCENDING).limit(colLimit).get(Source.SERVER).await()
                         } else {
-                            baseRef.limit(colLimit)
+                            baseRef.limit(colLimit).get(Source.SERVER).await()
                         }
-                        val res = boundedQ.get(Source.SERVER).await()
+                        if (useOrderBy && res.isEmpty) {
+                            val fallbackRes = baseRef.limit(colLimit).get(Source.SERVER).await()
+                            if (!fallbackRes.isEmpty) {
+                                collectionsWithoutUpdatedAt.add(col)
+                                res = fallbackRes
+                            }
+                        }
                         succeededCollections += 1
                         refreshedCount += res.size()
                         _fromCacheCollections.value = _fromCacheCollections.value - col
+                        clearCollectionError(col)
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    failedCollections[col] = formatCloudError(
-                        error = e,
-                        fallback = e.localizedMessage ?: "Server fetch failed",
-                        collectionName = col
-                    )
+                    recordCollectionError(col, e)
+                    failedCollections[col] = _syncErrorDetails.value[col]
+                        ?: formatCloudError(
+                            error = e,
+                            fallback = e.localizedMessage ?: "Server fetch failed",
+                            collectionName = col
+                        )
                 }
             }
-            _syncErrorDetails.value = failedCollections
             val ts = nowSyncTimestamp()
             if (succeededCollections > 0) {
                 _lastServerSyncAt.value = ts
+            }
+            if (collectionsWithoutUpdatedAt.isNotEmpty()) {
+                nudgeReconnect()
             }
             val report = ServerResyncReport(
                 totalDocs = refreshedCount,
@@ -1761,6 +1885,7 @@ class ErpRepository(
             Result.failure(e)
         } finally {
             _isForceSyncing.value = false
+            forceResyncMutex.unlock()
         }
     }
 

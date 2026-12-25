@@ -8,6 +8,7 @@ enum class CloudSyncLevel {
     LIVE,
     SYNCING,
     CACHE,
+    PARTIAL,
     PENDING,
     ERROR
 }
@@ -149,32 +150,50 @@ object DashboardMetrics {
         pendingSyncCount: Int,
         fromCacheCount: Int,
         isForceSyncing: Boolean,
-        lastServerSyncAt: String?
+        lastServerSyncAt: String?,
+        isDeviceOffline: Boolean = false,
+        offlineGraceElapsed: Boolean = false,
+        totalCollections: Int = 34
     ): CloudSyncBadgeState = when {
-        syncErrorsCount > 0 -> CloudSyncBadgeState(
+        isForceSyncing -> CloudSyncBadgeState(
+            level = CloudSyncLevel.SYNCING,
+            label = "Syncing",
+            detail = "Verifying collections with Cloud Server"
+        )
+        syncErrorsCount >= totalCollections && syncErrorsCount > 0 -> CloudSyncBadgeState(
             level = CloudSyncLevel.ERROR,
-            label = "SYNC ERROR ($syncErrorsCount)",
-            detail = "$syncErrorsCount collection${if (syncErrorsCount > 1) "s" else ""} failed to sync"
+            label = "Sync Err ($syncErrorsCount)",
+            detail = "All $syncErrorsCount collections failed to sync"
+        )
+        isDeviceOffline && offlineGraceElapsed -> CloudSyncBadgeState(
+            level = CloudSyncLevel.CACHE,
+            label = "Offline Cache",
+            detail = "No internet connection — auto-reconnecting when online"
+        )
+        syncErrorsCount > 0 -> CloudSyncBadgeState(
+            level = CloudSyncLevel.PARTIAL,
+            label = "Partial Sync ($syncErrorsCount)",
+            detail = "$syncErrorsCount of $totalCollections collections reported an issue; others remain live"
         )
         pendingSyncCount > 0 -> CloudSyncBadgeState(
             level = CloudSyncLevel.PENDING,
-            label = "SYNCING ($pendingSyncCount)",
+            label = "Sync ($pendingSyncCount)",
             detail = "$pendingSyncCount pending offline write${if (pendingSyncCount > 1) "s" else ""}"
         )
-        fromCacheCount > 0 -> CloudSyncBadgeState(
+        fromCacheCount >= totalCollections && offlineGraceElapsed && lastServerSyncAt.isNullOrBlank() -> CloudSyncBadgeState(
             level = CloudSyncLevel.CACHE,
-            label = "OFFLINE CACHE ($fromCacheCount)",
-            detail = "Showing cached data for $fromCacheCount collection${if (fromCacheCount > 1) "s" else ""}"
+            label = "Offline Cache",
+            detail = "Showing cached data while waiting for server"
         )
-        isForceSyncing || lastServerSyncAt.isNullOrBlank() -> CloudSyncBadgeState(
+        lastServerSyncAt.isNullOrBlank() -> CloudSyncBadgeState(
             level = CloudSyncLevel.SYNCING,
-            label = "SYNCING...",
+            label = "Syncing",
             detail = "Connecting to Cloud Firestore"
         )
         else -> CloudSyncBadgeState(
             level = CloudSyncLevel.LIVE,
-            label = "CLOUD SYNCED",
-            detail = "Last server sync: $lastServerSyncAt"
+            label = "Synced",
+            detail = "Live server sync: $lastServerSyncAt"
         )
     }
 

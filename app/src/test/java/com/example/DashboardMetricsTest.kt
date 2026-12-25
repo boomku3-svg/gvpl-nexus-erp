@@ -283,9 +283,11 @@ class DashboardMetricsTest {
 
     @Test
     fun cloudSyncBadgeReflectsErrorsPendingCacheAndLive() {
-        assertEquals(CloudSyncLevel.ERROR, DashboardMetrics.resolveCloudSyncBadge(2, 1, 1, false, "10:00").level)
+        assertEquals(CloudSyncLevel.PARTIAL, DashboardMetrics.resolveCloudSyncBadge(2, 1, 1, false, "10:00").level)
+        assertEquals(CloudSyncLevel.ERROR, DashboardMetrics.resolveCloudSyncBadge(34, 0, 0, false, "10:00").level)
+        assertEquals(CloudSyncLevel.CACHE, DashboardMetrics.resolveCloudSyncBadge(0, 0, 0, false, "10:00", isDeviceOffline = true, offlineGraceElapsed = true).level)
         assertEquals(CloudSyncLevel.PENDING, DashboardMetrics.resolveCloudSyncBadge(0, 3, 1, false, "10:00").level)
-        assertEquals(CloudSyncLevel.CACHE, DashboardMetrics.resolveCloudSyncBadge(0, 0, 2, false, "10:00").level)
+        assertEquals(CloudSyncLevel.LIVE, DashboardMetrics.resolveCloudSyncBadge(0, 0, 2, false, "10:00").level)
         assertEquals(CloudSyncLevel.SYNCING, DashboardMetrics.resolveCloudSyncBadge(0, 0, 0, false, null).level)
         assertEquals(CloudSyncLevel.LIVE, DashboardMetrics.resolveCloudSyncBadge(0, 0, 0, false, "10:05").level)
     }
