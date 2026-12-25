@@ -58,6 +58,7 @@ import com.example.ui.components.ErpFormatters
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
+import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.MetricPill
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
@@ -93,6 +94,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val windowMetaMap by viewModel.collectionWindowMeta.collectAsStateWithLifecycle()
     val canWritePurchase = remember(session) { viewModel.canCurrentUserWrite("Purchase") }
     val canModifyPurchase = remember(session) { viewModel.canCurrentUserModify("Purchase") }
     val canDeletePurchase = remember(session) { viewModel.canCurrentUserDelete("Purchase") }
@@ -1046,6 +1048,14 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                     }
                 }
             }
+        }
+        item(key = "cloud_footer_purchase_orders") {
+            CloudWindowFooterBar(
+                collectionName = "purchase_orders",
+                meta = windowMetaMap["purchase_orders"],
+                onLoadMore = { viewModel.loadMoreCollection("purchase_orders") },
+                onSearchCloud = { viewModel.searchCloudHistory("purchase_orders", it) }
+            )
         }
     }
 

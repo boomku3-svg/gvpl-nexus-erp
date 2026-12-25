@@ -136,6 +136,9 @@ export const ProductionView: React.FC = () => {
     navigateToIbr,
     confirmAction,
     notify,
+    collectionWindowMeta,
+    loadMoreCollection,
+    searchCollectionHistory,
   } = useErp();
 
   const prodRbac = useMemo(
@@ -1045,6 +1048,9 @@ export const ProductionView: React.FC = () => {
           <DataGrid
             rows={filteredSopPrcs}
             columns={sopCols}
+            windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.PRCS]}
+            onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.PRCS)}
+            onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.PRCS, q)}
             addLabel={prodRbac.canWriteProduction ? 'New PRC' : undefined}
             onAdd={prodRbac.canWriteProduction ? () => openCreatePrc() : undefined}
             onExport={(f) =>
@@ -1693,6 +1699,9 @@ export const ProductionView: React.FC = () => {
           <DataGrid
             rows={filteredOutsource}
             columns={outsourceCols}
+            windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS]}
+            onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS)}
+            onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, q)}
             addLabel={prodRbac.canWriteProduction ? 'Add Challan' : undefined}
             onAdd={
               prodRbac.canWriteProduction

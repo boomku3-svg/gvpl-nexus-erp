@@ -44,6 +44,7 @@ import com.example.data.MachineDowntimeRecord
 import com.example.data.OperationsLogEngine
 import com.example.data.ShiftAttendanceRecord
 import com.example.services.PrintAndExportService
+import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpTextField
@@ -87,6 +88,7 @@ fun OperationsLogScreen(
     val session by viewModel.session.collectAsStateWithLifecycle()
     val companyInfo by viewModel.companyInfo.collectAsStateWithLifecycle()
     val payrollRecords by viewModel.payrollRecords.collectAsStateWithLifecycle()
+    val windowMetaMap by viewModel.collectionWindowMeta.collectAsStateWithLifecycle()
 
     val canWriteAtt = viewModel.canCurrentUserWriteAttendance()
     val canModifyAtt = viewModel.canCurrentUserModifyAttendance()
@@ -433,6 +435,14 @@ fun OperationsLogScreen(
                         }
                     }
                 }
+                item(key = "cloud_footer_shift_attendance") {
+                    CloudWindowFooterBar(
+                        collectionName = "shift_attendance",
+                        meta = windowMetaMap["shift_attendance"],
+                        onLoadMore = { viewModel.loadMoreCollection("shift_attendance") },
+                        onSearchCloud = { viewModel.searchCloudHistory("shift_attendance", it) }
+                    )
+                }
             }
 
             "PAYROLL" -> {
@@ -639,6 +649,14 @@ fun OperationsLogScreen(
                         }
                     }
                 }
+                item(key = "cloud_footer_machine_downtime") {
+                    CloudWindowFooterBar(
+                        collectionName = "machine_downtime",
+                        meta = windowMetaMap["machine_downtime"],
+                        onLoadMore = { viewModel.loadMoreCollection("machine_downtime") },
+                        onSearchCloud = { viewModel.searchCloudHistory("machine_downtime", it) }
+                    )
+                }
             }
 
             "AUDIT" -> {
@@ -806,6 +824,14 @@ fun OperationsLogScreen(
                             if (log.docRef.isNotBlank()) KeyValueLine("Document Ref", log.docRef, isMono = true)
                         }
                     }
+                }
+                item(key = "cloud_footer_audit_logs") {
+                    CloudWindowFooterBar(
+                        collectionName = "audit_logs",
+                        meta = windowMetaMap["audit_logs"],
+                        onLoadMore = { viewModel.loadMoreCollection("audit_logs") },
+                        onSearchCloud = { viewModel.searchCloudHistory("audit_logs", it) }
+                    )
                 }
             }
         }

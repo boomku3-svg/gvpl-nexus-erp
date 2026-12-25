@@ -59,6 +59,7 @@ import com.example.services.PrintAndExportService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
@@ -144,6 +145,7 @@ fun ProductionScreen(
     val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val allDispatches by viewModel.allDispatches.collectAsStateWithLifecycle()
     val vendorRates by viewModel.vendorRates.collectAsStateWithLifecycle()
+    val windowMetaMap by viewModel.collectionWindowMeta.collectAsStateWithLifecycle()
 
     val prodRbac = remember(session) {
         ProductionValidation.buildRbacCapabilities(
@@ -863,6 +865,14 @@ fun ProductionScreen(
                             }
                         }
                     }
+                    item(key = "cloud_footer_prcs") {
+                        CloudWindowFooterBar(
+                            collectionName = "prcs",
+                            meta = windowMetaMap["prcs"],
+                            onLoadMore = { viewModel.loadMoreCollection("prcs") },
+                            onSearchCloud = { viewModel.searchCloudHistory("prcs", it) }
+                        )
+                    }
                 }
             }
 
@@ -1397,6 +1407,14 @@ fun ProductionScreen(
                                 }
                             }
                         }
+                    }
+                    item(key = "cloud_footer_outsource_challans") {
+                        CloudWindowFooterBar(
+                            collectionName = "outsource_challans",
+                            meta = windowMetaMap["outsource_challans"],
+                            onLoadMore = { viewModel.loadMoreCollection("outsource_challans") },
+                            onSearchCloud = { viewModel.searchCloudHistory("outsource_challans", it) }
+                        )
                     }
                 }
             }

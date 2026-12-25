@@ -190,6 +190,8 @@ import com.example.data.IbrOrderRecord
 import com.example.data.IbrPrefillDraft
 import com.example.data.IbrRemarkItem
 import com.example.data.IbrSubTab
+import com.example.data.CollectionWindowMeta
+import com.example.data.ErpRollupRecord
 import com.example.data.ValveSerialRecord
 import com.example.data.WorkspaceSession
 import com.example.data.toCreateMap
@@ -199,6 +201,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -212,6 +215,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -524,6 +528,88 @@ class ErpViewModel(
                     val msg = "Local cache reset FAILED: ${err.localizedMessage ?: "Close & reopen app, then retry"}"
                     _streamError.value = msg
                     showMessage(msg)
+                }
+            )
+        }
+    }
+
+    val globalRollup: StateFlow<ErpRollupRecord?> = repository.observeGlobalRollup()
+        .catch { emit(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val collectionWindowMeta: StateFlow<Map<String, CollectionWindowMeta>> = repository.collectionWindowMeta
+
+    private fun classForCollection(collectionName: String): Class<out Any>? = when (collectionName) {
+        "config_masters" -> ConfigMasterRecord::class.java
+        "employees" -> EmployeeRecord::class.java
+        "parties" -> PartyRecord::class.java
+        "items" -> ItemRecord::class.java
+        "purchase_orders" -> PurchaseDocRecord::class.java
+        "store_transactions" -> StoreTxnRecord::class.java
+        "prcs" -> PrcRecord::class.java
+        "process_logs" -> ProcessLogRecord::class.java
+        "outsource_challans" -> OutsourceChallanRecord::class.java
+        "qc_records" -> QcRecord::class.java
+        "sales_docs" -> SalesDocRecord::class.java
+        "dispatches" -> DispatchRecord::class.java
+        "shift_attendance" -> ShiftAttendanceRecord::class.java
+        "machine_downtime" -> MachineDowntimeRecord::class.java
+        "audit_logs" -> AuditLogRecord::class.java
+        "finance_vouchers" -> FinanceVoucherRecord::class.java
+        "valve_serials" -> ValveSerialRecord::class.java
+        "bom_definitions" -> BomDefinitionRecord::class.java
+        "capa_records" -> CapaRecord::class.java
+        "vendor_rates" -> VendorRateRecord::class.java
+        "factory_expenses" -> FactoryExpenseRecord::class.java
+        "payroll_records" -> PayrollRecord::class.java
+        "gate_and_audit_records" -> GateAndAuditRecord::class.java
+        "tooling_assets" -> ToolingAssetRecord::class.java
+        "qa_compliance_records" -> QaComplianceRecord::class.java
+        "crm_and_service_records" -> CrmServiceRecord::class.java
+        "banking_compliance_records" -> BankingComplianceRecord::class.java
+        "ibr_mtcs" -> IbrMtcRecord::class.java
+        "ibr_logs" -> IbrLogRecord::class.java
+        "ibr_moves" -> IbrMoveRecord::class.java
+        "ibr_orders" -> IbrOrderRecord::class.java
+        else -> null
+    }
+
+    fun loadMoreCollection(collectionName: String) {
+        val clazz = classForCollection(collectionName) ?: return
+        viewModelScope.launch {
+            repository.loadMoreCollection(collectionName, clazz).fold(
+                onSuccess = { loaded ->
+                    if (loaded == 0) {
+                        showMessage("Reached end of cloud archive for $collectionName")
+                    } else {
+                        showMessage("Loaded +$loaded older records from cloud ($collectionName)")
+                    }
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Failed loading older $collectionName rows"))
+                }
+            )
+        }
+    }
+
+    fun searchCloudHistory(collectionName: String, queryText: String) {
+        val clean = queryText.trim()
+        if (clean.length < 2) {
+            showMessage("Enter at least 2 characters to search Cloud Archive")
+            return
+        }
+        val clazz = classForCollection(collectionName) ?: return
+        viewModelScope.launch {
+            repository.searchCollectionHistory(collectionName, clazz, clean).fold(
+                onSuccess = { found ->
+                    if (found.isEmpty()) {
+                        showMessage("No additional archive records matched \"$clean\"")
+                    } else {
+                        showMessage("Cloud Archive loaded ${found.size} matching record(s) for \"$clean\"")
+                    }
+                },
+                onFailure = { err ->
+                    showMessage(repository.formatCloudError(err, "Cloud search failed for $collectionName"))
                 }
             )
         }
@@ -911,6 +997,7 @@ class ErpViewModel(
     val allMachineDowntime: StateFlow<List<MachineDowntimeRecord>> = repository.observeMachineDowntime().safeListState().filterNotPending("machine_downtime") { it.id }
     val auditLogs: StateFlow<List<AuditLogRecord>> = repository.observeAuditLogs()
         .map { OperationsLogEngine.sortAuditLogsNewestFirst(it) }
+        .flowOn(Dispatchers.Default)
         .safeListState()
 
     val storageActivityFeed: StateFlow<List<StorageActivityEntry>> = combine(
@@ -1077,7 +1164,9 @@ class ErpViewModel(
     ): StateFlow<List<T>> = combine(this, selectedFinancialYear, legacyFlags) { list, fy, flags ->
         if (flags.legacyAllYearsUnfiltered) list
         else list.filter { keepPredicate(it) || FinancialYearHelper.belongsToFy(fy, docNoOf(it), dateOf(it)) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     // Financial Year scoped transactional views (Masters & live stockQty remain persistent across all years)
     val purchaseDocs: StateFlow<List<PurchaseDocRecord>> = allPurchaseDocs.filterByFy({ it.docNo }, { it.docDate })
@@ -1140,7 +1229,9 @@ class ErpViewModel(
             att.forEach { add(null to it.attendanceDate) }
         }
         FinancialYearHelper.buildAvailableFys(pairs, ws?.financialYear)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ErpConstants.FINANCIAL_YEARS)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ErpConstants.FINANCIAL_YEARS)
 
     private val _lowStockMultiplier = MutableStateFlow(1.0f)
     fun setLowStockMultiplier(value: Float) {
@@ -1231,7 +1322,9 @@ class ErpViewModel(
             isAdmin = c.isAdmin,
             lowStockMultiplier = c.lowStockMultiplier
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val smartAlerts: StateFlow<List<ErpSmartAlert>> = combine(
         allSmartAlerts,
@@ -1242,7 +1335,9 @@ class ErpViewModel(
         val effectiveMap = if (_alertTriageLoadedForUid == uid) triageMap else repository.loadAlertTriageMap(uid)
         val nowMs = System.currentTimeMillis()
         alerts.filter { !SmartAlertsEngine.isTriaged(effectiveMap[it.id], nowMs) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     fun acknowledgeAlert(alertId: String) {
         val uid = _session.value.member?.uid.orEmpty()
@@ -1387,7 +1482,9 @@ class ErpViewModel(
                 )
             }
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardKpis())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DashboardKpis())
 
     // AI Settings, Dual-Key Resolution, Integrity & Auto-Fix
     val aiSettings: StateFlow<AiSettingsState> = aiRepository.settingsFlow

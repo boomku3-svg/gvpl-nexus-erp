@@ -1,9 +1,10 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
   ChevronLeft,
   ChevronRight,
+  Database,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -21,6 +22,8 @@ import {
   recommendedDownloadForPlatform,
   type DesktopReleaseManifest,
 } from '../lib/updater';
+import { filterProjectedRowsInWorker } from '../lib/erpWorkerClient';
+import { formatCompactScaleCount, type CollectionWindowMeta } from '../lib/hyperScaleEngine';
 
 export function statusTone(status: string): string {
   const s = (status || '').toUpperCase();
@@ -258,6 +261,9 @@ export function DataGrid<T extends { id: string }>({
   renderActions,
   emptyTitle = 'No records found',
   emptyHint = 'Create a new entry or adjust your filters.',
+  windowMeta,
+  onLoadMoreFromCloud,
+  onSearchCloudHistory,
 }: {
   rows: T[];
   columns: ColumnDef<T>[];
@@ -269,37 +275,61 @@ export function DataGrid<T extends { id: string }>({
   renderActions?: (row: T) => React.ReactNode;
   emptyTitle?: string;
   emptyHint?: string;
+  windowMeta?: CollectionWindowMeta;
+  onLoadMoreFromCloud?: () => void | Promise<unknown>;
+  onSearchCloudHistory?: (q: string) => void | Promise<unknown>;
 }) {
   const [globalSearch, setGlobalSearch] = useState('');
   const [colFilters, setColFilters] = useState<Record<string, string>>({});
   const [pageSize, setPageSize] = useState(25);
   const [page, setPage] = useState(1);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [isFiltering, setIsFiltering] = useState(false);
 
   const deferredGlobalSearch = useDeferredValue(globalSearch);
   const deferredColFilters = useDeferredValue(colFilters);
 
-  const filtered = useMemo(() => {
-    const g = deferredGlobalSearch.trim().toLowerCase();
-    const activeColFilters = Object.entries(deferredColFilters)
-      .map(([key, val]) => ({
-        col: columns.find((c) => c.key === key),
-        q: val.trim().toLowerCase(),
-      }))
-      .filter((entry): entry is { col: ColumnDef<T>; q: string } => Boolean(entry.col && entry.q));
+  const projectedRows = useMemo(
+    () =>
+      rows.map((row) => {
+        const colValues: Record<string, string> = {};
+        const blobParts: string[] = [];
+        for (let i = 0; i < columns.length; i++) {
+          const c = columns[i];
+          const val = String(c.accessor(row) ?? '').toLowerCase();
+          colValues[c.key] = val;
+          blobParts.push(val);
+        }
+        return { id: row.id, searchBlob: blobParts.join('\u0001'), colValues };
+      }),
+    [rows, columns]
+  );
 
-    if (!g && activeColFilters.length === 0) return rows;
+  const [filtered, setFiltered] = useState<T[]>(rows);
+  const filterSeqRef = useRef(0);
 
-    return rows.filter((row) => {
-      if (g) {
-        const anyMatch = columns.some((c) => String(c.accessor(row) ?? '').toLowerCase().includes(g));
-        if (!anyMatch) return false;
-      }
-      for (const { col, q } of activeColFilters) {
-        if (!String(col.accessor(row) ?? '').toLowerCase().includes(q)) return false;
-      }
-      return true;
-    });
-  }, [rows, columns, deferredGlobalSearch, deferredColFilters]);
+  useEffect(() => {
+    const g = deferredGlobalSearch.trim();
+    const hasColFilter = Object.values(deferredColFilters).some((v) => v.trim().length > 0);
+    if (!g && !hasColFilter) {
+      filterSeqRef.current += 1;
+      setIsFiltering(false);
+      setFiltered(rows);
+      return;
+    }
+    const seq = ++filterSeqRef.current;
+    setIsFiltering(true);
+    void filterProjectedRowsInWorker(projectedRows, g, deferredColFilters)
+      .then((matchedIndices) => {
+        if (seq !== filterSeqRef.current) return;
+        setFiltered(matchedIndices.map((idx) => rows[idx]).filter((r): r is T => Boolean(r)));
+        setIsFiltering(false);
+      })
+      .catch(() => {
+        if (seq !== filterSeqRef.current) return;
+        setIsFiltering(false);
+      });
+  }, [rows, projectedRows, deferredGlobalSearch, deferredColFilters]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -310,22 +340,39 @@ export function DataGrid<T extends { id: string }>({
 
   useEffect(() => {
     setPage(1);
+    setScrollTop(0);
   }, [deferredGlobalSearch, deferredColFilters, pageSize]);
 
   const startIdx = filtered.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endIdx = Math.min(safePage * pageSize, filtered.length);
 
+  // Viewport virtualization engages automatically whenever current page exceeds 60 rows
+  const shouldVirtualize = paged.length > 60;
+  const ROW_HEIGHT_PX = 42;
+  const OVERSCAN_ROWS = 8;
+  const VIEWPORT_PX = 560;
+  const startVis = shouldVirtualize ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS) : 0;
+  const endVis = shouldVirtualize
+    ? Math.min(paged.length, Math.ceil((scrollTop + VIEWPORT_PX) / ROW_HEIGHT_PX) + OVERSCAN_ROWS)
+    : paged.length;
+  const visiblePaged = useMemo(
+    () => (shouldVirtualize ? paged.slice(startVis, endVis) : paged),
+    [shouldVirtualize, paged, startVis, endVis]
+  );
+  const colSpanCount = columns.length + (renderActions ? 2 : 1);
+
   return (
     <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-hidden">
-      {/* ERP Toolbar matching reference screenshots */}
+      {/* ERP Toolbar */}
       <div className="p-3 border-b border-[var(--gvpl-border)] flex flex-wrap items-center justify-between gap-2 bg-[var(--gvpl-card)]">
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={pageSize}
             onChange={(e) => setPageSize(Number(e.target.value))}
+            aria-label="Rows per page"
             className="px-2.5 py-1.5 text-xs font-medium rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
           >
-            {[10, 25, 50, 100].map((n) => (
+            {[10, 25, 50, 100, 250, 500].map((n) => (
               <option key={n} value={n}>
                 Show {n} rows
               </option>
@@ -351,6 +398,16 @@ export function DataGrid<T extends { id: string }>({
               Refresh
             </button>
           )}
+          {windowMeta && windowMeta.totalServerCount != null && (
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] tabular-nums"
+              title="Bounded active memory window vs total cloud documents"
+            >
+              <Database className="w-3 h-3 text-[var(--gvpl-accent)]" />
+              Cloud Total: {formatCompactScaleCount(windowMeta.totalServerCount)}
+              {windowMeta.memoryCapped ? ' • LRU Window' : ''}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -364,6 +421,22 @@ export function DataGrid<T extends { id: string }>({
               className="pl-8 pr-3 py-1.5 w-52 sm:w-64 text-xs rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:outline-none focus:border-[var(--gvpl-accent)]"
             />
           </div>
+          {onSearchCloudHistory && globalSearch.trim().length >= 2 && (
+            <button
+              type="button"
+              disabled={Boolean(windowMeta?.isSearchingCloud)}
+              onClick={() => void onSearchCloudHistory(globalSearch.trim())}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-[var(--gvpl-accent)]/50 bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] hover:opacity-90 disabled:opacity-60"
+              title="Query older cloud archive directly from server indexes"
+            >
+              {windowMeta?.isSearchingCloud ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Search className="w-3.5 h-3.5" />
+              )}
+              Cloud Archive
+            </button>
+          )}
           {addLabel && onAdd && (
             <button
               type="button"
@@ -377,10 +450,13 @@ export function DataGrid<T extends { id: string }>({
         </div>
       </div>
 
-      {/* Responsive Table */}
-      <div className="overflow-x-auto">
+      {/* Responsive & Virtualized Table */}
+      <div
+        className={`overflow-x-auto ${shouldVirtualize ? 'max-h-[560px] overflow-y-auto' : ''}`}
+        onScroll={shouldVirtualize ? (e) => setScrollTop(e.currentTarget.scrollTop) : undefined}
+      >
         <table className="w-full text-left border-collapse text-xs">
-          <thead>
+          <thead className={shouldVirtualize ? 'sticky top-0 z-10 shadow-sm' : ''}>
             <tr className="bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
               {renderActions && <th className="py-2.5 px-3 font-semibold whitespace-nowrap w-28">Action</th>}
               <th className="py-2.5 px-2.5 font-semibold w-10 text-center">#</th>
@@ -412,56 +488,94 @@ export function DataGrid<T extends { id: string }>({
             </tr>
           </thead>
           <tbody>
-            {paged.length === 0 ? (
+            {visiblePaged.length === 0 ? (
               <tr>
                 <td
-                  colSpan={columns.length + (renderActions ? 2 : 1)}
+                  colSpan={colSpanCount}
                   className="py-12 text-center text-[var(--gvpl-text-sec)]"
                 >
-                  <div className="font-semibold text-sm text-[var(--gvpl-text)]">{emptyTitle}</div>
+                  <div className="font-semibold text-sm text-[var(--gvpl-text)]">
+                    {isFiltering ? 'Filtering records in background...' : emptyTitle}
+                  </div>
                   <div className="text-xs text-[var(--gvpl-text-meta)] mt-1">{emptyHint}</div>
                 </td>
               </tr>
             ) : (
-              paged.map((row, idx) => (
-                <tr
-                  key={row.id}
-                  onClick={onRowClick ? () => onRowClick(row) : undefined}
-                  className={`border-b border-[var(--gvpl-border)]/70 hover:bg-[var(--gvpl-accent-soft)]/40 transition-colors ${
-                    onRowClick ? 'cursor-pointer' : ''
-                  } ${idx % 2 === 1 ? 'bg-[var(--gvpl-stripe)]' : 'bg-[var(--gvpl-card)]'}`}
-                >
-                  {renderActions && <td className="py-2 px-3 whitespace-nowrap">{renderActions(row)}</td>}
-                  <td className="py-2 px-2.5 text-center text-[var(--gvpl-text-meta)] tabular-nums">
-                    {startIdx + idx}
-                  </td>
-                  {columns.map((c) => (
-                    <td
-                      key={c.key}
-                      className={`py-2 px-3 text-[var(--gvpl-text)] ${c.mono ? 'font-mono text-[11px]' : ''} ${
-                        c.align === 'right' ? 'text-right tabular-nums' : ''
-                      }`}
+              <>
+                {shouldVirtualize && startVis > 0 && (
+                  <tr aria-hidden="true" style={{ height: `${startVis * ROW_HEIGHT_PX}px` }}>
+                    <td colSpan={colSpanCount} className="p-0 border-0" />
+                  </tr>
+                )}
+                {visiblePaged.map((row, localIdx) => {
+                  const actualIdx = startVis + localIdx;
+                  return (
+                    <tr
+                      key={row.id}
+                      onClick={onRowClick ? () => onRowClick(row) : undefined}
+                      className={`border-b border-[var(--gvpl-border)]/70 hover:bg-[var(--gvpl-accent-soft)]/40 transition-colors ${
+                        onRowClick ? 'cursor-pointer' : ''
+                      } ${actualIdx % 2 === 1 ? 'bg-[var(--gvpl-stripe)]' : 'bg-[var(--gvpl-card)]'}`}
                     >
-                      {c.render ? c.render(row) : String(c.accessor(row) ?? '-')}
-                    </td>
-                  ))}
-                </tr>
-              ))
+                      {renderActions && <td className="py-2 px-3 whitespace-nowrap">{renderActions(row)}</td>}
+                      <td className="py-2 px-2.5 text-center text-[var(--gvpl-text-meta)] tabular-nums">
+                        {startIdx + actualIdx}
+                      </td>
+                      {columns.map((c) => (
+                        <td
+                          key={c.key}
+                          className={`py-2 px-3 text-[var(--gvpl-text)] ${c.mono ? 'font-mono text-[11px]' : ''} ${
+                            c.align === 'right' ? 'text-right tabular-nums' : ''
+                          }`}
+                        >
+                          {c.render ? c.render(row) : String(c.accessor(row) ?? '-')}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+                {shouldVirtualize && endVis < paged.length && (
+                  <tr aria-hidden="true" style={{ height: `${(paged.length - endVis) * ROW_HEIGHT_PX}px` }}>
+                    <td colSpan={colSpanCount} className="p-0 border-0" />
+                  </tr>
+                )}
+              </>
             )}
           </tbody>
         </table>
       </div>
 
-      {/* Pagination Footer */}
+      {/* Pagination & Cloud Cursor Footer */}
       <div className="px-3.5 py-2.5 border-t border-[var(--gvpl-border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--gvpl-text-sec)] bg-[var(--gvpl-card)]">
-        <span className="tabular-nums">
-          Showing {startIdx} to {endIdx} of {filtered.length} entries
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="tabular-nums">
+            Showing {startIdx} to {endIdx} of {filtered.length} loaded entries
+            {shouldVirtualize ? ' (virtualized)' : ''}
+          </span>
+          {windowMeta?.hasMore && onLoadMoreFromCloud && (
+            <button
+              type="button"
+              disabled={windowMeta.isLoadingMore}
+              onClick={() => void onLoadMoreFromCloud()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--gvpl-accent)]/50 text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] font-medium hover:opacity-90 disabled:opacity-50"
+            >
+              {windowMeta.isLoadingMore ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Download className="w-3 h-3" />
+              )}
+              {windowMeta.isLoadingMore ? 'Loading...' : 'Load +200 Older'}
+            </button>
+          )}
+        </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={safePage <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            onClick={() => {
+              setPage((p) => Math.max(1, p - 1));
+              setScrollTop(0);
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--gvpl-border)] disabled:opacity-40 hover:border-[var(--gvpl-accent)]"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
@@ -473,7 +587,10 @@ export function DataGrid<T extends { id: string }>({
           <button
             type="button"
             disabled={safePage >= totalPages}
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            onClick={() => {
+              setPage((p) => Math.min(totalPages, p + 1));
+              setScrollTop(0);
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--gvpl-border)] disabled:opacity-40 hover:border-[var(--gvpl-accent)]"
           >
             Next

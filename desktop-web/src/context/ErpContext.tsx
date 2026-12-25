@@ -15,21 +15,37 @@ import {
   collection,
   deleteDoc,
   doc,
+  getCountFromServer,
   getDoc,
   getDocFromServer,
   getDocs,
   getDocsFromServer,
+  increment,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
   type DocumentReference,
   type Firestore,
+  type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
+import {
+  HYPERSCALE_LIMITS,
+  effectiveTotalCount,
+  liveWindowLimitFor,
+  mergeBoundedWindow,
+  supportsSingleFieldOrderByUpdatedAt,
+  type CollectionWindowMeta,
+  type ErpRollupRecord,
+} from '../lib/hyperScaleEngine';
 import {
   GROUP_CHANNELS,
   computeUnreadByThread,
@@ -507,6 +523,10 @@ interface ErpContextValue {
   resetToPrimaryCloudConfig: () => Promise<void>;
   resyncAll: () => Promise<void>;
   clearLocalCacheAndReload: () => Promise<void>;
+  globalRollup: ErpRollupRecord | null;
+  collectionWindowMeta: Record<string, CollectionWindowMeta>;
+  loadMoreCollection: (collectionName: string) => Promise<number>;
+  searchCollectionHistory: (collectionName: string, searchText: string) => Promise<Record<string, unknown>[]>;
   unreadChatCount: number;
   unreadByThread: Record<string, number>;
   markChatThreadRead: (threadKey: string) => void;
@@ -1518,6 +1538,24 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastSyncUiUpdateRef = useRef<number>(0);
   const lastPresenceWriteRef = useRef<number>(0);
   const lastPresenceOnlineRef = useRef<boolean | null>(null);
+  const [globalRollup, setGlobalRollup] = useState<ErpRollupRecord | null>(null);
+  const globalRollupRef = useRef<ErpRollupRecord | null>(null);
+  const rollupDocExistsRef = useRef<boolean>(false);
+  const [collectionWindowMeta, setCollectionWindowMeta] = useState<Record<string, CollectionWindowMeta>>({});
+  const collectionLiveTailRef = useRef<Record<string, Array<{ id: string }>>>({});
+  const collectionPagedHistoryRef = useRef<Record<string, Array<{ id: string }>>>({});
+  const collectionCursorRef = useRef<Record<string, QueryDocumentSnapshot<DocumentData> | null>>({});
+  const collectionHasMoreRef = useRef<Record<string, boolean>>({});
+  const collectionLoadingMoreRef = useRef<Record<string, boolean>>({});
+  const collectionSearchingCloudRef = useRef<Record<string, boolean>>({});
+  const collectionCloudSearchQueryRef = useRef<Record<string, string>>({});
+  const collectionServerCountRef = useRef<Record<string, number>>({});
+  const serverCountRequestedRef = useRef<Set<string>>(new Set());
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const collectionSetterRef = useRef<Record<string, React.Dispatch<React.SetStateAction<any[]>>>>({});
+  const collectionMapperRef = useRef<
+    Record<string, ((id: string, data: Record<string, unknown>) => unknown) | undefined>
+  >({});
   const rawItemsRef = useRef<ItemRecord[]>(rawItems);
   const rawPurchaseDocsRef = useRef<PurchaseDocRecord[]>(rawPurchaseDocs);
   const rawStoreTxnsRef = useRef<StoreTxnRecord[]>(rawStoreTxns);
@@ -1662,6 +1700,21 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     });
     unsubsRef.current = [];
+    collectionLiveTailRef.current = {};
+    collectionPagedHistoryRef.current = {};
+    collectionCursorRef.current = {};
+    collectionHasMoreRef.current = {};
+    collectionLoadingMoreRef.current = {};
+    collectionSearchingCloudRef.current = {};
+    collectionCloudSearchQueryRef.current = {};
+    collectionServerCountRef.current = {};
+    serverCountRequestedRef.current = new Set();
+    collectionSetterRef.current = {};
+    collectionMapperRef.current = {};
+    globalRollupRef.current = null;
+    rollupDocExistsRef.current = false;
+    setGlobalRollup(null);
+    setCollectionWindowMeta({});
   };
 
   const wsDoc = (db: Firestore) => doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID);
@@ -1858,15 +1911,88 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
 
-      // Helper for workspace subcollections (matches Android observeScopedCollection + auto-sanitizes legacy/partial docs)
+      const updateWindowMetaEntry = (colName: string, mergedLen: number, memoryCapped: boolean) => {
+        const liveLen = (collectionLiveTailRef.current[colName] || []).length;
+        const pagedLen = (collectionPagedHistoryRef.current[colName] || []).length;
+        const exactCount = collectionServerCountRef.current[colName] ?? null;
+        const total = effectiveTotalCount(colName, mergedLen, globalRollupRef.current, exactCount);
+        const hasMore = Boolean(collectionHasMoreRef.current[colName]);
+        const nextEntry: CollectionWindowMeta = {
+          collectionName: colName,
+          liveLoadedCount: liveLen,
+          pagedExtraCount: pagedLen,
+          totalServerCount: total,
+          hasMore,
+          isLoadingMore: Boolean(collectionLoadingMoreRef.current[colName]),
+          isSearchingCloud: Boolean(collectionSearchingCloudRef.current[colName]),
+          cloudSearchQuery: collectionCloudSearchQueryRef.current[colName] || '',
+          memoryCapped,
+        };
+        setCollectionWindowMeta((prev) => ({ ...prev, [colName]: nextEntry }));
+      };
+
+      const emitMergedCollection = <T extends { id: string }>(
+        colName: string,
+        setter?: React.Dispatch<React.SetStateAction<T[]>>
+      ) => {
+        const live = (collectionLiveTailRef.current[colName] || []) as T[];
+        const paged = (collectionPagedHistoryRef.current[colName] || []) as T[];
+        const { rows, memoryCapped } = mergeBoundedWindow(
+          live,
+          paged,
+          (item) => item.id,
+          HYPERSCALE_LIMITS.MAX_IN_MEMORY_ROWS_PER_COLLECTION
+        );
+        const targetSetter = setter || (collectionSetterRef.current[colName] as React.Dispatch<React.SetStateAction<T[]>> | undefined);
+        if (targetSetter) targetSetter(rows);
+        updateWindowMetaEntry(colName, rows.length, memoryCapped);
+      };
+
+      // Subscribe to atomic Hyper-Scale Global Rollup Counters
+      unsubsRef.current.push(
+        onSnapshot(
+          doc(wsCol(db, 'erp_rollups'), 'global_counters'),
+          (snap) => {
+            if (snap.exists()) {
+              rollupDocExistsRef.current = true;
+              const raw = (snap.data() || {}) as Record<string, unknown>;
+              const rollup: ErpRollupRecord = {
+                id: snap.id,
+                rollupScope: typeof raw.rollupScope === 'string' ? raw.rollupScope : 'GLOBAL',
+                counts: (raw.counts && typeof raw.counts === 'object' ? raw.counts : {}) as Record<string, number>,
+                sums: (raw.sums && typeof raw.sums === 'object' ? raw.sums : {}) as Record<string, number>,
+                lastBackfillAt: typeof raw.lastBackfillAt === 'string' ? raw.lastBackfillAt : undefined,
+              };
+              globalRollupRef.current = rollup;
+              setGlobalRollup(rollup);
+            } else {
+              rollupDocExistsRef.current = false;
+              globalRollupRef.current = null;
+              setGlobalRollup(null);
+            }
+          },
+          () => {
+            // Rollup counters are additive optimization; never break core sync on rules lag
+          }
+        )
+      );
+
+      // Helper for workspace subcollections: bounded real-time live window + cursor pagination + LRU ceiling
       const bindCollection = <T extends { id: string }>(
         colName: string,
         setter: React.Dispatch<React.SetStateAction<T[]>>,
         mapper?: (id: string, data: Record<string, unknown>) => T
       ) => {
+        collectionSetterRef.current[colName] = setter;
+        collectionMapperRef.current[colName] = mapper as ((id: string, data: Record<string, unknown>) => unknown) | undefined;
+        const winLimit = liveWindowLimitFor(colName);
+        const colQ = supportsSingleFieldOrderByUpdatedAt(colName)
+          ? query(wsCol(db, colName), orderBy('updatedAt', 'desc'), limit(winLimit))
+          : query(wsCol(db, colName), limit(winLimit));
+
         unsubsRef.current.push(
           onSnapshot(
-            wsCol(db, colName),
+            colQ,
             { includeMetadataChanges: true },
             (snap) => {
               let fixedCount = 0;
@@ -1880,7 +2006,32 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 const mapped = mapper(d.id, sanitized as unknown as Record<string, unknown>);
                 return { ...sanitized, ...mapped };
               });
-              setter(normalized);
+              collectionLiveTailRef.current[colName] = normalized;
+              if (!(collectionPagedHistoryRef.current[colName]?.length)) {
+                collectionCursorRef.current[colName] = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+                collectionHasMoreRef.current[colName] = snap.docs.length >= winLimit;
+              }
+              emitMergedCollection(colName, setter);
+
+              if (snap.docs.length >= winLimit && !serverCountRequestedRef.current.has(colName)) {
+                serverCountRequestedRef.current.add(colName);
+                void getCountFromServer(wsCol(db, colName))
+                  .then((countSnap) => {
+                    const c = countSnap.data().count;
+                    collectionServerCountRef.current[colName] = c;
+                    updateWindowMetaEntry(
+                      colName,
+                      Math.min(
+                        HYPERSCALE_LIMITS.MAX_IN_MEMORY_ROWS_PER_COLLECTION,
+                        (collectionLiveTailRef.current[colName]?.length || 0) +
+                          (collectionPagedHistoryRef.current[colName]?.length || 0)
+                      ),
+                      false
+                    );
+                  })
+                  .catch(() => {});
+              }
+
               setSanitizedCollections((prev) => {
                 if (fixedCount === 0 && !(colName in prev)) return prev;
                 if (fixedCount === 0) {
@@ -2047,9 +2198,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             )
           );
         };
-        bindChatBranch('groups', query(chatCol, where('channel', 'in', [...GROUP_CHANNELS])));
-        bindChatBranch('sent', query(chatCol, where('senderUid', '==', u.uid)));
-        bindChatBranch('received', query(chatCol, where('recipientUid', '==', u.uid)));
+        bindChatBranch('groups', query(chatCol, where('channel', 'in', [...GROUP_CHANNELS]), limit(HYPERSCALE_LIMITS.LIVE_WINDOW_LOGS)));
+        bindChatBranch('sent', query(chatCol, where('senderUid', '==', u.uid), limit(HYPERSCALE_LIMITS.LIVE_WINDOW_LOGS)));
+        bindChatBranch('received', query(chatCol, where('recipientUid', '==', u.uid), limit(HYPERSCALE_LIMITS.LIVE_WINDOW_LOGS)));
       }
       bindCollection<FinanceVoucherRecord>(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, setRawFinanceVouchers);
       bindCollection<ValveSerialRecord>(FIRESTORE_COLLECTIONS.VALVE_SERIALS, setRawValveSerials);
@@ -2069,7 +2220,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         unsubsRef.current.push(
           onSnapshot(
-            query(wsCol(db, FIRESTORE_COLLECTIONS.PAYROLL_RECORDS), where('createdBy', '==', u.uid)),
+            query(
+              wsCol(db, FIRESTORE_COLLECTIONS.PAYROLL_RECORDS),
+              where('createdBy', '==', u.uid),
+              limit(HYPERSCALE_LIMITS.LIVE_WINDOW_TXNS)
+            ),
             (snap) => {
               const normalized = snap.docs.map((d) => {
                 const rawData = (d.data() || {}) as Record<string, unknown>;
@@ -2511,6 +2666,218 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
+  const bumpGlobalRollupCounter = useCallback(
+    async (db: Firestore, actorUid: string, membersList: string[], colName: string, delta: number) => {
+      if (!delta || colName === 'erp_rollups') return;
+      try {
+        const rollupRef = doc(wsCol(db, 'erp_rollups'), 'global_counters');
+        const safeMembers = membersList.length > 0 ? membersList : [actorUid];
+        if (rollupDocExistsRef.current) {
+          await updateDoc(rollupRef, {
+            rollupScope: 'GLOBAL',
+            [`counts.${colName}`]: increment(delta),
+            memberUids: safeMembers,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(
+            rollupRef,
+            {
+              rollupScope: 'GLOBAL',
+              counts: { [colName]: Math.max(0, delta) },
+              memberUids: safeMembers,
+              createdBy: actorUid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+          rollupDocExistsRef.current = true;
+        }
+      } catch {
+        // Non-critical optimization; never fail core CRUD if rollup doc update races
+      }
+    },
+    []
+  );
+
+  const loadMoreCollection = useCallback(
+    async (colName: string): Promise<number> => {
+      if (!handles || !user) return 0;
+      const cursor = collectionCursorRef.current[colName];
+      if (!cursor || collectionLoadingMoreRef.current[colName]) return 0;
+      collectionLoadingMoreRef.current[colName] = true;
+      setCollectionWindowMeta((prev) =>
+        prev[colName] ? { ...prev, [colName]: { ...prev[colName], isLoadingMore: true } } : prev
+      );
+      try {
+        const pageQ = supportsSingleFieldOrderByUpdatedAt(colName)
+          ? query(wsCol(handles.db, colName), orderBy('updatedAt', 'desc'), startAfter(cursor), limit(HYPERSCALE_LIMITS.PAGE_SIZE))
+          : query(wsCol(handles.db, colName), startAfter(cursor), limit(HYPERSCALE_LIMITS.PAGE_SIZE));
+        const snap = await getDocs(pageQ);
+        const mapper = collectionMapperRef.current[colName];
+        const nextRows = snap.docs.map((d) => {
+          const rawData = (d.data() || {}) as Record<string, unknown>;
+          const { doc: sanitized } = sanitizeFirestoreDoc<Record<string, unknown> & { id: string }>(colName, d.id, rawData);
+          if (!mapper) return { ...sanitized, id: d.id };
+          const mapped = mapper(d.id, sanitized) as Record<string, unknown>;
+          return { ...sanitized, ...mapped, id: d.id };
+        });
+        const existingPaged = collectionPagedHistoryRef.current[colName] || [];
+        collectionPagedHistoryRef.current[colName] = [...existingPaged, ...nextRows] as Array<{ id: string }>;
+        collectionCursorRef.current[colName] = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+        collectionHasMoreRef.current[colName] = snap.docs.length >= HYPERSCALE_LIMITS.PAGE_SIZE;
+        collectionLoadingMoreRef.current[colName] = false;
+
+        const live = collectionLiveTailRef.current[colName] || [];
+        const paged = collectionPagedHistoryRef.current[colName] || [];
+        const { rows, memoryCapped } = mergeBoundedWindow(
+          live,
+          paged,
+          (item) => item.id,
+          HYPERSCALE_LIMITS.MAX_IN_MEMORY_ROWS_PER_COLLECTION
+        );
+        const targetSetter = collectionSetterRef.current[colName];
+        if (targetSetter) targetSetter(rows);
+        const total = effectiveTotalCount(
+          colName,
+          rows.length,
+          globalRollupRef.current,
+          collectionServerCountRef.current[colName] ?? null
+        );
+        setCollectionWindowMeta((prev) => ({
+          ...prev,
+          [colName]: {
+            collectionName: colName,
+            liveLoadedCount: live.length,
+            pagedExtraCount: paged.length,
+            totalServerCount: total,
+            hasMore: Boolean(collectionHasMoreRef.current[colName]),
+            isLoadingMore: false,
+            isSearchingCloud: Boolean(collectionSearchingCloudRef.current[colName]),
+            cloudSearchQuery: collectionCloudSearchQueryRef.current[colName] || '',
+            memoryCapped,
+          },
+        }));
+        if (memoryCapped) {
+          notify(`Loaded +${nextRows.length} older rows. Active memory capped at ${HYPERSCALE_LIMITS.MAX_IN_MEMORY_ROWS_PER_COLLECTION} rows; use Cloud Search for older archives.`, 'info');
+        }
+        return nextRows.length;
+      } catch (err) {
+        collectionLoadingMoreRef.current[colName] = false;
+        setCollectionWindowMeta((prev) =>
+          prev[colName] ? { ...prev, [colName]: { ...prev[colName], isLoadingMore: false } } : prev
+        );
+        notify(formatCloudError(err, `Failed to load older ${colName} records.`), 'error');
+        return 0;
+      }
+    },
+    [handles, user, notify]
+  );
+
+  const searchCollectionHistory = useCallback(
+    async (colName: string, searchText: string): Promise<Record<string, unknown>[]> => {
+      const term = searchText.trim();
+      if (!handles || !user || !term) return [];
+      collectionSearchingCloudRef.current[colName] = true;
+      collectionCloudSearchQueryRef.current[colName] = term;
+      setCollectionWindowMeta((prev) =>
+        prev[colName]
+          ? { ...prev, [colName]: { ...prev[colName], isSearchingCloud: true, cloudSearchQuery: term } }
+          : prev
+      );
+      try {
+        const candidateFields = [
+          'docNo',
+          'voucherNo',
+          'prcNo',
+          'itemCode',
+          'itemName',
+          'partyName',
+          'companyName',
+          'dispatchNo',
+          'reportNo',
+          'mtcNo',
+          'empCode',
+          'logNo',
+        ];
+        const variants = Array.from(new Set([term, term.toUpperCase()]));
+        const mapper = collectionMapperRef.current[colName];
+        const foundMap = new Map<string, Record<string, unknown>>();
+        await Promise.allSettled(
+          candidateFields.flatMap((field) =>
+            variants.map(async (v) => {
+              const qRef = query(
+                wsCol(handles.db, colName),
+                where(field, '>=', v),
+                where(field, '<=', `${v}\uf8ff`),
+                limit(HYPERSCALE_LIMITS.CLOUD_SEARCH_LIMIT)
+              );
+              const snap = await getDocs(qRef);
+              snap.docs.forEach((d) => {
+                if (foundMap.has(d.id)) return;
+                const rawData = (d.data() || {}) as Record<string, unknown>;
+                const { doc: sanitized } = sanitizeFirestoreDoc<Record<string, unknown> & { id: string }>(colName, d.id, rawData);
+                const mapped = mapper ? (mapper(d.id, sanitized) as Record<string, unknown>) : {};
+                foundMap.set(d.id, { ...sanitized, ...mapped, id: d.id });
+              });
+            })
+          )
+        );
+        const foundList = Array.from(foundMap.values());
+        if (foundList.length > 0) {
+          const existingPaged = collectionPagedHistoryRef.current[colName] || [];
+          collectionPagedHistoryRef.current[colName] = [...foundList, ...existingPaged] as Array<{ id: string }>;
+          const live = collectionLiveTailRef.current[colName] || [];
+          const { rows, memoryCapped } = mergeBoundedWindow(
+            live,
+            collectionPagedHistoryRef.current[colName],
+            (item) => item.id,
+            HYPERSCALE_LIMITS.MAX_IN_MEMORY_ROWS_PER_COLLECTION
+          );
+          const targetSetter = collectionSetterRef.current[colName];
+          if (targetSetter) targetSetter(rows);
+          const total = effectiveTotalCount(
+            colName,
+            rows.length,
+            globalRollupRef.current,
+            collectionServerCountRef.current[colName] ?? null
+          );
+          setCollectionWindowMeta((prev) => ({
+            ...prev,
+            [colName]: {
+              collectionName: colName,
+              liveLoadedCount: live.length,
+              pagedExtraCount: collectionPagedHistoryRef.current[colName].length,
+              totalServerCount: total,
+              hasMore: Boolean(collectionHasMoreRef.current[colName]),
+              isLoadingMore: false,
+              isSearchingCloud: false,
+              cloudSearchQuery: term,
+              memoryCapped,
+            },
+          }));
+          notify(`Cloud Search loaded ${foundList.length} matching record(s) from archive.`, 'success');
+        } else {
+          setCollectionWindowMeta((prev) =>
+            prev[colName] ? { ...prev, [colName]: { ...prev[colName], isSearchingCloud: false } } : prev
+          );
+          notify(`No additional cloud archive records found for "${term}".`, 'info');
+        }
+        return foundList;
+      } catch (err) {
+        setCollectionWindowMeta((prev) =>
+          prev[colName] ? { ...prev, [colName]: { ...prev[colName], isSearchingCloud: false } } : prev
+        );
+        notify(formatCloudError(err, `Cloud search failed for ${colName}.`), 'error');
+        return [];
+      } finally {
+        collectionSearchingCloudRef.current[colName] = false;
+      }
+    },
+    [handles, user, notify]
+  );
+
   const resyncAll = async () => {
     if (!handles || !user) return;
     notify('Force re-syncing live GVPL Cloud workspace from server...', 'info');
@@ -2554,12 +2921,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ];
       const settled = await Promise.allSettled(
         cols.map(async (c) => {
+          const lim = liveWindowLimitFor(c);
           if (c === FIRESTORE_COLLECTIONS.TEAM_MESSAGES && !isAdmin) {
             const chatCol = wsCol(handles.db, c);
             const [grp, snt, rcv] = await Promise.all([
-              getDocsFromServer(query(chatCol, where('channel', 'in', [...GROUP_CHANNELS]))),
-              getDocsFromServer(query(chatCol, where('senderUid', '==', user.uid))),
-              getDocsFromServer(query(chatCol, where('recipientUid', '==', user.uid))),
+              getDocsFromServer(query(chatCol, where('channel', 'in', [...GROUP_CHANNELS]), limit(lim))),
+              getDocsFromServer(query(chatCol, where('senderUid', '==', user.uid), limit(lim))),
+              getDocsFromServer(query(chatCol, where('recipientUid', '==', user.uid), limit(lim))),
             ]);
             const seen = new Set<string>();
             grp.docs.forEach((d) => seen.add(d.id));
@@ -2567,7 +2935,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             rcv.docs.forEach((d) => seen.add(d.id));
             return { size: seen.size };
           }
-          return getDocsFromServer(wsCol(handles.db, c));
+          if (c === FIRESTORE_COLLECTIONS.PAYROLL_RECORDS && !isAdmin && !canPerformModuleAction(currentMember, false, 'User Master', 'R') && !canPerformModuleAction(currentMember, false, 'Account Master', 'R') && !canPerformModuleAction(currentMember, false, 'Configuration', 'R')) {
+            return getDocsFromServer(
+              query(wsCol(handles.db, c), where('createdBy', '==', user.uid), limit(lim))
+            );
+          }
+          const boundedQ = supportsSingleFieldOrderByUpdatedAt(c)
+            ? query(wsCol(handles.db, c), orderBy('updatedAt', 'desc'), limit(lim))
+            : query(wsCol(handles.db, c), limit(lim));
+          return getDocsFromServer(boundedQ);
         })
       );
       const summary = evaluateServerResyncResults(cols, settled);
@@ -4010,6 +4386,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        void bumpGlobalRollupCounter(handles.db, user.uid, membersList, collectionName, 1);
         await writeAudit(handles.db, user, moduleLabel, 'CREATE', docRefLabel, `Created ${docRefLabel} from Desktop`);
         notify(`${docRefLabel} saved to cloud.`, 'success');
       }
@@ -4924,6 +5301,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const targetRef = doc(wsCol(db, collectionName), id);
         await deleteDoc(targetRef);
+        void bumpGlobalRollupCounter(db, actor.uid, activeMemberUids, collectionName, -1);
         const serverCheck = await verifyDeleteOnServer(db, targetRef);
         await writeAudit(
           db,
@@ -7620,6 +7998,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     resetToPrimaryCloudConfig,
     resyncAll,
     clearLocalCacheAndReload,
+    globalRollup,
+    collectionWindowMeta,
+    loadMoreCollection,
+    searchCollectionHistory,
     unreadChatCount,
     unreadByThread,
     markChatThreadRead,

@@ -62,6 +62,7 @@ import com.example.data.SalesDocRecord
 import com.example.data.StoreTxnRecord
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.FilterChipStrip
@@ -93,6 +94,7 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val windowMetaMap by viewModel.collectionWindowMeta.collectAsStateWithLifecycle()
 
     var activeSection by remember { mutableStateOf(ItemMasterSection.FINISH_GOODS) }
     var enquiryFilter by remember { mutableStateOf("EXISTING") }
@@ -348,6 +350,14 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                     )
                 }
             }
+            item(key = "cloud_footer_config_masters") {
+                CloudWindowFooterBar(
+                    collectionName = "config_masters",
+                    meta = windowMetaMap["config_masters"],
+                    onLoadMore = { viewModel.loadMoreCollection("config_masters") },
+                    onSearchCloud = { viewModel.searchCloudHistory("config_masters", it) }
+                )
+            }
         } else {
             if (filteredItems.isEmpty()) {
                 item {
@@ -386,6 +396,14 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                         } else null
                     )
                 }
+            }
+            item(key = "cloud_footer_items") {
+                CloudWindowFooterBar(
+                    collectionName = "items",
+                    meta = windowMetaMap["items"],
+                    onLoadMore = { viewModel.loadMoreCollection("items") },
+                    onSearchCloud = { viewModel.searchCloudHistory("items", it) }
+                )
             }
         }
     }

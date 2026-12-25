@@ -81,6 +81,9 @@ export const AccountMasterView: React.FC = () => {
     showSampleAndDefaultLoaders,
     navigateToMasterCreator,
     notify,
+    collectionWindowMeta,
+    loadMoreCollection,
+    searchCollectionHistory,
   } = useErp();
 
   const canAddAccount = canWriteModule('Account Master');
@@ -683,6 +686,9 @@ export const AccountMasterView: React.FC = () => {
       <DataGrid
         rows={filteredRows}
         columns={columns}
+        windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.PARTIES]}
+        onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.PARTIES)}
+        onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.PARTIES, q)}
         addLabel={
           canAddAccount
             ? activePartyType === 'LEAD'

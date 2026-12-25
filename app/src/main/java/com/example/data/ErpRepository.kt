@@ -4,14 +4,18 @@ import android.content.Context
 import com.example.R
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -23,11 +27,15 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.tasks.await
@@ -35,6 +43,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class AccessStatus {
     LOADING,
@@ -97,6 +106,25 @@ class ErpRepository(
     private val _savedDocumentEvents = MutableSharedFlow<Triple<String, String, Map<String, Any>>>(extraBufferCapacity = 32)
     val savedDocumentEvents: SharedFlow<Triple<String, String, Map<String, Any>>> = _savedDocumentEvents.asSharedFlow()
 
+    private val _globalRollup = MutableStateFlow<ErpRollupRecord?>(null)
+    val globalRollup: StateFlow<ErpRollupRecord?> = _globalRollup.asStateFlow()
+
+    private val _collectionWindowMeta = MutableStateFlow<Map<String, CollectionWindowMeta>>(emptyMap())
+    val collectionWindowMeta: StateFlow<Map<String, CollectionWindowMeta>> = _collectionWindowMeta.asStateFlow()
+
+    private val _windowRevision = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val pagedHistoryByCollection = ConcurrentHashMap<String, List<Pair<String, Any>>>()
+    private val cursorDocsByCollection = ConcurrentHashMap<String, DocumentSnapshot?>()
+    private val hasMoreByCollection = ConcurrentHashMap<String, Boolean>()
+    private val loadingMoreCollections = ConcurrentHashMap.newKeySet<String>()
+    private val searchingCloudCollections = ConcurrentHashMap.newKeySet<String>()
+    private val cloudSearchQueryByCollection = ConcurrentHashMap<String, String>()
+    private val serverExactCounts = ConcurrentHashMap<String, Long>()
+    private val serverCountRequested = ConcurrentHashMap.newKeySet<String>()
+    private val liveTailSizeByCollection = ConcurrentHashMap<String, Int>()
+    @Volatile
+    private var rollupDocExists = false
+
     private val db: FirebaseFirestore get() = activeDbFlow.value ?: defaultDb
 
     fun getDatabaseId(): String = _activeDatabaseIdFlow.value
@@ -111,6 +139,22 @@ class ErpRepository(
     private fun nowSyncTimestamp(): String =
         SimpleDateFormat("dd-MM HH:mm:ss", Locale.US).format(Date())
 
+    private fun clearHyperScaleCaches() {
+        pagedHistoryByCollection.clear()
+        cursorDocsByCollection.clear()
+        hasMoreByCollection.clear()
+        loadingMoreCollections.clear()
+        searchingCloudCollections.clear()
+        cloudSearchQueryByCollection.clear()
+        serverExactCounts.clear()
+        serverCountRequested.clear()
+        liveTailSizeByCollection.clear()
+        rollupDocExists = false
+        _globalRollup.value = null
+        _collectionWindowMeta.value = emptyMap()
+        _windowRevision.value = emptyMap()
+    }
+
     fun switchFirestore(
         target: FirebaseFirestore,
         profileName: String = "CUSTOM_BACKUP",
@@ -122,6 +166,7 @@ class ErpRepository(
         _syncErrorDetails.value = emptyMap()
         _fromCacheCollections.value = emptySet()
         _pendingWriteCollections.value = emptyMap()
+        clearHyperScaleCaches()
         activeDbFlow.value = target
         _streamEpoch.value = _streamEpoch.value + 1L
     }
@@ -133,6 +178,7 @@ class ErpRepository(
         _syncErrorDetails.value = emptyMap()
         _fromCacheCollections.value = emptySet()
         _pendingWriteCollections.value = emptyMap()
+        clearHyperScaleCaches()
         activeDbFlow.value = defaultDb
         _streamEpoch.value = _streamEpoch.value + 1L
     }
@@ -324,6 +370,131 @@ class ErpRepository(
         }
     }
 
+    private fun <T : Any> decodeCollectionDoc(
+        collectionName: String,
+        clazz: Class<T>,
+        doc: DocumentSnapshot
+    ): Pair<T?, Boolean> {
+        var hadIssue = false
+        val model: T? = when (clazz) {
+            PurchaseDocRecord::class.java -> {
+                @Suppress("UNCHECKED_CAST")
+                PurchaseDocRecord.fromSnapshot(doc) as T
+            }
+            DispatchRecord::class.java -> {
+                val raw = doc.data
+                if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
+                    hadIssue = true
+                }
+                @Suppress("UNCHECKED_CAST")
+                DispatchRecord.fromSnapshot(doc) as T
+            }
+            SalesDocRecord::class.java -> {
+                val raw = doc.data
+                if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
+                    hadIssue = true
+                }
+                @Suppress("UNCHECKED_CAST")
+                SalesDocRecord.fromSnapshot(doc) as T
+            }
+            IbrMtcRecord::class.java -> {
+                val raw = doc.data
+                if (raw != null && (raw["no"] == null || raw["no"] !is String)) {
+                    hadIssue = true
+                }
+                @Suppress("UNCHECKED_CAST")
+                IbrMtcRecord.fromSnapshot(doc) as T
+            }
+            IbrLogRecord::class.java -> {
+                val raw = doc.data
+                if (raw != null && (raw["clientName"] == null || raw["clientName"] !is String)) {
+                    hadIssue = true
+                }
+                @Suppress("UNCHECKED_CAST")
+                IbrLogRecord.fromSnapshot(doc) as T
+            }
+            IbrMoveRecord::class.java -> {
+                @Suppress("UNCHECKED_CAST")
+                IbrMoveRecord.fromSnapshot(doc) as T
+            }
+            IbrOrderRecord::class.java -> {
+                @Suppress("UNCHECKED_CAST")
+                IbrOrderRecord.fromSnapshot(doc) as T
+            }
+            else -> {
+                try {
+                    doc.toObject(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } catch (e: RuntimeException) {
+                    hadIssue = true
+                    android.util.Log.w(
+                        "ErpRepository",
+                        "Skipped malformed doc ${doc.id} in $collectionName: ${e.localizedMessage}"
+                    )
+                    null
+                }
+            }
+        }
+        return model to hadIssue
+    }
+
+    private fun refreshCollectionWindowMeta(collectionName: String, loadedSize: Int, memoryCapped: Boolean) {
+        val liveLen = liveTailSizeByCollection[collectionName] ?: loadedSize
+        val pagedLen = pagedHistoryByCollection[collectionName]?.size ?: 0
+        val exact = serverExactCounts[collectionName]
+        val total = HyperScaleEngine.effectiveTotalCount(
+            collectionName = collectionName,
+            loadedCount = loadedSize,
+            rollup = _globalRollup.value,
+            serverExactCount = exact
+        )
+        val meta = CollectionWindowMeta(
+            collectionName = collectionName,
+            liveLoadedCount = liveLen,
+            pagedExtraCount = pagedLen,
+            totalServerCount = total,
+            hasMore = hasMoreByCollection[collectionName] == true,
+            isLoadingMore = loadingMoreCollections.contains(collectionName),
+            isSearchingCloud = searchingCloudCollections.contains(collectionName),
+            cloudSearchQuery = cloudSearchQueryByCollection[collectionName].orEmpty(),
+            memoryCapped = memoryCapped,
+            lastCursorDoc = cursorDocsByCollection[collectionName]
+        )
+        _collectionWindowMeta.value = _collectionWindowMeta.value + (collectionName to meta)
+    }
+
+    private fun bumpWindowRevision(collectionName: String) {
+        val curr = _windowRevision.value
+        _windowRevision.value = curr + (collectionName to ((curr[collectionName] ?: 0L) + 1L))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeGlobalRollup(): Flow<ErpRollupRecord?> = activeDbFlow.flatMapLatest { currentDb ->
+        if (currentDb == null) return@flatMapLatest emptyFlow()
+        flow {
+            requireUserId()
+            emitAll(
+                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                    .collection("erp_rollups").document("global_counters")
+                    .snapshots()
+                    .map { snap ->
+                        if (snap.exists()) {
+                            rollupDocExists = true
+                            val r = ErpRollupRecord.fromSnapshot(snap)
+                            _globalRollup.value = r
+                            r
+                        } else {
+                            rollupDocExists = false
+                            _globalRollup.value = null
+                            null
+                        }
+                    }
+                    .catch {
+                        emit(null)
+                    }
+            )
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun <T : Any> observeScopedCollection(
         collectionName: String,
@@ -333,101 +504,79 @@ class ErpRepository(
         flow {
             val uid = requireUserId()
             val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
+            val winLimit = HyperScaleLimits.liveWindowLimitFor(collectionName).toLong()
+            val colRef = currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                .collection(collectionName)
+            val colQuery: Query = if (HyperScaleLimits.supportsSingleFieldOrderByUpdatedAt(collectionName, hasWhereClause = false)) {
+                colRef.orderBy("updatedAt", Query.Direction.DESCENDING).limit(winLimit)
+            } else {
+                colRef.limit(winLimit)
+            }
+            val revFlow = _windowRevision.map { it[collectionName] ?: 0L }.distinctUntilChanged()
             emitAll(
-                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
-                    .collection(collectionName)
-                    .snapshots(MetadataChanges.INCLUDE)
-                    .map { snap ->
-                        val pendingDocs = snap.documents.count { it.metadata.hasPendingWrites() }
-                        val pendingForCol = if (pendingDocs > 0) pendingDocs else if (snap.metadata.hasPendingWrites()) 1 else 0
-                        val currPending = _pendingWriteCollections.value
-                        if (pendingForCol == 0 && collectionName in currPending) {
-                            _pendingWriteCollections.value = currPending - collectionName
-                        } else if (pendingForCol > 0 && currPending[collectionName] != pendingForCol) {
-                            _pendingWriteCollections.value = currPending + (collectionName to pendingForCol)
-                        }
-                        val isFromCache = snap.metadata.isFromCache
-                        val currCache = _fromCacheCollections.value
-                        if (isFromCache && collectionName !in currCache) {
-                            _fromCacheCollections.value = currCache + collectionName
-                        } else if (!isFromCache && collectionName in currCache) {
-                            _fromCacheCollections.value = currCache - collectionName
-                        }
-                        if (!isFromCache && pendingForCol == 0) {
-                            _lastServerSyncAt.value = nowSyncTimestamp()
-                            if (collectionName in _syncErrorDetails.value) {
-                                _syncErrorDetails.value = _syncErrorDetails.value - collectionName
-                            }
-                        }
-                        var badCount = 0
-                        val list = snap.documents.mapNotNull { doc ->
-                            when (clazz) {
-                                PurchaseDocRecord::class.java -> {
-                                    @Suppress("UNCHECKED_CAST")
-                                    PurchaseDocRecord.fromSnapshot(doc) as T
-                                }
-                                DispatchRecord::class.java -> {
-                                    val raw = doc.data
-                                    if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
-                                        badCount += 1
-                                    }
-                                    @Suppress("UNCHECKED_CAST")
-                                    DispatchRecord.fromSnapshot(doc) as T
-                                }
-                                SalesDocRecord::class.java -> {
-                                    val raw = doc.data
-                                    if (raw != null && (raw["customerName"] == null || raw["customerName"] !is String || raw["itemsJson"] is List<*>)) {
-                                        badCount += 1
-                                    }
-                                    @Suppress("UNCHECKED_CAST")
-                                    SalesDocRecord.fromSnapshot(doc) as T
-                                }
-                                IbrMtcRecord::class.java -> {
-                                    val raw = doc.data
-                                    if (raw != null && (raw["no"] == null || raw["no"] !is String)) {
-                                        badCount += 1
-                                    }
-                                    @Suppress("UNCHECKED_CAST")
-                                    IbrMtcRecord.fromSnapshot(doc) as T
-                                }
-                                IbrLogRecord::class.java -> {
-                                    val raw = doc.data
-                                    if (raw != null && (raw["clientName"] == null || raw["clientName"] !is String)) {
-                                        badCount += 1
-                                    }
-                                    @Suppress("UNCHECKED_CAST")
-                                    IbrLogRecord.fromSnapshot(doc) as T
-                                }
-                                IbrMoveRecord::class.java -> {
-                                    @Suppress("UNCHECKED_CAST")
-                                    IbrMoveRecord.fromSnapshot(doc) as T
-                                }
-                                IbrOrderRecord::class.java -> {
-                                    @Suppress("UNCHECKED_CAST")
-                                    IbrOrderRecord.fromSnapshot(doc) as T
-                                }
-                                else -> {
-                                    try {
-                                        doc.toObject(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                                    } catch (e: RuntimeException) {
-                                        badCount += 1
-                                        android.util.Log.w(
-                                            "ErpRepository",
-                                            "Skipped malformed doc ${doc.id} in $collectionName: ${e.localizedMessage}"
-                                        )
-                                        null
-                                    }
-                                }
-                            }
-                        }
-                        val currMap = _sanitizedDocCounts.value
-                        if (badCount == 0 && collectionName in currMap) {
-                            _sanitizedDocCounts.value = currMap - collectionName
-                        } else if (badCount > 0 && currMap[collectionName] != badCount) {
-                            _sanitizedDocCounts.value = currMap + (collectionName to badCount)
-                        }
-                        list
+                combine(colQuery.snapshots(MetadataChanges.INCLUDE), revFlow) { snap, _ ->
+                    val pendingDocs = snap.documents.count { it.metadata.hasPendingWrites() }
+                    val pendingForCol = if (pendingDocs > 0) pendingDocs else if (snap.metadata.hasPendingWrites()) 1 else 0
+                    val currPending = _pendingWriteCollections.value
+                    if (pendingForCol == 0 && collectionName in currPending) {
+                        _pendingWriteCollections.value = currPending - collectionName
+                    } else if (pendingForCol > 0 && currPending[collectionName] != pendingForCol) {
+                        _pendingWriteCollections.value = currPending + (collectionName to pendingForCol)
                     }
+                    val isFromCache = snap.metadata.isFromCache
+                    val currCache = _fromCacheCollections.value
+                    if (isFromCache && collectionName !in currCache) {
+                        _fromCacheCollections.value = currCache + collectionName
+                    } else if (!isFromCache && collectionName in currCache) {
+                        _fromCacheCollections.value = currCache - collectionName
+                    }
+                    if (!isFromCache && pendingForCol == 0) {
+                        _lastServerSyncAt.value = nowSyncTimestamp()
+                        if (collectionName in _syncErrorDetails.value) {
+                            _syncErrorDetails.value = _syncErrorDetails.value - collectionName
+                        }
+                    }
+                    var badCount = 0
+                    val livePairs = snap.documents.mapNotNull { doc ->
+                        val (model, bad) = decodeCollectionDoc(collectionName, clazz, doc)
+                        if (bad) badCount += 1
+                        model?.let { doc.id to it }
+                    }
+                    liveTailSizeByCollection[collectionName] = livePairs.size
+                    val existingPaged = pagedHistoryByCollection[collectionName].orEmpty()
+                    if (existingPaged.isEmpty()) {
+                        cursorDocsByCollection[collectionName] = snap.documents.lastOrNull()
+                        hasMoreByCollection[collectionName] = snap.documents.size >= winLimit
+                    }
+
+                    if (snap.documents.size >= winLimit && serverCountRequested.add(collectionName)) {
+                        runCatching {
+                            val agg = colRef.count().get(AggregateSource.SERVER).await()
+                            serverExactCounts[collectionName] = agg.count
+                        }
+                    }
+
+                    val currMap = _sanitizedDocCounts.value
+                    if (badCount == 0 && collectionName in currMap) {
+                        _sanitizedDocCounts.value = currMap - collectionName
+                    } else if (badCount > 0 && currMap[collectionName] != badCount) {
+                        _sanitizedDocCounts.value = currMap + (collectionName to badCount)
+                    }
+
+                    @Suppress("UNCHECKED_CAST")
+                    val pagedTyped = existingPaged.mapNotNull { (id, rawObj) ->
+                        if (clazz.isInstance(rawObj)) id to (rawObj as T) else null
+                    }
+                    val (mergedPairs, capped) = HyperScaleEngine.mergeBoundedWindow(
+                        liveTail = livePairs,
+                        pagedHistory = pagedTyped,
+                        idOf = { it.first },
+                        maxInMemory = HyperScaleLimits.MAX_IN_MEMORY_ROWS_PER_COLLECTION
+                    )
+                    refreshCollectionWindowMeta(collectionName, mergedPairs.size, capped)
+                    mergedPairs.map { it.second }
+                }
+                    .flowOn(Dispatchers.Default)
                     .catch { error ->
                         val fsError = generateSequence(error) { it.cause }
                             .filterIsInstance<FirebaseFirestoreException>()
@@ -440,6 +589,149 @@ class ErpRepository(
                         throw error
                     }
             )
+        }
+    }
+
+    suspend fun <T : Any> loadMoreCollection(collectionName: String, clazz: Class<T>): Result<Int> {
+        val cursor = cursorDocsByCollection[collectionName] ?: return Result.success(0)
+        if (!loadingMoreCollections.add(collectionName)) return Result.success(0)
+        refreshCollectionWindowMeta(
+            collectionName,
+            liveTailSizeByCollection[collectionName] ?: 0,
+            false
+        )
+        return try {
+            requireUserId()
+            val currentDb = activeDbFlow.value ?: defaultDb
+            val colRef = currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                .collection(collectionName)
+            val pageSize = HyperScaleLimits.PAGE_SIZE.toLong()
+            val pageQuery = if (HyperScaleLimits.supportsSingleFieldOrderByUpdatedAt(collectionName, hasWhereClause = false)) {
+                colRef.orderBy("updatedAt", Query.Direction.DESCENDING).startAfter(cursor).limit(pageSize)
+            } else {
+                colRef.startAfter(cursor).limit(pageSize)
+            }
+            val snap = withContext(Dispatchers.IO) { pageQuery.get().await() }
+            val nextPairs = withContext(Dispatchers.Default) {
+                snap.documents.mapNotNull { doc ->
+                    val (model, _) = decodeCollectionDoc(collectionName, clazz, doc)
+                    model?.let { doc.id to (it as Any) }
+                }
+            }
+            val prev = pagedHistoryByCollection[collectionName].orEmpty()
+            pagedHistoryByCollection[collectionName] = prev + nextPairs
+            cursorDocsByCollection[collectionName] = snap.documents.lastOrNull()
+            hasMoreByCollection[collectionName] = snap.documents.size >= pageSize
+            loadingMoreCollections.remove(collectionName)
+            bumpWindowRevision(collectionName)
+            Result.success(nextPairs.size)
+        } catch (e: CancellationException) {
+            loadingMoreCollections.remove(collectionName)
+            throw e
+        } catch (e: Exception) {
+            loadingMoreCollections.remove(collectionName)
+            refreshCollectionWindowMeta(
+                collectionName,
+                liveTailSizeByCollection[collectionName] ?: 0,
+                false
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun <T : Any> searchCollectionHistory(
+        collectionName: String,
+        clazz: Class<T>,
+        queryText: String
+    ): Result<List<T>> {
+        val term = queryText.trim()
+        if (term.isBlank()) return Result.success(emptyList())
+        if (!searchingCloudCollections.add(collectionName)) return Result.success(emptyList())
+        cloudSearchQueryByCollection[collectionName] = term
+        refreshCollectionWindowMeta(collectionName, liveTailSizeByCollection[collectionName] ?: 0, false)
+        return try {
+            requireUserId()
+            val currentDb = activeDbFlow.value ?: defaultDb
+            val colRef = currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                .collection(collectionName)
+            val fields = listOf(
+                "docNo", "voucherNo", "prcNo", "itemCode", "itemName",
+                "partyName", "companyName", "dispatchNo", "reportNo", "mtcNo", "empCode", "logNo"
+            )
+            val variants = linkedSetOf(term, term.uppercase(Locale.US))
+            val searchLimit = HyperScaleLimits.CLOUD_SEARCH_LIMIT.toLong()
+            val foundPairs = linkedMapOf<String, T>()
+            withContext(Dispatchers.IO) {
+                for (field in fields) {
+                    for (variant in variants) {
+                        val snap = runCatching {
+                            colRef.whereGreaterThanOrEqualTo(field, variant)
+                                .whereLessThanOrEqualTo(field, "$variant\uf8ff")
+                                .limit(searchLimit)
+                                .get()
+                                .await()
+                        }.getOrNull() ?: continue
+                        for (doc in snap.documents) {
+                            if (doc.id !in foundPairs) {
+                                val (model, _) = decodeCollectionDoc(collectionName, clazz, doc)
+                                if (model != null) foundPairs[doc.id] = model
+                            }
+                        }
+                    }
+                }
+            }
+            if (foundPairs.isNotEmpty()) {
+                val asAny = foundPairs.entries.map { it.key to (it.value as Any) }
+                val prev = pagedHistoryByCollection[collectionName].orEmpty()
+                pagedHistoryByCollection[collectionName] = asAny + prev
+                bumpWindowRevision(collectionName)
+            }
+            searchingCloudCollections.remove(collectionName)
+            refreshCollectionWindowMeta(collectionName, liveTailSizeByCollection[collectionName] ?: 0, false)
+            Result.success(foundPairs.values.toList())
+        } catch (e: CancellationException) {
+            searchingCloudCollections.remove(collectionName)
+            throw e
+        } catch (e: Exception) {
+            searchingCloudCollections.remove(collectionName)
+            refreshCollectionWindowMeta(collectionName, liveTailSizeByCollection[collectionName] ?: 0, false)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun bumpGlobalRollupCounter(
+        uid: String,
+        members: List<String>,
+        collectionName: String,
+        delta: Long
+    ) {
+        if (delta == 0L || collectionName == "erp_rollups") return
+        runCatching {
+            val rollupRef = workspaceRef.collection("erp_rollups").document("global_counters")
+            val safeMembers = members.ifEmpty { listOf(uid) }
+            if (rollupDocExists) {
+                rollupRef.update(
+                    mapOf(
+                        "rollupScope" to "GLOBAL",
+                        "counts.$collectionName" to FieldValue.increment(delta),
+                        "memberUids" to safeMembers,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                rollupRef.set(
+                    mapOf(
+                        "rollupScope" to "GLOBAL",
+                        "counts" to mapOf(collectionName to delta.coerceAtLeast(0L)),
+                        "memberUids" to safeMembers,
+                        "createdBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+                rollupDocExists = true
+            }
         }
     }
 
@@ -564,9 +856,10 @@ class ErpRepository(
                                 }
                             }
 
-                    val groupFlow = observeBranch(colRef.whereIn("channel", TeamChatEngine.GROUP_CHANNEL_CODES))
-                    val sentFlow = observeBranch(colRef.whereEqualTo("senderUid", targetUid))
-                    val receivedFlow = observeBranch(colRef.whereEqualTo("recipientUid", targetUid))
+                    val chatWindowLimit = HyperScaleLimits.LIVE_WINDOW_LOGS.toLong()
+                    val groupFlow = observeBranch(colRef.whereIn("channel", TeamChatEngine.GROUP_CHANNEL_CODES).limit(chatWindowLimit))
+                    val sentFlow = observeBranch(colRef.whereEqualTo("senderUid", targetUid).limit(chatWindowLimit))
+                    val receivedFlow = observeBranch(colRef.whereEqualTo("recipientUid", targetUid).limit(chatWindowLimit))
 
                     emitAll(
                         combine(groupFlow, sentFlow, receivedFlow) { grp, snt, rcv ->
@@ -758,6 +1051,7 @@ class ErpRepository(
                         currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
                             .collection("payroll_records")
                             .whereEqualTo("createdBy", uidFilter)
+                            .limit(HyperScaleLimits.LIVE_WINDOW_TXNS.toLong())
                             .snapshots()
                             .map { snap ->
                                 snap.documents.mapNotNull { doc ->
@@ -1400,20 +1694,32 @@ class ErpRepository(
             val effectiveUid = myUid?.takeIf { it.isNotBlank() } ?: currentUid
             keyCollections.forEach { col ->
                 try {
+                    val colLimit = HyperScaleLimits.liveWindowLimitFor(col).toLong()
                     if (col == "team_messages" && !isAdmin) {
                         val colRef = wsRef.collection(col)
                         val seenIds = mutableSetOf<String>()
-                        val groupRes = colRef.whereIn("channel", TeamChatEngine.GROUP_CHANNEL_CODES).get(Source.SERVER).await()
-                        val sentRes = colRef.whereEqualTo("senderUid", effectiveUid).get(Source.SERVER).await()
-                        val recvRes = colRef.whereEqualTo("recipientUid", effectiveUid).get(Source.SERVER).await()
+                        val groupRes = colRef.whereIn("channel", TeamChatEngine.GROUP_CHANNEL_CODES).limit(colLimit).get(Source.SERVER).await()
+                        val sentRes = colRef.whereEqualTo("senderUid", effectiveUid).limit(colLimit).get(Source.SERVER).await()
+                        val recvRes = colRef.whereEqualTo("recipientUid", effectiveUid).limit(colLimit).get(Source.SERVER).await()
                         groupRes.documents.forEach { seenIds.add(it.id) }
                         sentRes.documents.forEach { seenIds.add(it.id) }
                         recvRes.documents.forEach { seenIds.add(it.id) }
                         succeededCollections += 1
                         refreshedCount += seenIds.size
                         _fromCacheCollections.value = _fromCacheCollections.value - col
+                    } else if (col == "payroll_records" && !isAdmin) {
+                        val res = wsRef.collection(col).whereEqualTo("createdBy", effectiveUid).limit(colLimit).get(Source.SERVER).await()
+                        succeededCollections += 1
+                        refreshedCount += res.size()
+                        _fromCacheCollections.value = _fromCacheCollections.value - col
                     } else {
-                        val res = wsRef.collection(col).get(Source.SERVER).await()
+                        val baseRef = wsRef.collection(col)
+                        val boundedQ = if (HyperScaleLimits.supportsSingleFieldOrderByUpdatedAt(col, hasWhereClause = false)) {
+                            baseRef.orderBy("updatedAt", Query.Direction.DESCENDING).limit(colLimit)
+                        } else {
+                            baseRef.limit(colLimit)
+                        }
+                        val res = boundedQ.get(Source.SERVER).await()
                         succeededCollections += 1
                         refreshedCount += res.size()
                         _fromCacheCollections.value = _fromCacheCollections.value - col
@@ -1472,6 +1778,7 @@ class ErpRepository(
             _pendingWriteCollections.value = emptyMap()
             _fromCacheCollections.value = emptySet()
             _syncErrorDetails.value = emptyMap()
+            clearHyperScaleCaches()
             delay(350L)
 
             // Step 2: Terminate client & clear persistent SQLite cache without swallowing errors.
@@ -1569,6 +1876,7 @@ class ErpRepository(
                 val docRef = col.document()
                 val payload = createPayload(uid, members)
                 docRef.set(payload).await()
+                bumpGlobalRollupCounter(uid, members, collectionName, 1L)
                 if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
                     _savedDocumentEvents.tryEmit(Triple(collectionName, docRef.id, payload))
                 }
@@ -1590,6 +1898,7 @@ class ErpRepository(
                     } catch (e: FirebaseFirestoreException) {
                         if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
                             docRef.set(createPayload(uid, members)).await()
+                            bumpGlobalRollupCounter(uid, members, collectionName, 1L)
                         } else {
                             throw e
                         }
@@ -1600,6 +1909,9 @@ class ErpRepository(
                 } else {
                     val createdPayload = createPayload(uid, members)
                     docRef.set(createdPayload).await()
+                    if (!existingSnap.exists()) {
+                        bumpGlobalRollupCounter(uid, members, collectionName, 1L)
+                    }
                     if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
                         _savedDocumentEvents.tryEmit(Triple(collectionName, docId, createdPayload))
                     }
@@ -1669,9 +1981,11 @@ class ErpRepository(
     suspend fun deleteDocument(collectionName: String, docId: String): Result<Unit> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName/$docId"
         return try {
-            requireUserId()
+            val uid = requireUserId()
             require(docId.isNotBlank()) { "Document ID required for deletion" }
             workspaceRef.collection(collectionName).document(docId).delete().await()
+            val members = runCatching { getActiveMemberUids() }.getOrDefault(listOf(uid))
+            bumpGlobalRollupCounter(uid, members, collectionName, -1L)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

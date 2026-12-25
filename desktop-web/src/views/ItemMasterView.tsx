@@ -56,6 +56,9 @@ export const ItemMasterView: React.FC = () => {
     deleteRecord,
     seedItemMasterDefaults,
     showSampleAndDefaultLoaders,
+    collectionWindowMeta,
+    loadMoreCollection,
+    searchCollectionHistory,
   } = useErp();
 
   const canWriteItem = canWriteModule('Item Master');
@@ -533,6 +536,9 @@ export const ItemMasterView: React.FC = () => {
         <DataGrid
           rows={itemRows}
           columns={itemColumns}
+          windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.ITEMS]}
+          onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.ITEMS)}
+          onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.ITEMS, q)}
           addLabel={canWriteItem ? addLabels[itemSubSection] : undefined}
           onAdd={
             canWriteItem
@@ -642,6 +648,9 @@ export const ItemMasterView: React.FC = () => {
         <DataGrid
           rows={configRows}
           columns={configColumns}
+          windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.CONFIG_MASTERS]}
+          onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.CONFIG_MASTERS)}
+          onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, q)}
           addLabel={canWriteItem ? addLabels[itemSubSection] : undefined}
           onAdd={
             canWriteItem

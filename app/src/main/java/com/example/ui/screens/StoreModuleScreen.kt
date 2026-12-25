@@ -55,6 +55,7 @@ import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.FilterChipStrip
@@ -102,6 +103,7 @@ fun StoreModuleScreen(
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
     val gateAndAuditRecords by viewModel.gateAndAuditRecords.collectAsStateWithLifecycle()
+    val windowMetaMap by viewModel.collectionWindowMeta.collectAsStateWithLifecycle()
 
     var section by remember { mutableStateOf("STOCK_REGISTER") }
     var search by remember { mutableStateOf("") }
@@ -945,6 +947,14 @@ fun StoreModuleScreen(
                     )
                 }
             }
+        }
+        item(key = "cloud_footer_store_transactions") {
+            CloudWindowFooterBar(
+                collectionName = "store_transactions",
+                meta = windowMetaMap["store_transactions"],
+                onLoadMore = { viewModel.loadMoreCollection("store_transactions") },
+                onSearchCloud = { viewModel.searchCloudHistory("store_transactions", it) }
+            )
         }
     }
 

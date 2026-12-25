@@ -82,6 +82,9 @@ export const OperationsLogView: React.FC = () => {
     setDestination,
     navigateToMasterCreator,
     notify,
+    collectionWindowMeta,
+    loadMoreCollection,
+    searchCollectionHistory,
   } = useErp();
 
   const canWriteAtt =
@@ -722,6 +725,9 @@ export const OperationsLogView: React.FC = () => {
           <DataGrid
             rows={shiftAttendance}
             columns={attCols}
+            windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE]}
+            onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE)}
+            onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE, q)}
             addLabel={canWriteAtt ? 'Log Attendance' : undefined}
             onAdd={canWriteAtt ? () => openAttModal(null) : undefined}
             onExport={(f) =>
@@ -813,6 +819,9 @@ export const OperationsLogView: React.FC = () => {
           <DataGrid
             rows={breakdowns}
             columns={dtCols}
+            windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME]}
+            onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME)}
+            onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME, q)}
             addLabel={canWriteDt ? 'Log Breakdown' : undefined}
             onAdd={canWriteDt ? () => openDtModal(null) : undefined}
             onExport={(f) =>
@@ -906,6 +915,9 @@ export const OperationsLogView: React.FC = () => {
           <DataGrid
             rows={filteredAudit}
             columns={audCols}
+            windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.AUDIT_LOGS]}
+            onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.AUDIT_LOGS)}
+            onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.AUDIT_LOGS, q)}
             onRowClick={(row) => setSelectedAudit(row)}
             onExport={(f) =>
               exportToCsv(

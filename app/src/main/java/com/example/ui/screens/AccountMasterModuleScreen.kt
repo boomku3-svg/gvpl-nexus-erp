@@ -59,6 +59,7 @@ import com.example.data.GvplAccountCatalog
 import com.example.data.PartyRecord
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
@@ -98,6 +99,7 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
     val session by viewModel.session.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val windowMetaMap by viewModel.collectionWindowMeta.collectAsStateWithLifecycle()
 
     // Primary module tab: CUSTOMER | SUPPLIER | VENDOR
     var primarySection by remember { mutableStateOf("CUSTOMER") }
@@ -454,6 +456,14 @@ fun AccountMasterModuleScreen(viewModel: ErpViewModel) {
                         onPageChange = { currentPage = it }
                     )
                 }
+            }
+            item(key = "cloud_footer_parties") {
+                CloudWindowFooterBar(
+                    collectionName = "parties",
+                    meta = windowMetaMap["parties"],
+                    onLoadMore = { viewModel.loadMoreCollection("parties") },
+                    onSearchCloud = { viewModel.searchCloudHistory("parties", it) }
+                )
             }
         }
     }

@@ -80,6 +80,9 @@ export const PurchaseView: React.FC = () => {
     setPendingIndentPrefill,
     confirmAction,
     notify,
+    collectionWindowMeta,
+    loadMoreCollection,
+    searchCollectionHistory,
   } = useErp();
 
   const canWritePurchase = isAdmin || canWriteModule('Purchase');
@@ -556,6 +559,9 @@ export const PurchaseView: React.FC = () => {
           <DataGrid
             rows={filteredIndents}
             columns={indentCols}
+            windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.PURCHASE_ORDERS]}
+            onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS)}
+            onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, q)}
             addLabel={canWritePurchase ? 'Add Indent' : undefined}
             onAdd={
               canWritePurchase
@@ -698,6 +704,9 @@ export const PurchaseView: React.FC = () => {
           <DataGrid
             rows={filteredRfqs}
             columns={rfqCols}
+            windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.PURCHASE_ORDERS]}
+            onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS)}
+            onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, q)}
             onExport={(f) =>
               exportToCsv(
                 `GVPL_Purchase_Desk_${rfqStatus}.csv`,
@@ -831,6 +840,9 @@ export const PurchaseView: React.FC = () => {
           <DataGrid
             rows={filteredPoRows}
             columns={poCols}
+            windowMeta={collectionWindowMeta[FIRESTORE_COLLECTIONS.PURCHASE_ORDERS]}
+            onLoadMoreFromCloud={() => loadMoreCollection(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS)}
+            onSearchCloudHistory={(q) => searchCollectionHistory(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, q)}
             onExport={(f) =>
               exportToCsv(
                 `GVPL_Purchase_Order_${poStatus}.csv`,

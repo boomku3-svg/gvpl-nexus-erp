@@ -1541,6 +1541,17 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidErpRollup(data) {
+      return reqString(data, 'rollupScope', 1, 60) &&
+        (!('counts' in data) || (data.counts is map && data.counts.size() <= 45)) &&
+        (!('sums' in data) || (data.sums is map && data.sums.size() <= 45)) &&
+        optString(data, 'lastBackfillAt', 60) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     function isProtectedOwnerMember(workspaceId, memberUid, memData) {
       let wsPath = /databases/$(database)/documents/workspaces/$(workspaceId);
       return (memData.email is string && memData.email.lower() == 'boomku3@gmail.com') ||
@@ -2376,6 +2387,25 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['orderNo', 'srNo', 'orderDate', 'poNo', 'poDate', 'clientName', 'description', 'qty', 'pending', 'specificClient', 'status', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canIbrAction(workspaceId, 'D');
+      }
+
+      // --- HYPER-SCALE INCREMENTAL ROLLUPS & COUNTERS ---
+      match /erp_rollups/{docId} {
+        allow get: if isSignedIn() && isValidId(docId) && (isActiveMember(workspaceId));
+        allow list: if isSignedIn() && (isActiveMember(workspaceId));
+        allow create: if isSignedIn() && isValidId(docId) &&
+          canWriteWorkspace(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['rollupScope', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['rollupScope', 'counts', 'sums', 'lastBackfillAt', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidErpRollup(incoming());
+        allow update: if isSignedIn() && isValidId(docId) &&
+          canWriteWorkspace(workspaceId) &&
+          isValidErpRollup(incoming()) &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['rollupScope', 'counts', 'sums', 'lastBackfillAt', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
       }
     }
   }

@@ -1,4 +1,10 @@
+import { buildCsvInWorker } from './erpWorkerClient';
+
 export function exportToCsv(filename: string, headers: string[], rows: Array<Array<string | number | boolean | null | undefined>>): void {
+  if (rows.length > 400) {
+    void exportToCsvAsync(filename, headers, rows);
+    return;
+  }
   const escapeCell = (val: string | number | boolean | null | undefined) => {
     const raw = val === null || val === undefined ? '' : String(val);
     const isNumeric = typeof val === 'number' || /^-?\d+(\.\d+)?$/.test(raw.trim());
@@ -9,7 +15,28 @@ export function exportToCsv(filename: string, headers: string[], rows: Array<Arr
     return str;
   };
   const lines = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))];
-  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  triggerCsvDownload(filename, lines.join('\r\n'));
+}
+
+export async function exportToCsvAsync(
+  filename: string,
+  headers: string[],
+  rows: Array<Array<string | number | boolean | null | undefined>>
+): Promise<void> {
+  const safeRows: Array<Array<string | number>> = rows.map((row) =>
+    row.map((cell) => {
+      if (cell === null || cell === undefined) return '';
+      if (typeof cell === 'number') return cell;
+      if (typeof cell === 'boolean') return cell ? 'YES' : 'NO';
+      return String(cell);
+    })
+  );
+  const csvBody = await buildCsvInWorker(headers, safeRows);
+  triggerCsvDownload(filename, csvBody);
+}
+
+function triggerCsvDownload(filename: string, csvBody: string): void {
+  const blob = new Blob(['\uFEFF' + csvBody], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

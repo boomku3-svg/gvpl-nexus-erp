@@ -992,6 +992,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orderNo", "orderDate", "clientName", "description", "qty", "pending", "status", "memberUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ErpRollupRecord": {
+      "title": "ErpRollupRecord",
+      "description": "Atomic incremental counters and aggregated KPI sums per workspace/financial year for O(1) dashboard & table totals",
+      "type": "object",
+      "properties": {
+        "rollupScope": { "type": "string" },
+        "counts": { "type": "object" },
+        "sums": { "type": "object" },
+        "lastBackfillAt": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rollupScope", "memberUids", "createdBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1118,6 +1134,10 @@
     "/workspaces/{workspaceId}/ibr_orders/{docId}": {
       "schema": { "$ref": "#/entities/IbrOrderRecord" },
       "description": "IBR Sales Orders for auto-size forging matching and allocation"
+    },
+    "/workspaces/{workspaceId}/erp_rollups/{docId}": {
+      "schema": { "$ref": "#/entities/ErpRollupRecord" },
+      "description": "O(1) incremental collection counters and summary KPI rollups"
     }
   }
 }

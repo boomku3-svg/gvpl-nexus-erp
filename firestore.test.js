@@ -3494,6 +3494,72 @@ test("Cross-module rules: Production RM_ISSUE & SCRAP_REGISTER, Store PRC RM rev
   }
 });
 
+test("Hyper-scale erp_rollups counters allow active writers, block viewers/outsiders, and protect immutable keys", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  const rollupRef = (db) => db.collection("workspaces").doc(WORKSPACE_ID).collection("erp_rollups").doc("global_counters");
+
+  // Staff creates rollup document
+  await assertSucceeds(
+    rollupRef(staffDb).set({
+      rollupScope: "GLOBAL",
+      counts: { audit_logs: 1, store_transactions: 1 },
+      sums: { inventoryValue: 12500.5 },
+      lastBackfillAt: "2026-12-25 10:00:00",
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Another active writer updates counter map incrementally
+  await assertSucceeds(
+    rollupRef(adminDb).update({
+      "counts.audit_logs": 2,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Viewer can read but cannot write/modify rollups
+  await assertSucceeds(rollupRef(viewerDb).get());
+  await assertFails(
+    rollupRef(viewerDb).update({
+      "counts.audit_logs": 999,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Outsider cannot read or write rollups
+  await assertFails(rollupRef(outsiderDb).get());
+  await assertFails(
+    rollupRef(outsiderDb).set({
+      rollupScope: "GLOBAL",
+      memberUids: members,
+      createdBy: OUTSIDER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Staff cannot tamper immutable createdBy or delete rollup (Admin-only delete)
+  await assertFails(
+    rollupRef(staffDb).update({
+      createdBy: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  await assertFails(rollupRef(staffDb).delete());
+  await assertSucceeds(rollupRef(adminDb).delete());
+});
+
+
 
 
 

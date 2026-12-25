@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -45,7 +46,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,16 +62,19 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.CollectionWindowMeta
 import com.example.data.DensityMode
+import com.example.data.HyperScaleEngine
+import com.example.data.HyperScaleLimits
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.GvplRoyalBlue
 import com.example.ui.theme.LocalGvplTheme
@@ -871,9 +877,21 @@ fun PcResponsiveTable(
     headers: List<Pair<String, Dp>>,
     rows: List<List<String>>,
     modifier: Modifier = Modifier,
+    pageSize: Int = 60,
     onRowClick: ((Int) -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
+    val safePageSize = pageSize.coerceAtLeast(20)
+    val totalPages = ((rows.size + safePageSize - 1) / safePageSize).coerceAtLeast(1)
+    var currentPage by remember(rows.size) { mutableIntStateOf(1) }
+    LaunchedEffect(totalPages) {
+        if (currentPage > totalPages) currentPage = totalPages
+    }
+    val startIdx = ((currentPage - 1) * safePageSize).coerceAtLeast(0)
+    val visibleRows = remember(rows, startIdx, safePageSize) {
+        rows.drop(startIdx).take(safePageSize)
+    }
+
     GvplCard(modifier = modifier, contentPadding = PaddingValues(0.dp)) {
         Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
             Row(
@@ -894,11 +912,12 @@ fun PcResponsiveTable(
                 }
             }
             HorizontalDivider(color = t.border)
-            rows.forEachIndexed { idx, cells ->
+            visibleRows.forEachIndexed { localIdx, cells ->
+                val globalIdx = startIdx + localIdx
                 Row(
                     modifier = Modifier
-                        .background(if (idx % 2 == 1) t.rowStripe else t.cardSurface)
-                        .let { if (onRowClick != null) it.clickable { onRowClick(idx) } else it }
+                        .background(if (globalIdx % 2 == 1) t.rowStripe else t.cardSurface)
+                        .let { if (onRowClick != null) it.clickable { onRowClick(globalIdx) } else it }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -915,8 +934,43 @@ fun PcResponsiveTable(
                         )
                     }
                 }
-                if (idx < rows.lastIndex) {
+                if (localIdx < visibleRows.lastIndex) {
                     HorizontalDivider(color = t.border.copy(alpha = 0.6f))
+                }
+            }
+        }
+        if (rows.size > safePageSize) {
+            HorizontalDivider(color = t.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(t.headerSurface)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Rows ${startIdx + 1}-${minOf(startIdx + visibleRows.size, rows.size)} of ${rows.size}",
+                    style = MaterialTheme.typography.labelMedium.merge(TabularNumberStyle),
+                    color = t.textSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { if (currentPage > 1) currentPage-- },
+                        enabled = currentPage > 1,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("pc_table_prev"),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text("Prev", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { if (currentPage < totalPages) currentPage++ },
+                        enabled = currentPage < totalPages,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("pc_table_next"),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text("Next", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
@@ -1084,3 +1138,166 @@ fun SalesTrendLineChart(
         }
     }
 }
+
+@Composable
+fun CloudWindowFooterBar(
+    collectionName: String,
+    meta: CollectionWindowMeta?,
+    onLoadMore: () -> Unit,
+    onSearchCloud: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    if (meta == null) return
+    val t = LocalGvplTheme.current
+    var showSearchRow by remember(collectionName) { mutableStateOf(meta.cloudSearchQuery.isNotBlank()) }
+    var draftQuery by remember(collectionName) { mutableStateOf(meta.cloudSearchQuery) }
+
+    GvplCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("cloud_window_footer_$collectionName"),
+        contentPadding = PaddingValues(12.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = HyperScaleEngine.buildWindowBannerText(meta),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = t.textPrimary
+                    )
+                    Text(
+                        text = if (meta.memoryCapped) {
+                            "Bounded live window + LRU RAM ceiling (${HyperScaleLimits.MAX_IN_MEMORY_ROWS_PER_COLLECTION} max cached)"
+                        } else {
+                            "Bounded cloud window active for zero-lag scrolling"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.textMeta
+                    )
+                }
+                if (meta.memoryCapped) {
+                    StatusBadge(label = "LRU CAP", tone = BadgeTone.INFO)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (meta.hasMore) {
+                    OutlinedButton(
+                        onClick = onLoadMore,
+                        enabled = !meta.isLoadingMore && !meta.memoryCapped,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("cloud_load_more_$collectionName"),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, t.accentPrimary)
+                    ) {
+                        if (meta.isLoadingMore) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = t.accentPrimary
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Loading...", style = MaterialTheme.typography.labelMedium, color = t.accentPrimary)
+                        } else {
+                            Text(
+                                text = if (meta.memoryCapped) "RAM Cap Reached" else "Load Older (+${HyperScaleLimits.PAGE_SIZE})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = t.accentPrimary
+                            )
+                        }
+                    }
+                }
+
+                if (onSearchCloud != null) {
+                    OutlinedButton(
+                        onClick = { showSearchRow = !showSearchRow },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("cloud_search_toggle_$collectionName"),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = GvplIcons.Search,
+                            contentDescription = "Search cloud archive",
+                            tint = t.textPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (showSearchRow) "Hide Cloud Search" else "Search Archive",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = t.textPrimary
+                        )
+                    }
+                }
+            }
+
+            if (showSearchRow && onSearchCloud != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = draftQuery,
+                        onValueChange = { draftQuery = it },
+                        label = { Text("Cloud prefix search (exact doc/name)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cloud_search_input_$collectionName"),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = t.accentPrimary,
+                            unfocusedBorderColor = t.border
+                        )
+                    )
+                    Button(
+                        onClick = { onSearchCloud(draftQuery.trim()) },
+                        enabled = !meta.isSearchingCloud,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("cloud_search_submit_$collectionName"),
+                        shape = RoundedCornerShape(6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary)
+                    ) {
+                        if (meta.isSearchingCloud) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Text("Go", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (meta.cloudSearchQuery.isNotBlank() || draftQuery.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                draftQuery = ""
+                                onSearchCloud("")
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("cloud_search_clear_$collectionName"),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text("Reset", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
