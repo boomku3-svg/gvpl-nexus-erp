@@ -685,22 +685,27 @@ export function serializeBomLines(lines: BomLine[]): string {
 
 export function explodeBomForPrc(bom: BomDefinitionRecord, prcQty: number, items: ItemRecord[]): BomExplosionRow[] {
   const mult = Math.max(1, Number(prcQty) || 1);
-  return parseBomLines(bom.bomLinesJson).map((line) => {
-    const req = line.qtyPerValve * mult;
-    const match = items.find(
-      (i) =>
-        i.itemName.trim().toLowerCase() === line.partName.trim().toLowerCase() ||
-        (line.partCode && i.itemCode.trim().toLowerCase() === line.partCode.trim().toLowerCase())
-    );
-    const avail = Number(match?.stockQty || 0);
-    return {
-      line,
-      requiredQty: req,
-      availableStock: avail,
-      shortageQty: Math.max(0, req - avail),
-      matchedItemId: match?.id || '',
-    };
-  });
+  return parseBomLines(bom.bomLinesJson)
+    .map((line) => {
+      const req = line.qtyPerValve * mult;
+      const match = items.find(
+        (i) =>
+          i.itemName.trim().toLowerCase() === line.partName.trim().toLowerCase() ||
+          (line.partCode && i.itemCode.trim().toLowerCase() === line.partCode.trim().toLowerCase())
+      );
+      if (match?.itemType === 'FINISH_GOODS' || String(line.componentType || '').toUpperCase() === 'FINISH_GOODS') {
+        return null;
+      }
+      const avail = Number(match?.stockQty || 0);
+      return {
+        line,
+        requiredQty: req,
+        availableStock: avail,
+        shortageQty: Math.max(0, req - avail),
+        matchedItemId: match?.id || '',
+      };
+    })
+    .filter((row): row is BomExplosionRow => row !== null);
 }
 
 // --- 4. EXPORT CRATE PACKING LIST PARSER ---

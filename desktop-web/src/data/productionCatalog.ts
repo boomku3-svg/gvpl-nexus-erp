@@ -16,6 +16,7 @@ import { parseBomLines, parseGroupNames } from '../lib/imageThumb';
 import { findWorkbenchBomForItem, parseItemWorkbench } from '../lib/itemWorkbench';
 import { effectiveDispatchType, parseChallanBatches, parsePackingBatches, parseSalesLines } from '../lib/salesHelpers';
 import { parsePurchaseLineItems } from './purchaseCatalog';
+import { effectiveQcModule } from '../lib/qualityHelpers';
 
 export const GVPL_STAGE_ORDER: string[] = [
   'Final Inspection',
@@ -1035,6 +1036,12 @@ export function computeStageBoardCards(
           ((l.actionType === 'LOG' || l.actionType === 'ADD_LOG') && (l.stageName || '').trim().toLowerCase() === stageLower)
       )
       .reduce((acc, l) => acc + Number(l.acceptedQty || 0), 0);
+    const startAcceptLogs =
+      inLogs <= 0
+        ? processLogs
+            .filter((l) => l.actionType === 'ACCEPT' && (l.stageName || '').trim().toLowerCase() === stageLower)
+            .reduce((acc, l) => acc + Number(l.acceptedQty || 0), 0)
+        : 0;
     const okLogs = processLogs
       .filter(
         (l) =>
@@ -1045,13 +1052,13 @@ export function computeStageBoardCards(
     let pendingQc = stagePrcs.reduce((acc, p) => acc + Number(p.pendingQcQty || 0), 0);
     if (stageLower === 'final inspection') {
       const qcPending = qcRecords
-        .filter((q) => q.testCategory === 'FINAL_INSPECTION' && q.result !== 'PASS')
+        .filter((q) => effectiveQcModule(q) === 'FINAL_INSPECTION' && String(q.subStatus || '').toUpperCase() !== 'COMPLETED')
         .reduce((acc, q) => acc + Math.max(0, Number(q.inspectedQty || 0) - Number(q.acceptedQty || 0)), 0);
       pendingQc = Math.max(pendingQc, qcPending);
     }
     return {
       stageName: stage,
-      inQty: Math.max(inLogs, stock),
+      inQty: Math.max(inLogs, startAcceptLogs, stock),
       okQty: okLogs,
       pendingQc,
       pending,

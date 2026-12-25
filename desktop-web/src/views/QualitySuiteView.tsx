@@ -102,6 +102,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     configMasters,
     companyInfo,
     financialYear,
+    currentMember,
     isAdmin,
     canWriteModule,
     canModifyModule,
@@ -515,6 +516,9 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       : undefined;
 
     if (decision.startsWith('Accept') && qty > 0) {
+      if (matchedPrc && !canWriteModule('Production')) {
+        throw new Error(`Production write access required to restore ${matchedPrc.prcNo}.`);
+      }
       if (matchedPrc && canWriteModule('Production')) {
         const alreadyAccepted = Boolean(
           reportTag &&
@@ -573,7 +577,10 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             (p) => p.prcType === 'REWORK' && (p.instruction || '').toLowerCase().includes(reportTag)
           )
       );
-      if (canWriteModule('Production') && itemName && !hasReworkPrc) {
+      if (!canWriteModule('Production')) {
+        throw new Error('Production write access required to spawn Rework PRC.');
+      }
+      if (itemName && !hasReworkPrc) {
         const reworkPrcNo = nextPrcNumber(allPrcOrders, financialYear);
         const valveCategory = (matchedItem?.category || matchedPrc?.valveCategory || '').toLowerCase().includes('cast')
           ? 'CAST'
@@ -599,7 +606,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
           currentStage: (rec.processName || sourceCtx?.processName || 'Finish Machining').trim(),
           pendingQcQty: 0,
           stageStockQty: qty,
-          status: 'IN_PROGRESS',
+          status: 'PLANNING',
           revisionNo: 'R0',
           instruction: `Rework from Rejection Review ${rec.reportNo || refNo}`,
           remark: rec.remarks || '',
@@ -630,7 +637,11 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
           ((refNo && g.refDocNo.trim().toLowerCase() === refNo.toLowerCase()) ||
             (reportTag && g.remark.toLowerCase().includes(reportTag)))
       );
-      if (canWriteModule('Store') && itemName && !hasExistingScrap) {
+      const canScrapWrite = canWriteModule('Store') || canWriteModule('Quality & NDT');
+      if (!canScrapWrite) {
+        throw new Error('Store or Quality write access required to log Scrap Register.');
+      }
+      if (itemName && !hasExistingScrap) {
         const scrapDocNo = nextFyScopedDocNo(
           'SCR',
           financialYear,
@@ -683,7 +694,11 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             (t) => t.txnType === 'OUT_CHALLAN' && (t.remark || '').toLowerCase().includes(reportTag)
           )
       );
-      if (canWriteModule('Store') && itemName && !hasExistingChallan) {
+      const canRtvWrite = canWriteModule('Store') || canWriteModule('Quality & NDT');
+      if (!canRtvWrite) {
+        throw new Error('Store or Quality write access required to create Out Challan.');
+      }
+      if (itemName && !hasExistingChallan) {
         const challanDocNo = nextStoreDocNo(allStoreTxns, 'OUT_CHALLAN', financialYear);
         const uom = matchedItem?.uom || 'NOS';
         const rate = matchedItem?.price || 0;
@@ -1269,20 +1284,28 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       const linkedGauge = allGauges.find((g) => g.id === cDet.linkedGaugeRecordId);
       if (linkedGauge) {
         const gd = parseQualityDetails(linkedGauge.detailsJson);
-        await handleSaveQcDoc(
-          linkedGauge.id,
-          {
-            ...linkedGauge,
-            subStatus: 'IN_STOCK',
-            detailsJson: serializeQualityDetails({
-              ...gd,
-              certNo: certNo || gd.certNo,
-              calDate: calDate || gd.calDate,
-              dueDate: dueDate || gd.dueDate,
-            }),
-          },
-          'Gauges Stock'
-        );
+        const updatedDetailsJson = serializeQualityDetails({
+          ...gd,
+          certNo: certNo || gd.certNo,
+          calDate: calDate || gd.calDate,
+          dueDate: dueDate || gd.dueDate,
+        });
+        const updatedGaugePayload = {
+          ...linkedGauge,
+          subStatus: 'IN_STOCK',
+          detailsJson: updatedDetailsJson,
+        };
+        await handleSaveQcDoc(linkedGauge.id, updatedGaugePayload, 'Gauges Stock');
+        await syncGaugeMaintenancePlan({
+          source: 'GAUGE',
+          gaugeRecord: updatedGaugePayload,
+          allQcRecords: qcRecords,
+          machineDowntime,
+          financialYear,
+          actorName: currentMember?.displayName || 'GVPL QC Engineer',
+          saveRecord,
+          notify,
+        }).catch(() => {});
       }
     }
     notify(`QC Challan ${challan.reportNo} completed & Gauge returned to In Stock`, 'success');
@@ -1812,7 +1835,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                         Retry Action
                       </button>
                     )}
-                    {rbac.canOverrideCompletedQc && !row.consequenceApplied && (
+                    {rbac.canOverrideCompletedQc && (
                       <button
                         type="button"
                         onClick={() => {

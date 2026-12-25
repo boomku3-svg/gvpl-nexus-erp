@@ -601,7 +601,7 @@ export const RejectionReviewModal: React.FC<{
   const activeReportNo = existingQc?.reportNo || reportNo;
   const maxAvail = source?.sourceDocId ? (source.maxAvailableQty ?? source.qty) : 0;
 
-  const isLockedConsequence = Boolean(existingQc?.consequenceApplied);
+  const isLockedConsequence = Boolean(existingQc?.consequenceApplied) && !(isOverride && isAdmin);
 
   return (
     <Modal

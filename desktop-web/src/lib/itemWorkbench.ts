@@ -86,9 +86,9 @@ export function buildDefaultWorkbench(
     ? item.bomSummary
         .split(/\r?\n|;/)
         .map((l) => l.trim())
-        .filter((l) => l && !l.startsWith('META|'))
+        .filter((l) => l && !l.startsWith('META|') && !l.startsWith('@ENG_META::'))
         .map((line) => {
-          const [rawName, rawQty] = line.split('|');
+          const [rawName, rawQty] = line.includes('::') ? line.split('::') : line.split('|');
           const name = (rawName || '').trim();
           const matched = allItems.find((i) => i.itemName.trim().toLowerCase() === name.toLowerCase());
           return {

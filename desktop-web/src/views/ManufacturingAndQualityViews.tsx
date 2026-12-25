@@ -469,8 +469,8 @@ export const DispatchView: React.FC = () => {
     setDestination,
     notify,
   } = useErp();
-  const canModifyDisp = canModifyModule('Sales Suite');
-  const canDeleteDisp = canDeleteModule('Sales Suite');
+  const canModifyDisp = canModifyModule('Packing & Dispatch');
+  const canDeleteDisp = canDeleteModule('Packing & Dispatch');
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<DispatchRecord | null>(null);

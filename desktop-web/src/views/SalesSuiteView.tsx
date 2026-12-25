@@ -448,10 +448,17 @@ export const SalesSuiteView: React.FC = () => {
       if (!ok) return;
     }
     const { id, ...rest } = doc;
+    const approvalMeta =
+      nextStatus === 'APPROVED'
+        ? {
+            approvedBy: currentMember?.displayName || 'GVPL Approver',
+            approvedDate: todayIsoDate(),
+          }
+        : {};
     await saveRecord(
       FIRESTORE_COLLECTIONS.SALES_DOCS,
       id,
-      { ...rest, status: nextStatus },
+      { ...rest, ...approvalMeta, status: nextStatus },
       label,
       doc.docNo
     );

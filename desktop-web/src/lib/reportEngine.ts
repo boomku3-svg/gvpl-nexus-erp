@@ -904,6 +904,9 @@ export function generateReport(
           }
           let signedDelta = 0;
           if (type === 'GRN') {
+            if (String(t.status || '').toUpperCase() === 'PENDING' && Number(t.acceptedQty || 0) <= 0) {
+              return;
+            }
             if (lines.length === 1 && Number(t.acceptedQty || 0) > 0) {
               signedDelta = Number(t.acceptedQty);
             } else if (lines.length === 1 && Number(t.rejectedQty || 0) > 0) {
@@ -919,7 +922,14 @@ export function generateReport(
             signedDelta = -Math.max(0, rawQty - propRet);
           } else if (type === 'MANUAL_REJECTION' || type === 'REJECTION_SCRAP') {
             signedDelta = -rawQty;
-          } else if (type === 'STOCK_VERIFICATION' || type === 'STOCK_ADJUSTMENT') {
+          } else if (type === 'STOCK_VERIFICATION') {
+            const stUpper = String(t.status || '').toUpperCase();
+            if (stUpper !== 'APPROVED' && stUpper !== 'VERIFIED' && stUpper !== 'COMPLETED') {
+              return;
+            }
+            const physical = Number(t.acceptedQty || 0) > 0 ? Number(t.acceptedQty) : rawQty;
+            signedDelta = physical - (Number(t.stockBefore) || 0);
+          } else if (type === 'STOCK_ADJUSTMENT') {
             const rawSigned = Number(ln.qty || t.qty || 0);
             signedDelta = rawSigned;
           }
@@ -2281,7 +2291,7 @@ export function generateReport(
         const d = parseQualityDetails(q.detailsJson);
         const unitCost = Number(d.price || 0) > 0 ? Number(d.price) : unitCostOf(q.productName);
         const cost = rej * unitCost;
-        if (mod === 'PDI' || mod === 'FINAL_INSPECTION' || mod === 'HYDRO_NDT' || q.customerName) {
+        if (mod === 'PDI' || mod === 'FINAL_INSPECTION' || mod === 'HYDRO_NDT' || String(q.remarks || '').toLowerCase().includes('customer return')) {
           row.custRet += cost;
         } else if (mod === 'VENDOR_INSPECTION' || (d.rejBelongsTo || '').toLowerCase().includes('vendor')) {
           row.jwMach += cost;

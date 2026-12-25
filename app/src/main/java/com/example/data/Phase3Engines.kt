@@ -643,11 +643,14 @@ object Phase3Engines {
 
     fun explodeBomForPrc(bom: BomDefinitionRecord, prcQty: Double, items: List<ItemRecord>): List<BomExplosionRow> {
         val qtyMult = prcQty.coerceAtLeast(1.0)
-        return parseBomLines(bom.bomLinesJson).map { line ->
+        return parseBomLines(bom.bomLinesJson).mapNotNull { line ->
             val req = line.qtyPerValve * qtyMult
             val matched = items.firstOrNull {
                 it.itemName.equals(line.partName, true) ||
                     (line.partCode.isNotBlank() && it.itemCode.equals(line.partCode, true))
+            }
+            if (matched?.itemType.equals("FINISH_GOODS", true) || line.componentType.equals("FINISH_GOODS", true)) {
+                return@mapNotNull null
             }
             val avail = matched?.stockQty ?: 0.0
             BomExplosionRow(

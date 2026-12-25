@@ -591,6 +591,11 @@ object ProductionCatalog {
                         (it.actionType in listOf("LOG", "ADD_LOG") && it.stageName.trim().equals(stage, ignoreCase = true))
                 }
                 .sumOf { it.acceptedQty }
+            val startAcceptLogs = if (inLogs <= 0.0) {
+                processLogs
+                    .filter { it.actionType == "ACCEPT" && it.stageName.trim().equals(stage, ignoreCase = true) }
+                    .sumOf { it.acceptedQty }
+            } else 0.0
             val okLogs = processLogs
                 .filter {
                     it.stageName.trim().equals(stage, ignoreCase = true) &&
@@ -600,13 +605,16 @@ object ProductionCatalog {
             var pendingQc = stagePrcs.sumOf { it.pendingQcQty }
             if (stage.equals("Final Inspection", ignoreCase = true)) {
                 val qcPending = qcRecords
-                    .filter { it.testCategory == "FINAL_INSPECTION" && it.result != "PASS" }
+                    .filter {
+                        GvplQualityCatalog.effectiveModule(it) == "FINAL_INSPECTION" &&
+                            !it.subStatus.equals("COMPLETED", ignoreCase = true)
+                    }
                     .sumOf { (it.inspectedQty - it.acceptedQty).coerceAtLeast(0.0) }
                 pendingQc = maxOf(pendingQc, qcPending)
             }
             StageBoardCard(
                 stageName = stage,
-                inQty = maxOf(inLogs, stock),
+                inQty = maxOf(inLogs, startAcceptLogs, stock),
                 okQty = okLogs,
                 pendingQc = pendingQc,
                 pending = pending,

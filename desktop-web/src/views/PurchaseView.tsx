@@ -928,7 +928,7 @@ export const PurchaseView: React.FC = () => {
                         if (isLineOnly) {
                           void togglePoLineShortClose(row);
                         } else {
-                          void updateDocStatus(row.doc, 'APPROVED', 'Purchase Order');
+                          void approvePurchaseOrder(row.doc);
                         }
                       })();
                     }}

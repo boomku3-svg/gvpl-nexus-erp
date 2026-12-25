@@ -2016,7 +2016,7 @@ export const MachineActivityModal: React.FC<MachineActivityModalProps> = ({ open
 
   const pmActivityOptions = useMemo(() => {
     const configured = configMasters
-      .filter((c) => c.masterType === 'PM_ACTIVITY')
+      .filter((c) => c.masterType === 'MAINTENANCE_ACTIVITY')
       .map((c) => ({ value: c.name, label: c.name, badge: c.subtitle || c.category || 'PM' }));
     const defaults = [
       'Spindle & Lubrication Check',

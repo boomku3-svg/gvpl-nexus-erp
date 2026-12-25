@@ -177,39 +177,89 @@ export async function syncGaugeMaintenancePlan(params: {
     const nextSubStatus =
       matchedGauge.subStatus === 'IN_CALIBRATION' ? 'IN_STOCK' : (matchedGauge.subStatus || 'IN_STOCK');
 
-    if (
-      gDet.calDate === newCalDate &&
-      gDet.dueDate === newDueDate &&
-      matchedGauge.subStatus === nextSubStatus
-    ) {
-      return;
+    const normDate = (raw: string): string => {
+      const s = (raw || '').trim();
+      const dmy = s.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+      if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+      return s;
+    };
+    const isSame =
+      normDate(gDet.calDate || '') === normDate(newCalDate) &&
+      normDate(gDet.dueDate || '') === normDate(newDueDate) &&
+      matchedGauge.subStatus === nextSubStatus;
+
+    if (!isSame) {
+      const updatedDetails = {
+        ...gDet,
+        gaugeCode: (gDet.gaugeCode || matchedGauge.refDocNo || gaugeCode).trim(),
+        frequencyMonths: freqMonths,
+        calDate: newCalDate,
+        dueDate: newDueDate,
+        planDate: newDueDate,
+      };
+
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.QC_RECORDS,
+        matchedGauge.id,
+        {
+          ...matchedGauge,
+          inspectionDate: newCalDate,
+          subStatus: nextSubStatus,
+          result: nextSubStatus === 'REJECTED' ? 'FAIL' : 'PASS',
+          detailsJson: serializeQualityDetails(updatedDetails),
+        },
+        'Gauge Calibration Sync',
+        matchedGauge.reportNo || gaugeCode
+      );
+      notify?.(
+        `Gauge ${gaugeCode} calibrated (${newCalDate}); next due date updated to ${newDueDate}.`,
+        'success'
+      );
     }
 
-    const updatedDetails = {
-      ...gDet,
-      gaugeCode: (gDet.gaugeCode || matchedGauge.refDocNo || gaugeCode).trim(),
-      frequencyMonths: freqMonths,
-      calDate: newCalDate,
-      dueDate: newDueDate,
-      planDate: newDueDate,
-    };
-
-    await saveRecord(
-      FIRESTORE_COLLECTIONS.QC_RECORDS,
-      matchedGauge.id,
-      {
-        ...matchedGauge,
-        inspectionDate: newCalDate,
-        subStatus: nextSubStatus,
-        result: nextSubStatus === 'REJECTED' ? 'FAIL' : 'PASS',
-        detailsJson: serializeQualityDetails(updatedDetails),
-      },
-      'Gauge Calibration Sync',
-      matchedGauge.reportNo || gaugeCode
-    );
-    notify?.(
-      `Gauge ${gaugeCode} calibrated (${newCalDate}); next due date updated to ${newDueDate}.`,
-      'success'
-    );
+    const hasOpenNext = machineDowntime.some((m) => {
+      if (m.id === asPlan.id) return false;
+      if (effectiveRecordType(m) !== 'PM_PLAN') return false;
+      if (effectiveWorkflowStage(m) === 'COMPLETED' || m.status === 'RESOLVED') return false;
+      return extractGaugeCodeFromPlan(m).toLowerCase() === codeLower;
+    });
+    if (!hasOpenNext && newDueDate) {
+      const nextLogNo = nextMaintenanceDocNo('PM', fyShort, machineDowntime);
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+        null,
+        {
+          logNo: nextLogNo,
+          logDate: todayIso,
+          machineName: `${gaugeCode} - ${(matchedGauge.productName || gaugeCode).trim()}`.slice(0, 100),
+          department: 'Quality',
+          category: 'PREVENTIVE',
+          startTime: '',
+          endTime: '',
+          downtimeMinutes: 0,
+          reportedBy: actorName,
+          rootCause: '',
+          actionTaken: '',
+          status: 'OPEN',
+          recordType: 'PM_PLAN',
+          prcNo: '',
+          idleReason: '',
+          activityName: `Gauge Calibration: ${gaugeCode}`.slice(0, 160),
+          frequency: monthsToPmFrequency(freqMonths),
+          lastMaintenanceDate: newCalDate,
+          dueDate: newDueDate,
+          scheduleDate: '',
+          workflowStage: 'PLANNED',
+          assignedTo: '',
+          vendorName: '',
+          sparesJson: '',
+          spareCostTotal: 0,
+          remark: `Auto-queued next calibration cycle after ${asPlan.logNo || 'PM'}`,
+          linkedGaugeCode: gaugeCode,
+        },
+        'Gauge Maintenance Sync',
+        nextLogNo
+      );
+    }
   }
 }

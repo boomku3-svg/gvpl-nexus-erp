@@ -66,6 +66,7 @@ import {
   isStockVerificationPosted,
   roundStoreQty,
 } from '../lib/storeValidation';
+import { computeQrLogDeletionReversal } from '../lib/productionValidation';
 import {
   AI_ADMIN_KEY_DOC_ID,
   AI_PUBLIC_CONFIG_DOC_ID,
@@ -729,7 +730,7 @@ const AI_PREFS_KEY = 'gvpl_desktop_ai_prefs_v1';
 const AI_PREFS_SCOPED_PREFIX = 'gvpl_desktop_ai_prefs_u_';
 const AI_PREFS_MIGRATED_KEY = 'gvpl_desktop_ai_prefs_migrated_v1';
 const CHAT_READ_KEY = 'gvpl_chat_last_read_v1';
-const STRICT_INT_FIELDS = new Set(['creditDays', 'leadTimeDays', 'holdTimeSec', 'boxCount', 'downtimeMinutes']);
+const STRICT_INT_FIELDS = new Set(['creditDays', 'leadTimeDays', 'holdTimeSec', 'boxCount', 'downtimeMinutes', 'currentShots', 'maxLifeShots']);
 
 // Exact writable field allowlists matching firestore.rules `hasOnly(...)` per collection
 const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
@@ -2549,6 +2550,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         FIRESTORE_COLLECTIONS.IBR_LOGS,
         FIRESTORE_COLLECTIONS.IBR_MOVES,
         FIRESTORE_COLLECTIONS.IBR_ORDERS,
+        FIRESTORE_COLLECTIONS.PAYROLL_RECORDS,
       ];
       const settled = await Promise.allSettled(
         cols.map(async (c) => {
@@ -3874,6 +3876,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       String(payload.docType || '').trim().toUpperCase() === 'INDENT' &&
       (String(payload.refNo || '').trim().toUpperCase() === 'STORE_REQ' ||
         String(payload.partyName || '').trim().toUpperCase().includes('STORE'));
+    const isMrpAutoIndent =
+      collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS &&
+      String(payload.docType || '').trim().toUpperCase() === 'INDENT' &&
+      String(payload.partyName || '').trim().toUpperCase() === 'MRP AUTO INDENT';
     const moduleAllowed =
       adminOnlyTarget
         ? isAdmin
@@ -3890,6 +3896,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : isStoreRequisitionIndent
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', reqAction) ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', reqAction)
+        : isMrpAutoIndent
+        ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'W')
         : collectionName === FIRESTORE_COLLECTIONS.PRCS && id
         ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'W') ||
@@ -3911,14 +3920,20 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           })()
         : collectionName === FIRESTORE_COLLECTIONS.ITEMS && id
         ? canPerformModuleAction(currentMember, isAdmin, 'Item Master', 'M') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Production', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'W') ||
-          canPerformModuleAction(currentMember, isAdmin, 'NPD', 'W') ||
-          canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M')
+          canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M') ||
+          canPerformModuleAction(currentMember, isAdmin, 'NPD', 'W')
         : collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS && id && String(payload.docType || '').toUpperCase() === 'ENQUIRY'
         ? canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'NPD', 'M')
@@ -4032,8 +4047,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
         await syncItemOperationalCounters({ dispatchRecords: nextDispatches, reconcileStockItemNames: affectedItems });
       } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
-        const prevDoc = id ? rawStoreTxns.find((x) => x.id === id) : undefined;
-        const nextTxns = upsertDoc(rawStoreTxns, { ...(clean as unknown as StoreTxnRecord), id: targetId });
+        const prevDoc = id ? rawStoreTxnsRef.current.find((x) => x.id === id) : undefined;
+        const nextTxns = upsertDoc(rawStoreTxnsRef.current, { ...(clean as unknown as StoreTxnRecord), id: targetId });
         const affectedItems = Array.from(
           new Set([
             ...extractItemNamesFromRecord(collectionName, prevDoc as unknown as Record<string, unknown>),
@@ -4868,16 +4883,45 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const removedStoreTxn =
           collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS
-            ? rawStoreTxns.find((x) => x.id === id)
+            ? rawStoreTxnsRef.current.find((x) => x.id === id)
             : undefined;
         const removedQc =
           collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS
-            ? rawQcRecords.find((x) => x.id === id)
+            ? rawQcRecordsRef.current.find((x) => x.id === id)
             : undefined;
         const removedDispatch =
           collectionName === FIRESTORE_COLLECTIONS.DISPATCHES
-            ? rawDispatchRecords.find((x) => x.id === id)
+            ? rawDispatchRecordsRef.current.find((x) => x.id === id)
             : undefined;
+        const removedPurchase =
+          collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS
+            ? rawPurchaseDocsRef.current.find((x) => x.id === id)
+            : undefined;
+        const removedSales =
+          collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS
+            ? rawSalesDocsRef.current.find((x) => x.id === id)
+            : undefined;
+        const removedPrc =
+          collectionName === FIRESTORE_COLLECTIONS.PRCS
+            ? rawPrcOrdersRef.current.find((x) => x.id === id)
+            : undefined;
+        const removedProcessLog =
+          collectionName === FIRESTORE_COLLECTIONS.PROCESS_LOGS
+            ? rawProcessLogs.find((x) => x.id === id)
+            : undefined;
+        const removedOutsource =
+          collectionName === FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS
+            ? rawOutsourceChallans.find((x) => x.id === id)
+            : undefined;
+        const removedScrap =
+          collectionName === FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS
+            ? rawGateAndAuditRecords.find((x) => x.id === id)
+            : undefined;
+        const removedMaint =
+          collectionName === FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME
+            ? rawMachineDowntime.find((x) => x.id === id)
+            : undefined;
+
         const targetRef = doc(wsCol(db, collectionName), id);
         await deleteDoc(targetRef);
         const serverCheck = await verifyDeleteOnServer(db, targetRef);
@@ -4891,20 +4935,216 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? `Admin force deleted ${docRefLabel} from Desktop (bypassed linked-record guard, status: ${serverCheck})`
             : `Deleted ${docRefLabel} from Desktop (status: ${serverCheck})`
         );
+
+        let nextPurchaseDocs = rawPurchaseDocsRef.current;
+        let nextSalesDocs = rawSalesDocsRef.current;
+        let nextPrcOrders = rawPrcOrdersRef.current;
+        let nextQcRecords = rawQcRecordsRef.current;
+        let nextStoreTxns = rawStoreTxnsRef.current;
+        const extraAffectedItems = new Set<string>();
+
+        const resetRejectionReviewIfLinked = async (refToken: string) => {
+          const token = refToken.trim().toLowerCase();
+          if (!token) return;
+          const linkedReviews = nextQcRecords.filter(
+            (q) =>
+              effectiveQcModule(q) === 'REJECTION_REVIEW' &&
+              q.consequenceApplied &&
+              ((q.reportNo || '').trim().toLowerCase() === token ||
+                (q.refDocNo || '').trim().toLowerCase() === token)
+          );
+          for (const rev of linkedReviews) {
+            await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.QC_RECORDS), rev.id), {
+              subStatus: 'PARTIAL_PENDING',
+              consequenceApplied: false,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+            nextQcRecords = nextQcRecords.map((q) =>
+              q.id === rev.id ? { ...q, subStatus: 'PARTIAL_PENDING', consequenceApplied: false } : q
+            );
+          }
+        };
+
         if (collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
-          await syncItemOperationalCounters({ purchaseDocs: rawPurchaseDocsRef.current.filter((x) => x.id !== id) });
+          nextPurchaseDocs = nextPurchaseDocs.filter((x) => x.id !== id);
+          if (removedPurchase?.docType === 'PO' && (removedPurchase.indentRefNo || '').trim()) {
+            const indKey = (removedPurchase.indentRefNo || '').trim().toLowerCase();
+            const hasOtherPo = nextPurchaseDocs.some(
+              (p) => p.docType === 'PO' && (p.indentRefNo || '').trim().toLowerCase() === indKey
+            );
+            const parentIndent = nextPurchaseDocs.find(
+              (p) => p.docType === 'INDENT' && p.docNo.trim().toLowerCase() === indKey
+            );
+            if (!hasOtherPo && parentIndent && parentIndent.status === 'COMPLETED') {
+              await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.PURCHASE_ORDERS), parentIndent.id), {
+                status: 'APPROVED',
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+              nextPurchaseDocs = nextPurchaseDocs.map((p) =>
+                p.id === parentIndent.id ? { ...p, status: 'APPROVED' } : p
+              );
+            }
+          }
+          await syncItemOperationalCounters({ purchaseDocs: nextPurchaseDocs });
         } else if (collectionName === FIRESTORE_COLLECTIONS.PRCS) {
-          await syncItemOperationalCounters({ prcOrders: rawPrcOrdersRef.current.filter((x) => x.id !== id) });
+          nextPrcOrders = nextPrcOrders.filter((x) => x.id !== id);
+          if (removedPrc?.prcType === 'REWORK' && removedPrc.instruction) {
+            const m = removedPrc.instruction.match(/REJ\/[\w/-]+/i);
+            if (m) await resetRejectionReviewIfLinked(m[0]);
+          }
+          await syncItemOperationalCounters({ prcOrders: nextPrcOrders, qcRecords: nextQcRecords });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.PROCESS_LOGS) {
+          if (removedProcessLog) {
+            const linkedPrc = nextPrcOrders.find(
+              (p) =>
+                (removedProcessLog.prcId && p.id === removedProcessLog.prcId) ||
+                p.prcNo.trim().toLowerCase() === (removedProcessLog.prcNo || '').trim().toLowerCase()
+            );
+            if (linkedPrc) {
+              const reversal = computeQrLogDeletionReversal(linkedPrc, removedProcessLog);
+              await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.PRCS), linkedPrc.id), {
+                ...reversal,
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+              nextPrcOrders = nextPrcOrders.map((p) => (p.id === linkedPrc.id ? { ...p, ...reversal } : p));
+            }
+          }
+          await syncItemOperationalCounters({ prcOrders: nextPrcOrders });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS) {
+          if (removedOutsource?.challanNo) {
+            const chKey = removedOutsource.challanNo.trim().toLowerCase();
+            const linkedVqc = nextQcRecords.filter(
+              (q) =>
+                effectiveQcModule(q) === 'VENDOR_INSPECTION' &&
+                (q.refDocNo || '').trim().toLowerCase() === chKey &&
+                String(q.subStatus || '').toUpperCase() !== 'COMPLETED'
+            );
+            for (const q of linkedVqc) {
+              await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.QC_RECORDS), q.id)).catch(() => {});
+              nextQcRecords = nextQcRecords.filter((x) => x.id !== q.id);
+            }
+            const linkedScraps = rawGateAndAuditRecords.filter(
+              (g) => g.recordType === 'SCRAP_REGISTER' && (g.refDocNo || '').trim().toLowerCase() === chKey
+            );
+            for (const scr of linkedScraps) {
+              await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS), scr.id)).catch(() => {});
+            }
+          }
+          await syncItemOperationalCounters({ qcRecords: nextQcRecords });
+        } else if (collectionName === FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS) {
+          if (removedScrap?.recordType === 'SCRAP_REGISTER') {
+            if (removedScrap.refDocNo) await resetRejectionReviewIfLinked(removedScrap.refDocNo);
+            const m = (removedScrap.remark || '').match(/REJ\/[\w/-]+/i);
+            if (m) await resetRejectionReviewIfLinked(m[0]);
+          }
+          if (nextQcRecords !== rawQcRecordsRef.current) {
+            await syncItemOperationalCounters({ qcRecords: nextQcRecords });
+          }
+        } else if (collectionName === FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME) {
+          if (
+            removedMaint &&
+            removedMaint.recordType === 'PM_PLAN' &&
+            (removedMaint.status === 'RESOLVED' || removedMaint.workflowStage === 'COMPLETED') &&
+            removedMaint.linkedGaugeCode
+          ) {
+            const gCode = removedMaint.linkedGaugeCode.trim().toLowerCase();
+            const followUps = rawMachineDowntime.filter(
+              (m) =>
+                m.id !== id &&
+                m.recordType === 'PM_PLAN' &&
+                m.workflowStage === 'PLANNED' &&
+                (m.linkedGaugeCode || '').trim().toLowerCase() === gCode &&
+                (m.remark || '').toLowerCase().includes((removedMaint.logNo || '').trim().toLowerCase())
+            );
+            for (const fm of followUps) {
+              await deleteDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME), fm.id)).catch(() => {});
+            }
+          }
         } else if (collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS) {
+          nextQcRecords = nextQcRecords.filter((x) => x.id !== id);
+          if (removedQc) {
+            const qMod = effectiveQcModule(removedQc);
+            if (qMod === 'INWARD_QC') {
+              const grnRef = (removedQc.refDocNo || '').trim().toLowerCase();
+              const grnId = parseQualityDetails(removedQc.detailsJson).grnId || '';
+              const parentGrn = nextStoreTxns.find(
+                (t) =>
+                  t.txnType === 'GRN' &&
+                  ((grnId && t.id === grnId) || (grnRef && t.docNo.trim().toLowerCase() === grnRef))
+              );
+              if (parentGrn) {
+                await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), parentGrn.id), {
+                  status: 'PENDING',
+                  acceptedQty: 0,
+                  rejectedQty: 0,
+                  missedQty: 0,
+                  scrapQty: 0,
+                  updatedAt: serverTimestamp(),
+                }).catch(() => {});
+                nextStoreTxns = nextStoreTxns.map((t) =>
+                  t.id === parentGrn.id
+                    ? { ...t, status: 'PENDING', acceptedQty: 0, rejectedQty: 0, missedQty: 0, scrapQty: 0 }
+                    : t
+                );
+                extractItemNamesFromRecord(
+                  FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+                  parentGrn as unknown as Record<string, unknown>
+                ).forEach((n) => extraAffectedItems.add(n));
+              }
+            } else if ((qMod === 'FINAL_INSPECTION' || qMod === 'VENDOR_INSPECTION') && removedQc.prcNo) {
+              const prcKey = removedQc.prcNo.trim().toLowerCase();
+              const parentPrc = nextPrcOrders.find((p) => p.prcNo.trim().toLowerCase() === prcKey);
+              if (parentPrc) {
+                const nextCompleted = Math.max(0, roundStoreQty((parentPrc.completedQty || 0) - (removedQc.acceptedQty || 0)));
+                const nextRejected = Math.max(0, roundStoreQty((parentPrc.rejectedQty || 0) - (removedQc.rejectedQty || 0)));
+                const nextPendingQc = Math.max(0, roundStoreQty((parentPrc.pendingQcQty || 0) - (removedQc.inspectedQty || 0)));
+                await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.PRCS), parentPrc.id), {
+                  completedQty: nextCompleted,
+                  rejectedQty: nextRejected,
+                  pendingQcQty: nextPendingQc,
+                  updatedAt: serverTimestamp(),
+                }).catch(() => {});
+                nextPrcOrders = nextPrcOrders.map((p) =>
+                  p.id === parentPrc.id
+                    ? { ...p, completedQty: nextCompleted, rejectedQty: nextRejected, pendingQcQty: nextPendingQc }
+                    : p
+                );
+              }
+            }
+          }
+          extractItemNamesFromRecord(
+            collectionName,
+            removedQc as unknown as Record<string, unknown>
+          ).forEach((n) => extraAffectedItems.add(n));
           await syncItemOperationalCounters({
-            qcRecords: rawQcRecordsRef.current.filter((x) => x.id !== id),
-            reconcileStockItemNames: extractItemNamesFromRecord(
-              collectionName,
-              removedQc as unknown as Record<string, unknown>
-            ),
+            qcRecords: nextQcRecords,
+            storeTxns: nextStoreTxns,
+            prcOrders: nextPrcOrders,
+            reconcileStockItemNames: Array.from(extraAffectedItems),
           });
         } else if (collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS) {
-          await syncItemOperationalCounters({ salesDocs: rawSalesDocsRef.current.filter((x) => x.id !== id) });
+          nextSalesDocs = nextSalesDocs.filter((x) => x.id !== id);
+          if (removedSales?.sourceDocId) {
+            const srcId = removedSales.sourceDocId.trim();
+            const hasOther = nextSalesDocs.some(
+              (s) =>
+                s.sourceDocId === srcId &&
+                s.docType === removedSales.docType &&
+                !['CANCELLED', 'REGRETTED'].includes(String(s.status || '').toUpperCase())
+            );
+            const parentDoc = nextSalesDocs.find((s) => s.id === srcId);
+            if (!hasOther && parentDoc && parentDoc.status === 'COMPLETED') {
+              const revertStatus = parentDoc.docType === 'ENQUIRY' ? 'PENDING' : 'APPROVED';
+              await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.SALES_DOCS), parentDoc.id), {
+                status: revertStatus,
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+              nextSalesDocs = nextSalesDocs.map((s) =>
+                s.id === parentDoc.id ? { ...s, status: revertStatus } : s
+              );
+            }
+          }
+          await syncItemOperationalCounters({ salesDocs: nextSalesDocs });
         } else if (collectionName === FIRESTORE_COLLECTIONS.DISPATCHES) {
           await syncItemOperationalCounters({
             dispatchRecords: rawDispatchRecordsRef.current.filter((x) => x.id !== id),
@@ -4915,7 +5155,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         } else if (collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS) {
           await syncItemOperationalCounters({
-            storeTxns: rawStoreTxnsRef.current.filter((x) => x.id !== id),
+            storeTxns: nextStoreTxns.filter((x) => x.id !== id),
             reconcileStockItemNames: extractItemNamesFromRecord(
               collectionName,
               removedStoreTxn as unknown as Record<string, unknown>
@@ -4957,7 +5197,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : undefined;
     const storeRow =
       collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS
-        ? rawStoreTxns.find((s) => s.id === id)
+        ? rawStoreTxnsRef.current.find((s) => s.id === id)
         : undefined;
     const isAdminOnlyStoreDelete =
       storeRow != null &&
@@ -5112,9 +5352,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           extractItemNamesFromRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, txn as unknown as Record<string, unknown>)
         );
 
+        const liveTxns = rawStoreTxnsRef.current;
+        const liveQcs = rawQcRecordsRef.current;
         const siblingIirs =
           txn.txnType === 'GRN'
-            ? rawStoreTxns.filter(
+            ? liveTxns.filter(
                 (s) =>
                   s.id !== txn.id &&
                   s.txnType === 'INSPECTION' &&
@@ -5129,7 +5371,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const linkedQcs =
           txn.txnType === 'GRN'
-            ? rawQcRecords.filter(
+            ? liveQcs.filter(
                 (q) =>
                   effectiveQcModule(q) === 'INWARD_QC' &&
                   ((q.refDocNo || '').trim().toLowerCase() === docKey || parseQualityDetails(q.detailsJson).grnId === txn.id)
@@ -5160,8 +5402,34 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const removedStoreIds = new Set<string>([txn.id, ...siblingIirs.map((s) => s.id)]);
         const removedQcIds = new Set<string>(linkedQcs.map((q) => q.id));
-        const remainingStoreTxns = rawStoreTxns.filter((t) => !removedStoreIds.has(t.id));
-        const remainingQcRecords = rawQcRecords.filter((q) => !removedQcIds.has(q.id));
+        let remainingStoreTxns = liveTxns.filter((t) => !removedStoreIds.has(t.id));
+        const remainingQcRecords = liveQcs.filter((q) => !removedQcIds.has(q.id));
+
+        if (txn.txnType === 'INSPECTION' && (txn.challanInvNo || '').trim()) {
+          const grnKey = txn.challanInvNo.trim().toLowerCase();
+          const parentGrn = remainingStoreTxns.find(
+            (t) => t.txnType === 'GRN' && t.docNo.trim().toLowerCase() === grnKey
+          );
+          if (parentGrn) {
+            await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), parentGrn.id), {
+              status: 'PENDING',
+              acceptedQty: 0,
+              rejectedQty: 0,
+              missedQty: 0,
+              scrapQty: 0,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+            remainingStoreTxns = remainingStoreTxns.map((t) =>
+              t.id === parentGrn.id
+                ? { ...t, status: 'PENDING', acceptedQty: 0, rejectedQty: 0, missedQty: 0, scrapQty: 0 }
+                : t
+            );
+            extractItemNamesFromRecord(
+              FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+              parentGrn as unknown as Record<string, unknown>
+            ).forEach((n) => affectedItems.add(n));
+          }
+        }
 
         if (txn.txnType === 'GRN' && txn.poNo) {
           await applyGrnToPurchaseOrder(txn.poNo, [], remainingStoreTxns);
@@ -5173,14 +5441,23 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const targetPrc = rawPrcOrdersRef.current.find((p) => p.prcNo.trim().toLowerCase() === prcKey);
           if (targetPrc) {
             const baseMats = [...buildDefaultPrcMaterials(targetPrc, rawItemsRef.current, bomDefinitions)];
-            const itemKey = txn.itemName.trim().toLowerCase();
-            const mIdx = baseMats.findIndex((m) => m.itemName.trim().toLowerCase() === itemKey);
-            if (mIdx >= 0) {
-              const decremented = Math.max(0, roundStoreQty((Number(baseMats[mIdx].issuedQty) || 0) - (Number(txn.qty) || 0)));
-              baseMats[mIdx] = {
-                ...baseMats[mIdx],
-                issuedQty: decremented,
-              };
+            const parsedLines = parseStoreLineItems(txn);
+            const linesToReverse =
+              parsedLines.length > 0 ? parsedLines : [{ itemName: txn.itemName, qty: Number(txn.qty) || 0 }];
+            let changed = false;
+            linesToReverse.forEach((ln) => {
+              const itemKey = String(ln.itemName || '').trim().toLowerCase();
+              const mIdx = baseMats.findIndex((m) => m.itemName.trim().toLowerCase() === itemKey);
+              if (mIdx >= 0) {
+                const decremented = Math.max(
+                  0,
+                  roundStoreQty((Number(baseMats[mIdx].issuedQty) || 0) - (Number(ln.qty) || 0))
+                );
+                baseMats[mIdx] = { ...baseMats[mIdx], issuedQty: decremented };
+                changed = true;
+              }
+            });
+            if (changed) {
               const nextReqJson = serializePrcRequiredMaterials(baseMats).slice(0, 24000);
               const nextIssuedTotal = roundStoreQty(baseMats.reduce((s, m) => s + (Number(m.issuedQty) || 0), 0));
               await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.PRCS), targetPrc.id), {
@@ -6892,7 +7169,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAt: serverTimestamp(),
       });
       const updatedTxn: StoreTxnRecord = { ...txn, status: nextStatus, issuedTo: adminName };
-      const nextTxns = rawStoreTxns.map((s) => (s.id === txn.id ? updatedTxn : s));
+      const nextTxns = rawStoreTxnsRef.current.map((s) => (s.id === txn.id ? updatedTxn : s));
       if (approve) {
         await syncItemOperationalCounters({
           storeTxns: nextTxns,

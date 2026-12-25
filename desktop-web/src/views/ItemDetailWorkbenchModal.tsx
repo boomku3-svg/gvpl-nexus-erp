@@ -40,7 +40,15 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
   existingBom,
   onClose,
 }) => {
-  const { items, configMasters, bomDefinitions, companyInfo, canWrite, saveRecord, notify } = useErp();
+  const { items, configMasters, bomDefinitions, companyInfo, isAdmin, canWriteModule, canModifyModule, saveRecord, notify } = useErp();
+  const canEditWorkbench =
+    isAdmin ||
+    canWriteModule('Item Master') ||
+    canModifyModule('Item Master') ||
+    canWriteModule('Production') ||
+    canModifyModule('Production') ||
+    canWriteModule('NPD') ||
+    canModifyModule('NPD');
 
   const [tab, setTab] = useState<WorkbenchTab>('PROCESS');
   const [drawingNo, setDrawingNo] = useState('');
@@ -131,7 +139,7 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
   };
 
   const handleSaveWorkbench = async () => {
-    if (saving || !canWrite) return;
+    if (saving || !canEditWorkbench) return;
     setSaving(true);
     try {
       const latestRev = data.revisions[data.revisions.length - 1];
@@ -222,7 +230,7 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
             >
               Close
             </button>
-            {canWrite && (
+            {canEditWorkbench && (
               <SaveActionButton saving={saving} label="Save Workbench" onClick={handleSaveWorkbench} />
             )}
           </div>

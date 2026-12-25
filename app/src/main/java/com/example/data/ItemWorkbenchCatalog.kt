@@ -212,8 +212,8 @@ object ItemWorkbenchCatalog {
 
             val detArr = o.optJSONArray("processDetails")
             val processDetails = if (detArr != null) {
-                (0 until detArr.length()).map { i ->
-                    val r = detArr.getJSONObject(i)
+                (0 until detArr.length()).mapNotNull { i ->
+                    val r = detArr.optJSONObject(i) ?: return@mapNotNull null
                     ProcessDetailRow(
                         processNo = r.optString("processNo"),
                         processName = r.optString("processName"),
@@ -230,8 +230,8 @@ object ItemWorkbenchCatalog {
 
             val matArr = o.optJSONArray("bomMaterials")
             val bomMaterials = if (matArr != null) {
-                (0 until matArr.length()).map { i ->
-                    val r = matArr.getJSONObject(i)
+                (0 until matArr.length()).mapNotNull { i ->
+                    val r = matArr.optJSONObject(i) ?: return@mapNotNull null
                     MaterialRow(
                         partCode = r.optString("partCode"),
                         componentName = r.optString("componentName"),
@@ -247,8 +247,8 @@ object ItemWorkbenchCatalog {
 
             val packArr = o.optJSONArray("packingStandards")
             val packingStandards = if (packArr != null) {
-                (0 until packArr.length()).map { i ->
-                    val r = packArr.getJSONObject(i)
+                (0 until packArr.length()).mapNotNull { i ->
+                    val r = packArr.optJSONObject(i) ?: return@mapNotNull null
                     PackingRow(
                         packingType = r.optString("packingType"),
                         qtyPerBox = r.optDouble("qtyPerBox", 10.0),
@@ -262,8 +262,8 @@ object ItemWorkbenchCatalog {
 
             val revArr = o.optJSONArray("revisions")
             val revisions = if (revArr != null) {
-                (0 until revArr.length()).map { i ->
-                    val r = revArr.getJSONObject(i)
+                (0 until revArr.length()).mapNotNull { i ->
+                    val r = revArr.optJSONObject(i) ?: return@mapNotNull null
                     RevisionRow(
                         revNo = r.optString("revNo"),
                         revDate = r.optString("revDate"),
@@ -276,8 +276,8 @@ object ItemWorkbenchCatalog {
 
             val inspArr = o.optJSONArray("inspectionParams")
             val inspectionParams = if (inspArr != null) {
-                (0 until inspArr.length()).map { i ->
-                    val r = inspArr.getJSONObject(i)
+                (0 until inspArr.length()).mapNotNull { i ->
+                    val r = inspArr.optJSONObject(i) ?: return@mapNotNull null
                     InspectionParamRow(
                         paramName = r.optString("paramName"),
                         specification = r.optString("specification"),

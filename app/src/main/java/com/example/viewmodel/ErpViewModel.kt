@@ -3839,9 +3839,39 @@ class ErpViewModel(
                         }.forEach { scr ->
                             repository.deleteDocument("gate_and_audit_records", scr.id)
                         }
+                        if (txn.challanInvNo.isNotBlank()) {
+                            val parentGrn = allStoreTxns.value.firstOrNull { s ->
+                                s.id.isNotBlank() &&
+                                    s.id != txn.id &&
+                                    s.txnType == "GRN" &&
+                                    s.docNo.equals(txn.challanInvNo.trim(), ignoreCase = true)
+                            }
+                            if (parentGrn != null) {
+                                repository.updateFields(
+                                    "store_transactions",
+                                    parentGrn.id,
+                                    mapOf(
+                                        "status" to "PENDING",
+                                        "acceptedQty" to 0.0,
+                                        "rejectedQty" to 0.0,
+                                        "missedQty" to 0.0,
+                                        "scrapQty" to 0.0
+                                    )
+                                )
+                                affectedItems += extractAffectedItemsFromStoreTxn(parentGrn)
+                            }
+                        }
                     }
 
-                    val remainingStoreTxns = allStoreTxns.value.filter { it.id !in deletedTxnIds }
+                    val remainingStoreTxns = allStoreTxns.value.filter { it.id !in deletedTxnIds }.map { s ->
+                        if (txn.txnType == "INSPECTION" &&
+                            txn.challanInvNo.isNotBlank() &&
+                            s.txnType == "GRN" &&
+                            s.docNo.equals(txn.challanInvNo.trim(), ignoreCase = true)
+                        ) {
+                            s.copy(status = "PENDING", acceptedQty = 0.0, rejectedQty = 0.0, missedQty = 0.0, scrapQty = 0.0)
+                        } else s
+                    }
                     val remainingQcRecords = if (deletedQcIds.isNotEmpty()) {
                         allQcRecords.value.filter { it.id !in deletedQcIds }
                     } else {
@@ -4401,12 +4431,17 @@ class ErpViewModel(
             return
         }
         val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
-        val indentNo = FinancialYearHelper.nextFyScopedDocNo(
-            prefix = "PR",
-            fy = fy,
-            existingDocNos = allPurchaseDocs.value.filter { it.docType == "INDENT" }.map { it.docNo },
-            padDigits = 3
+        val indentNo = GvplPurchaseCatalog.nextPurchaseDocNo(
+            docs = allPurchaseDocs.value,
+            docType = "INDENT",
+            financialYear = fy
         )
+        val matchedItem = items.value.firstOrNull {
+            it.itemName.equals(row.itemName.trim(), true) ||
+                (row.itemCode.isNotBlank() && it.itemCode.equals(row.itemCode.trim(), true))
+        }
+        val gstPct = matchedItem?.gstPercent ?: 18.0
+        val halfGst = kotlin.math.round((gstPct / 2.0) * 100.0) / 100.0
         val qty = StoreCatalog.round3(row.netShortage)
         val rate = row.price
         val line = PurchaseLineItem(
@@ -4424,7 +4459,7 @@ class ErpViewModel(
             uom = row.uom.ifBlank { "NOS" },
             qty = qty,
             rate = rate,
-            gstPercent = 18.0,
+            gstPercent = gstPct,
             deliveryDate = todayStr(),
             remark = "MRP Auto Indent"
         )
@@ -4449,10 +4484,10 @@ class ErpViewModel(
                 receiveQty = 0.0,
                 pendingQty = qty,
                 rate = rate,
-                cgstPercent = 9.0,
-                sgstPercent = 9.0,
+                cgstPercent = halfGst,
+                sgstPercent = halfGst,
                 subTotal = subTotal,
-                netAmount = subTotal * 1.18,
+                netAmount = kotlin.math.round(subTotal * (1.0 + gstPct / 100.0) * 100.0) / 100.0,
                 leadTimeDays = 7,
                 moq = 1.0,
                 feasible = "YES",
@@ -4961,6 +4996,7 @@ class ErpViewModel(
             )
             viewModelScope.launch {
                 repository.saveDocument("gate_and_audit_records", null, { u, m -> scrapRec.toCreateMap(u, m) })
+                    .onFailure { showMessage("Jobwork received, but Bhukki Scrap log skipped: ${it.localizedMessage}") }
             }
         }
         // Strict Job-Work QC Gate: auto-queue received outsourced parts into Vendor Inspection QC
@@ -4995,8 +5031,16 @@ class ErpViewModel(
     }
 
     fun saveQcRecord(qc: QcRecord) {
-        if (!requireModuleAction("Quality & NDT", if (qc.id.isBlank()) 'W' else 'M')) return
         val mod = GvplQualityCatalog.effectiveModule(qc)
+        val qcAction = if (qc.id.isBlank()) 'W' else 'M'
+        val canProdQueue = qc.id.isBlank() &&
+            (mod == "FINAL_INSPECTION" || mod == "VENDOR_INSPECTION") &&
+            (GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'W') ||
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'M'))
+        val canStoreInward = mod == "INWARD_QC" &&
+            (GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W') ||
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'M'))
+        if (!canProdQueue && !canStoreInward && !requireModuleAction("Quality & NDT", qcAction)) return
         val det = GvplQualityCatalog.parseDetails(qc.detailsJson)
         val validation = when (mod) {
             "GAUGE_STOCK" -> QualityValidation.validateGaugeStockRecord(
@@ -5304,9 +5348,11 @@ class ErpViewModel(
                     it.txnType == "OUT_CHALLAN" && qc.reportNo.isNotBlank() && it.remark.contains(qc.reportNo, ignoreCase = true)
                 }
                 if (hasReturnChallan) return "${qc.reportNo} saved (Vendor Return Challan already exists)" to null
-                val canStore = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W')
+                val canStore = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W') ||
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Quality & NDT", 'W') ||
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Quality & NDT", 'M')
                 if (!canStore) {
-                    return "FAILED:Store write access required to create Out Challan" to null
+                    return "FAILED:Store or Quality write access required to create Out Challan" to null
                 }
                 val chNo = StoreCatalog.nextStoreDocNo(allStoreTxns.value, "OUT_CHALLAN", fy)
                 val linkedGrn = allStoreTxns.value.firstOrNull {
@@ -6184,11 +6230,25 @@ class ErpViewModel(
             repository.deleteDocument("sales_docs", doc.id)
                 .fold(
                     onSuccess = {
-                        if (doc.docType.equals("SALES_ORDER", ignoreCase = true)) {
-                            val latestSales = allSalesDocs.value.ifEmpty {
-                                runCatching { repository.observeSalesDocs().first() }.getOrDefault(emptyList())
+                        var nextSales = allSalesDocs.value.ifEmpty {
+                            runCatching { repository.observeSalesDocs().first() }.getOrDefault(emptyList())
+                        }.filter { it.id != doc.id }
+                        if (doc.sourceDocId.isNotBlank()) {
+                            val srcId = doc.sourceDocId.trim()
+                            val hasOther = nextSales.any {
+                                it.sourceDocId == srcId &&
+                                    it.docType.equals(doc.docType, true) &&
+                                    it.status.uppercase() !in listOf("CANCELLED", "REGRETTED")
                             }
-                            syncItemOperationalCounters(salesDocsOverride = latestSales.filter { it.id != doc.id })
+                            val parentDoc = nextSales.firstOrNull { it.id == srcId }
+                            if (!hasOther && parentDoc != null && parentDoc.status.equals("COMPLETED", true)) {
+                                val revertStatus = if (parentDoc.docType.equals("ENQUIRY", true)) "PENDING" else "APPROVED"
+                                repository.updateFields("sales_docs", parentDoc.id, mapOf("status" to revertStatus))
+                                nextSales = nextSales.map { if (it.id == parentDoc.id) it.copy(status = revertStatus) else it }
+                            }
+                        }
+                        if (doc.docType.equals("SALES_ORDER", ignoreCase = true)) {
+                            syncItemOperationalCounters(salesDocsOverride = nextSales)
                         }
                         showMessage("Deleted ${doc.docNo}")
                         repository.recordAuditLog("Sales", "DELETE", doc.docNo, "Deleted ${doc.docType} ${doc.docNo}")
@@ -6791,8 +6851,96 @@ class ErpViewModel(
             repository.deleteDocument(collectionName, docId).fold(
                 onSuccess = {
                     when (collectionName) {
-                        "purchase_orders" -> syncItemOperationalCounters(purchaseDocsOverride = allPurchaseDocs.value.filter { it.id != docId })
-                        "prcs" -> syncItemOperationalCounters(prcsOverride = allPrcs.value.filter { it.id != docId })
+                        "purchase_orders" -> {
+                            val removedPo = allPurchaseDocs.value.firstOrNull { it.id == docId }
+                            var nextDocs = allPurchaseDocs.value.filter { it.id != docId }
+                            if (removedPo != null && removedPo.docType == "PO" && removedPo.indentRefNo.isNotBlank()) {
+                                val indKey = removedPo.indentRefNo.trim()
+                                val hasOther = nextDocs.any { it.docType == "PO" && it.indentRefNo.equals(indKey, true) }
+                                val parentIndent = nextDocs.firstOrNull { it.docType == "INDENT" && it.docNo.equals(indKey, true) }
+                                if (!hasOther && parentIndent != null && parentIndent.status.equals("COMPLETED", true)) {
+                                    repository.updateFields("purchase_orders", parentIndent.id, mapOf("status" to "APPROVED"))
+                                    nextDocs = nextDocs.map { if (it.id == parentIndent.id) it.copy(status = "APPROVED") else it }
+                                }
+                            }
+                            syncItemOperationalCounters(purchaseDocsOverride = nextDocs)
+                        }
+                        "prcs" -> {
+                            val removedPrc = allPrcs.value.firstOrNull { it.id == docId }
+                            var nextQc = allQcRecords.value
+                            if (removedPrc != null && removedPrc.prcType == "REWORK") {
+                                val rejNo = Regex("REJ/[\\w/-]+", RegexOption.IGNORE_CASE).find(removedPrc.instruction)?.value
+                                if (!rejNo.isNullOrBlank()) {
+                                    val linked = nextQc.filter {
+                                        GvplQualityCatalog.effectiveModule(it) == "REJECTION_REVIEW" &&
+                                            it.consequenceApplied &&
+                                            (it.reportNo.equals(rejNo, true) || it.refDocNo.equals(rejNo, true))
+                                    }
+                                    linked.forEach { rev ->
+                                        repository.updateFields("qc_records", rev.id, mapOf("subStatus" to "PARTIAL_PENDING", "consequenceApplied" to false))
+                                    }
+                                    val linkedIds = linked.map { it.id }.toSet()
+                                    nextQc = nextQc.map { if (it.id in linkedIds) it.copy(subStatus = "PARTIAL_PENDING", consequenceApplied = false) else it }
+                                }
+                            }
+                            syncItemOperationalCounters(prcsOverride = allPrcs.value.filter { it.id != docId }, qcRecordsOverride = nextQc)
+                        }
+                        "outsource_challans" -> {
+                            val removedVc = allOutsourceChallans.value.firstOrNull { it.id == docId }
+                            var nextQc = allQcRecords.value
+                            if (removedVc != null && removedVc.challanNo.isNotBlank()) {
+                                val chKey = removedVc.challanNo.trim()
+                                val linkedVqc = nextQc.filter {
+                                    GvplQualityCatalog.effectiveModule(it) == "VENDOR_INSPECTION" &&
+                                        it.refDocNo.equals(chKey, true) &&
+                                        !it.subStatus.equals("COMPLETED", true)
+                                }
+                                linkedVqc.forEach { q -> repository.deleteDocument("qc_records", q.id) }
+                                val removedQcIds = linkedVqc.map { it.id }.toSet()
+                                nextQc = nextQc.filter { it.id !in removedQcIds }
+                                gateAndAuditRecords.value.filter {
+                                    it.recordType == "SCRAP_REGISTER" && it.refDocNo.equals(chKey, true)
+                                }.forEach { scr -> repository.deleteDocument("gate_and_audit_records", scr.id) }
+                            }
+                            syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                        }
+                        "gate_and_audit_records" -> {
+                            val removedScr = gateAndAuditRecords.value.firstOrNull { it.id == docId }
+                            var nextQc = allQcRecords.value
+                            if (removedScr != null && removedScr.recordType == "SCRAP_REGISTER") {
+                                val rejNo = removedScr.refDocNo.takeIf { it.startsWith("REJ/", true) }
+                                    ?: Regex("REJ/[\\w/-]+", RegexOption.IGNORE_CASE).find(removedScr.remark)?.value
+                                if (!rejNo.isNullOrBlank()) {
+                                    val linked = nextQc.filter {
+                                        GvplQualityCatalog.effectiveModule(it) == "REJECTION_REVIEW" &&
+                                            it.consequenceApplied &&
+                                            (it.reportNo.equals(rejNo, true) || it.refDocNo.equals(rejNo, true))
+                                    }
+                                    linked.forEach { rev ->
+                                        repository.updateFields("qc_records", rev.id, mapOf("subStatus" to "PARTIAL_PENDING", "consequenceApplied" to false))
+                                    }
+                                    val linkedIds = linked.map { it.id }.toSet()
+                                    nextQc = nextQc.map { if (it.id in linkedIds) it.copy(subStatus = "PARTIAL_PENDING", consequenceApplied = false) else it }
+                                }
+                            }
+                            syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                        }
+                        "machine_downtime" -> {
+                            val removedPm = allMachineDowntime.value.firstOrNull { it.id == docId }
+                            if (removedPm != null &&
+                                removedPm.recordType == "PM_PLAN" &&
+                                (removedPm.status == "RESOLVED" || removedPm.workflowStage == "COMPLETED") &&
+                                removedPm.linkedGaugeCode.isNotBlank()
+                            ) {
+                                allMachineDowntime.value.filter {
+                                    it.id != docId &&
+                                        it.recordType == "PM_PLAN" &&
+                                        it.workflowStage == "PLANNED" &&
+                                        it.linkedGaugeCode.equals(removedPm.linkedGaugeCode, true) &&
+                                        it.remark.contains(removedPm.logNo, ignoreCase = true)
+                                }.forEach { fm -> repository.deleteDocument("machine_downtime", fm.id) }
+                            }
+                        }
                         "process_logs" -> {
                             val removedLog = preRemovedLog
                             val linkedPrc = removedLog?.let { log ->
@@ -6820,9 +6968,51 @@ class ErpViewModel(
                         }
                         "qc_records" -> {
                             val removedQc = allQcRecords.value.firstOrNull { it.id == docId }
-                            val affected = setOfNotNull(removedQc?.productName?.trim()?.lowercase()?.takeIf { it.isNotBlank() })
+                            val affected = mutableSetOf<String>()
+                            removedQc?.productName?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let { affected += it }
+                            var nextTxns = allStoreTxns.value
+                            var nextPrcs = allPrcs.value
+                            if (removedQc != null) {
+                                val qMod = GvplQualityCatalog.effectiveModule(removedQc)
+                                if (qMod == "INWARD_QC") {
+                                    val grnId = GvplQualityCatalog.parseDetails(removedQc.detailsJson).grnId
+                                    val grnRef = removedQc.refDocNo.trim()
+                                    val parentGrn = nextTxns.firstOrNull {
+                                        it.txnType == "GRN" &&
+                                            ((grnId.isNotBlank() && it.id == grnId) || (grnRef.isNotBlank() && it.docNo.equals(grnRef, true)))
+                                    }
+                                    if (parentGrn != null && parentGrn.id.isNotBlank()) {
+                                        repository.updateFields(
+                                            "store_transactions",
+                                            parentGrn.id,
+                                            mapOf("status" to "PENDING", "acceptedQty" to 0.0, "rejectedQty" to 0.0, "missedQty" to 0.0, "scrapQty" to 0.0)
+                                        )
+                                        nextTxns = nextTxns.map {
+                                            if (it.id == parentGrn.id) it.copy(status = "PENDING", acceptedQty = 0.0, rejectedQty = 0.0, missedQty = 0.0, scrapQty = 0.0) else it
+                                        }
+                                        affected += extractAffectedItemsFromStoreTxn(parentGrn)
+                                    }
+                                } else if (qMod in listOf("FINAL_INSPECTION", "VENDOR_INSPECTION") && removedQc.prcNo.isNotBlank()) {
+                                    val parentPrc = nextPrcs.firstOrNull { it.prcNo.equals(removedQc.prcNo.trim(), true) }
+                                    if (parentPrc != null && parentPrc.id.isNotBlank()) {
+                                        val nextCompleted = StoreCatalog.round3((parentPrc.completedQty - removedQc.acceptedQty).coerceAtLeast(0.0))
+                                        val nextRejected = StoreCatalog.round3((parentPrc.rejectedQty - removedQc.rejectedQty).coerceAtLeast(0.0))
+                                        val nextPendingQc = StoreCatalog.round3((parentPrc.pendingQcQty - removedQc.inspectedQty).coerceAtLeast(0.0))
+                                        repository.updateFields(
+                                            "prcs",
+                                            parentPrc.id,
+                                            mapOf("completedQty" to nextCompleted, "rejectedQty" to nextRejected, "pendingQcQty" to nextPendingQc)
+                                        )
+                                        nextPrcs = nextPrcs.map {
+                                            if (it.id == parentPrc.id) it.copy(completedQty = nextCompleted, rejectedQty = nextRejected, pendingQcQty = nextPendingQc) else it
+                                        }
+                                    }
+                                }
+                            }
                             syncItemOperationalCounters(
                                 qcRecordsOverride = allQcRecords.value.filter { it.id != docId },
+                                storeTxnsOverride = nextTxns,
+                                prcsOverride = nextPrcs,
                                 reconcileStockItemNames = affected
                             )
                         }
@@ -8588,6 +8778,34 @@ class ErpViewModel(
                 .onSuccess { savedGaugeId ->
                     val nextQc = upsertOptimistic(allQcRecords.value, savedGaugeId, updatedGauge.copy(id = savedGaugeId)) { it.id }
                     syncItemOperationalCounters(qcRecordsOverride = nextQc)
+                    val hasNextPlan = allMachineDowntime.value.any { m ->
+                        m.id != maintenanceRecord.id &&
+                            catalog.effectiveRecordType(m) == "PM_PLAN" &&
+                            catalog.effectiveWorkflowStage(m) != "COMPLETED" &&
+                            m.status != "RESOLVED" &&
+                            extractGaugeCodeFromPlan(m).equals(gaugeCode, ignoreCase = true)
+                    }
+                    if (!hasNextPlan && newDueDate.isNotBlank()) {
+                        val nextLogNo = catalog.nextMaintenanceDocNo("PM", fyShort, allMachineDowntime.value)
+                        val nextPlan = MachineDowntimeRecord(
+                            logNo = nextLogNo,
+                            logDate = todayIso,
+                            machineName = "$gaugeCode - ${matchedGauge.productName.ifBlank { gaugeCode }}".take(100),
+                            department = "Quality",
+                            category = "PREVENTIVE",
+                            reportedBy = maintenanceRecord.reportedBy.ifBlank { "GVPL Maintenance" },
+                            status = "OPEN",
+                            recordType = "PM_PLAN",
+                            activityName = "Gauge Calibration: $gaugeCode".take(160),
+                            frequency = monthsToPmFrequency(freqMonths),
+                            lastMaintenanceDate = newCalDate,
+                            dueDate = newDueDate,
+                            workflowStage = "PLANNED",
+                            remark = "Auto-queued next calibration cycle after ${maintenanceRecord.logNo}",
+                            linkedGaugeCode = gaugeCode
+                        )
+                        repository.saveDocument("machine_downtime", null, { u, m -> nextPlan.toCreateMap(u, m) }, emptyMap())
+                    }
                 }
         }
     }
@@ -11186,6 +11404,10 @@ class ErpViewModel(
             val today = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
             val actor = _session.value.member?.displayName?.ifBlank { "Store" } ?: "Store"
             var issuedCount = 0
+            var totalIssuedQty = 0.0
+            val createdTxns = mutableListOf<StoreTxnRecord>()
+            val affectedItems = mutableSetOf<String>()
+            val prcMatLines = ProductionCatalog.buildDefaultPrcMaterials(prc, items.value, bomDefinitions.value).toMutableList()
             evaluation.exploded.forEachIndexed { idx, row ->
                 val qtyToIssue = row.requiredQty
                 val docNo = "BOM-ISS/${prc.prcNo.takeLast(8)}/${idx + 1}"
@@ -11208,12 +11430,52 @@ class ErpViewModel(
                     status = "COMPLETED",
                     remark = "Auto-issued from BOM ${bom.drawingNo} (${bom.drawingRev}) for ${prc.prcNo}"
                 )
-                repository.saveDocument("store_transactions", null, { u, m -> txn.toCreateMap(u, m) }, emptyMap())
-                if (row.matchedItemId.isNotBlank()) {
-                    val newStock = (row.availableStock - qtyToIssue).coerceAtLeast(0.0)
-                    repository.updateFields("items", row.matchedItemId, mapOf("stockQty" to newStock))
+                val saved = repository.saveDocument("store_transactions", null, { u, m -> txn.toCreateMap(u, m) }, emptyMap())
+                if (saved.isSuccess) {
+                    val savedId = saved.getOrNull().orEmpty()
+                    createdTxns += txn.copy(id = savedId.ifBlank { "bomiss_${System.currentTimeMillis()}_$idx" })
+                    if (row.line.partName.isNotBlank()) affectedItems += row.line.partName.trim()
+                    val matIdx = prcMatLines.indexOfFirst { it.itemName.trim().equals(row.line.partName.trim(), ignoreCase = true) }
+                    if (matIdx >= 0) {
+                        val existing = prcMatLines[matIdx]
+                        prcMatLines[matIdx] = existing.copy(issuedQty = StoreCatalog.round3(existing.issuedQty + qtyToIssue))
+                    } else {
+                        prcMatLines += ProductionCatalog.PrcRequiredMaterialLine(
+                            itemName = row.line.partName.trim(),
+                            itemCode = row.line.partCode,
+                            itemType = row.line.componentType.ifBlank { "RAW_MATERIAL" },
+                            uom = row.line.uom.ifBlank { "NOS" },
+                            qtyPerPc = StoreCatalog.round3(row.line.qtyPerValve),
+                            requiredQty = StoreCatalog.round3(qtyToIssue),
+                            issuedQty = StoreCatalog.round3(qtyToIssue),
+                            heatBatchNo = prc.heatNo,
+                            requiredInProcess = prc.currentStage.ifBlank { "Cutting" },
+                            remark = "Issued via BOM ${bom.drawingNo}"
+                        )
+                    }
+                    totalIssuedQty += qtyToIssue
+                    issuedCount++
                 }
-                issuedCount++
+            }
+            if (prc.id.isNotBlank() && issuedCount > 0) {
+                val updatedMatJson = ProductionCatalog.serializePrcRequiredMaterials(prcMatLines)
+                val newIssuedTotal = StoreCatalog.round3(prc.issuedQty + totalIssuedQty)
+                repository.updateFields(
+                    "prcs",
+                    prc.id,
+                    mapOf(
+                        "requiredMaterialsJson" to updatedMatJson,
+                        "issuedQty" to newIssuedTotal
+                    )
+                )
+                val updatedPrcs = allPrcs.value.map {
+                    if (it.id == prc.id) it.copy(requiredMaterialsJson = updatedMatJson, issuedQty = newIssuedTotal) else it
+                }
+                syncItemOperationalCounters(
+                    prcsOverride = updatedPrcs,
+                    storeTxnsOverride = createdTxns + allStoreTxns.value,
+                    reconcileStockItemNames = affectedItems
+                )
             }
             val shortNote = if (evaluation.shortageLineCount > 0) " (${evaluation.shortageLineCount} short)" else ""
             showMessage("Issued $issuedCount BOM components from Store for ${prc.prcNo}$shortNote.")
@@ -11991,7 +12253,9 @@ class ErpViewModel(
             return
         }
         viewModelScope.launch {
-            val pct = if (asset.maxLifeShots > 0.0) asset.currentShots / asset.maxLifeShots else 0.0
+            val safeCurrentShots = kotlin.math.max(0, kotlin.math.round(asset.currentShots).toInt()).toDouble()
+            val safeMaxLifeShots = kotlin.math.max(0, kotlin.math.round(asset.maxLifeShots).toInt()).toDouble()
+            val pct = if (safeMaxLifeShots > 0.0) safeCurrentShots / safeMaxLifeShots else 0.0
             val autoStatus = when {
                 asset.status == "SCRAPPED" -> "SCRAPPED"
                 asset.assetType != "TOOL_CONSUMPTION" && pct >= 1.0 -> "RE_SINK_REQUIRED"
@@ -12000,6 +12264,8 @@ class ErpViewModel(
             }
             val normalized = asset.copy(
                 assetCode = asset.assetCode.ifBlank { "TL-${(toolingAssets.value.size + 1).toString().padStart(3, '0')}" },
+                currentShots = safeCurrentShots,
+                maxLifeShots = safeMaxLifeShots,
                 status = autoStatus
             )
             val updates = mapOf(
@@ -12010,8 +12276,8 @@ class ErpViewModel(
                 "alloyGrade" to normalized.alloyGrade,
                 "locationType" to normalized.locationType,
                 "custodianVendor" to normalized.custodianVendor,
-                "currentShots" to normalized.currentShots,
-                "maxLifeShots" to normalized.maxLifeShots,
+                "currentShots" to safeCurrentShots.toInt(),
+                "maxLifeShots" to safeMaxLifeShots.toInt(),
                 "qty" to normalized.qty,
                 "uom" to normalized.uom,
                 "unitCost" to normalized.unitCost,
@@ -12089,7 +12355,7 @@ class ErpViewModel(
                 "docCategory" to normalized.docCategory,
                 "effectiveDate" to normalized.effectiveDate,
                 "ownerName" to normalized.ownerName,
-                "photoProofDataUrl" to normalized.photoProofDataUrl,
+                "photoProofDataUrl" to normalized.photoProofDataUrl.take(150000),
                 "status" to normalized.status,
                 "remark" to normalized.remark
             )

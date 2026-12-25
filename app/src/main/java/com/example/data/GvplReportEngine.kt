@@ -757,10 +757,15 @@ object GvplReportEngine {
                             return@forEach
                         }
                         val signedDelta = when (type) {
-                            "GRN" -> when {
-                                lines.size == 1 && t.acceptedQty > 0.0 -> t.acceptedQty
-                                lines.size == 1 && t.rejectedQty > 0.0 -> max(0.0, rawQty - t.rejectedQty)
-                                else -> rawQty
+                            "GRN" -> {
+                                if (t.status.equals("PENDING", ignoreCase = true) && t.acceptedQty <= 0.0) {
+                                    return@forEach
+                                }
+                                when {
+                                    lines.size == 1 && t.acceptedQty > 0.0 -> t.acceptedQty
+                                    lines.size == 1 && t.rejectedQty > 0.0 -> max(0.0, rawQty - t.rejectedQty)
+                                    else -> rawQty
+                                }
                             }
                             "INSPECTION", "FINAL_INSPECTION" ->
                                 if (lines.size == 1 && t.acceptedQty > 0.0) t.acceptedQty else rawQty
@@ -773,7 +778,15 @@ object GvplReportEngine {
                                 -max(0.0, rawQty - propRet)
                             }
                             "MANUAL_REJECTION", "REJECTION_SCRAP" -> -rawQty
-                            "STOCK_VERIFICATION", "STOCK_ADJUSTMENT" ->
+                            "STOCK_VERIFICATION" -> {
+                                val stUpper = t.status.trim().uppercase(Locale.ROOT)
+                                if (stUpper !in listOf("APPROVED", "VERIFIED", "COMPLETED")) {
+                                    return@forEach
+                                }
+                                val physical = if (t.acceptedQty > 0.0) t.acceptedQty else rawQty
+                                physical - t.stockBefore
+                            }
+                            "STOCK_ADJUSTMENT" ->
                                 if (lines.size == 1 && t.qty != 0.0) t.qty else ln.qty
                             else -> 0.0
                         }
@@ -2078,7 +2091,7 @@ object GvplReportEngine {
                     val uc = if (d.price > 0.0) d.price else unitCost(q.productName)
                     val cost = q.rejectedQty * uc
                     when {
-                        mod in listOf("PDI", "FINAL_INSPECTION", "HYDRO_NDT") || q.customerName.isNotBlank() -> acc.custRet += cost
+                        mod in listOf("PDI", "FINAL_INSPECTION", "HYDRO_NDT") || q.remarks.contains("customer return", ignoreCase = true) -> acc.custRet += cost
                         mod == "VENDOR_INSPECTION" || d.rejBelongsTo.contains("vendor", true) -> acc.jwMach += cost
                         else -> acc.inhouseMach += cost
                     }

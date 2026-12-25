@@ -614,18 +614,14 @@ export function sanitizeFirestoreDoc<T extends { id: string }>(
   // Normalize Purchase feasible flag cleanly across boolean/string legacy values
   if (colName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS) {
     const rawFeas = raw.feasible;
-    out.feasible =
-      typeof rawFeas === 'boolean'
-        ? rawFeas
-          ? 'YES'
-          : 'NO'
-        : typeof rawFeas === 'string'
-          ? rawFeas.trim().toLowerCase() === 'true'
-            ? 'YES'
-            : rawFeas.trim().toLowerCase() === 'false'
-              ? 'NO'
-              : rawFeas
-          : '';
+    if (typeof rawFeas === 'boolean') {
+      out.feasible = rawFeas ? 'YES' : 'NO';
+    } else if (typeof rawFeas === 'string') {
+      const f = rawFeas.trim().toLowerCase();
+      out.feasible = f === 'true' || f === 'yes' ? 'YES' : f === 'false' || f === 'no' ? 'NO' : rawFeas.trim().toUpperCase();
+    } else {
+      out.feasible = '';
+    }
   }
 
   // Check JSON-encoded sub-fields; if corrupt non-empty string, convert to '[]' & flag
