@@ -197,6 +197,60 @@ object DashboardMetrics {
         )
     }
 
+    /**
+     * Deterministic sorted signature for the current set of failing collections and error codes.
+     * Used to keep the Partial Sync warning banner hidden until the error set changes or resets.
+     */
+    fun buildSyncErrorSignature(
+        errorInfoCodes: Map<String, String>,
+        fallbackErrorKeys: Collection<String> = emptyList()
+    ): String {
+        val entries = if (errorInfoCodes.isNotEmpty()) {
+            errorInfoCodes.entries.map { (k, v) -> "${k.trim()}=${v.trim()}" }
+        } else {
+            fallbackErrorKeys.map { "${it.trim()}=ERROR" }
+        }
+        return entries.filter { it.isNotBlank() && !it.startsWith("=") }.distinct().sorted().joinToString("|")
+    }
+
+    fun shouldShowPartialSyncBanner(
+        currentSignature: String,
+        dismissedSignature: String?
+    ): Boolean = currentSignature.isNotBlank() && currentSignature != dismissedSignature
+
+    /**
+     * Produces a diagnostic message for non-Firestore exceptions whose localizedMessage is null,
+     * including the class name and top stack frame instead of an opaque generic string.
+     */
+    fun formatThrowableHint(
+        error: Throwable,
+        fallback: String = "Cloud sync error"
+    ): String {
+        val msg = error.localizedMessage?.trim().takeUnless { it.isNullOrBlank() }
+            ?: error.message?.trim().takeUnless { it.isNullOrBlank() }
+        if (msg != null) return msg
+        val topFrame = error.stackTrace.firstOrNull()?.let { f ->
+            val file = f.fileName ?: f.className.substringAfterLast('.')
+            "$file:${f.lineNumber}"
+        }
+        return if (topFrame != null) {
+            "${error.javaClass.simpleName} at $topFrame"
+        } else {
+            "${error.javaClass.simpleName}: $fallback"
+        }
+    }
+
+    /**
+     * Null-safe map write for Java ConcurrentHashMap which throws NullPointerException on null values.
+     */
+    fun <K : Any, V : Any> putOrRemove(map: MutableMap<K, V>, key: K, value: V?) {
+        if (value != null) {
+            map[key] = value
+        } else {
+            map.remove(key)
+        }
+    }
+
     fun compute(
         financialYear: String,
         items: List<ItemRecord>,

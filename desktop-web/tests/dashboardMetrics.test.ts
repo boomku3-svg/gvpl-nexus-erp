@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computeDashboardMetrics, resolveCloudSyncBadge } from '../src/lib/dashboardMetrics';
+import {
+  buildSyncErrorSignature,
+  computeDashboardMetrics,
+  resolveCloudSyncBadge,
+  shouldShowPartialSyncBanner,
+} from '../src/lib/dashboardMetrics';
 import type {
   BomDefinitionRecord,
   DispatchRecord,
@@ -441,6 +446,26 @@ test('cloud sync badge maps PARTIAL, ERROR, CACHE (offline grace), PENDING, SYNC
   assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 2, syncStatus: 'LIVE', lastServerSyncAt: '10:00' }).level, 'LIVE');
   assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 0, syncStatus: 'SYNCING' }).level, 'SYNCING');
   assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 0, syncStatus: 'LIVE', lastServerSyncAt: '10:05' }).level, 'LIVE');
+});
+
+test('partial sync banner signature hides matching errors and reappears when errors change', () => {
+  const sigA = buildSyncErrorSignature({
+    qc_records: 'Network unavailable',
+    ai_learning_memory: 'Timeout',
+  });
+  const sigB = buildSyncErrorSignature({
+    ai_learning_memory: 'Timeout',
+    qc_records: 'Network unavailable',
+  });
+  assert.equal(sigA, sigB);
+  assert.equal(shouldShowPartialSyncBanner(sigA, sigB), false);
+
+  const sigChanged = buildSyncErrorSignature({
+    qc_records: 'Permission denied',
+    ai_learning_memory: 'Timeout',
+  });
+  assert.equal(shouldShowPartialSyncBanner(sigChanged, sigA), true);
+  assert.equal(shouldShowPartialSyncBanner('', null), false);
 });
 
 test('dashboard MRP shortages explode open Sales Order BOM definitions to match MRP screen', () => {

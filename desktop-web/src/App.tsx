@@ -79,6 +79,7 @@ import {
   type DesktopReleaseManifest,
 } from './lib/updater';
 import { GVPL_LOGO_ICON_DATA_URI } from './lib/gvplPrintBrand';
+import { buildSyncErrorSignature, shouldShowPartialSyncBanner } from './lib/dashboardMetrics';
 import {
   ERP_CONSTANTS,
   ITEM_MASTER_SECTIONS,
@@ -210,6 +211,15 @@ const ErpWorkspaceShell: React.FC = () => {
   const [qrLookupOpen, setQrLookupOpen] = useState(false);
   const [syncDiagOpen, setSyncDiagOpen] = useState(false);
   const [syncDiagCopied, setSyncDiagCopied] = useState(false);
+  const [dismissedSyncBannerSignature, setDismissedSyncBannerSignature] = useState<string | null>(null);
+  const syncErrorSignature = buildSyncErrorSignature(syncErrors);
+  const showSyncErrorBanner = shouldShowPartialSyncBanner(syncErrorSignature, dismissedSyncBannerSignature);
+
+  useEffect(() => {
+    if (!syncErrorSignature) {
+      setDismissedSyncBannerSignature(null);
+    }
+  }, [syncErrorSignature]);
 
   // Auto-update state
   const [updateOpen, setUpdateOpen] = useState(false);
@@ -838,7 +848,7 @@ const ErpWorkspaceShell: React.FC = () => {
           </div>
         )}
 
-        {Object.keys(syncErrors).length > 0 && (
+        {showSyncErrorBanner && Object.keys(syncErrors).length > 0 && (
           <div
             className={`px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
               Object.keys(syncErrors).length >= 34
@@ -881,6 +891,14 @@ const ErpWorkspaceShell: React.FC = () => {
                 }`}
               >
                 <RefreshCw className={`w-3 h-3 ${isForceSyncing ? 'animate-spin' : ''}`} /> Force Sync
+              </button>
+              <button
+                type="button"
+                aria-label="Hide Partial Sync banner"
+                onClick={() => setDismissedSyncBannerSignature(syncErrorSignature)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-current/30 bg-white/60 dark:bg-slate-900/40 text-[11px] font-semibold"
+              >
+                Hide
               </button>
             </div>
           </div>
@@ -1249,6 +1267,15 @@ const ErpWorkspaceShell: React.FC = () => {
                 {syncDiagCopied ? 'Copied' : 'Copy Diagnostics'}
               </button>
               <div className="flex flex-wrap items-center gap-2">
+                {syncErrorSignature && dismissedSyncBannerSignature === syncErrorSignature && (
+                  <button
+                    type="button"
+                    onClick={() => setDismissedSyncBannerSignature(null)}
+                    className="px-3 py-1.5 rounded-md border border-amber-500/50 text-amber-700 dark:text-amber-300 text-xs font-semibold"
+                  >
+                    Show Banner
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSyncDiagOpen(false)}

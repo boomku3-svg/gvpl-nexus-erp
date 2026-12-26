@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -119,9 +120,16 @@ class ErpRepository(
     val syncErrorInfo: StateFlow<Map<String, CollectionSyncError>> = _syncErrorInfo.asStateFlow()
 
     private val _reconnectTick = MutableStateFlow(0L)
+    private val _unorderedSwitchTick = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val forceResyncMutex = Mutex()
     private val collectionsWithoutUpdatedAt = ConcurrentHashMap.newKeySet<String>()
     private val updatedAtProbeAttempted = ConcurrentHashMap.newKeySet<String>()
+
+    private fun triggerCollectionUnorderedSwitch(collectionName: String) {
+        _unorderedSwitchTick.update { curr ->
+            curr + (collectionName to ((curr[collectionName] ?: 0L) + 1L))
+        }
+    }
 
     private val _streamEpoch = MutableStateFlow(0L)
     val streamEpoch: StateFlow<Long> = _streamEpoch.asStateFlow()
@@ -153,7 +161,7 @@ class ErpRepository(
 
     private val _windowRevision = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val pagedHistoryByCollection = ConcurrentHashMap<String, List<Pair<String, Any>>>()
-    private val cursorDocsByCollection = ConcurrentHashMap<String, DocumentSnapshot?>()
+    private val cursorDocsByCollection = ConcurrentHashMap<String, DocumentSnapshot>()
     private val hasMoreByCollection = ConcurrentHashMap<String, Boolean>()
     private val loadingMoreCollections = ConcurrentHashMap.newKeySet<String>()
     private val searchingCloudCollections = ConcurrentHashMap.newKeySet<String>()
@@ -338,9 +346,14 @@ class ErpRepository(
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
         val codeName = fsError?.code?.name ?: error.javaClass.simpleName
+        val fallbackMsg = if (fsError != null) {
+            fsError.localizedMessage ?: "Cloud sync error"
+        } else {
+            DashboardMetrics.formatThrowableHint(error, "Cloud sync error")
+        }
         val formatted = formatCloudError(
             error = fsError ?: error,
-            fallback = (fsError ?: error).localizedMessage ?: "Cloud sync error",
+            fallback = fallbackMsg,
             collectionName = collectionName
         )
         _syncErrorDetails.value = _syncErrorDetails.value + (collectionName to formatted)
@@ -691,7 +704,11 @@ class ErpRepository(
     private fun <T : Any> observeScopedCollection(
         collectionName: String,
         clazz: Class<T>
-    ): Flow<List<T>> = combine(activeDbFlow, _reconnectTick) { currentDb, _ -> currentDb }
+    ): Flow<List<T>> = combine(
+        activeDbFlow,
+        _reconnectTick,
+        _unorderedSwitchTick.map { it[collectionName] ?: 0L }.distinctUntilChanged()
+    ) { currentDb, _, _ -> currentDb }
         .flatMapLatest { currentDb ->
             if (currentDb == null) return@flatMapLatest emptyFlow()
             flow {
@@ -734,19 +751,13 @@ class ErpRepository(
                                 } else if (!isFromCache && collectionName in currCache) {
                                     _fromCacheCollections.value = currCache - collectionName
                                 }
-                                if (!isFromCache && pendingForCol == 0) {
-                                    _lastServerSyncAt.value = nowSyncTimestamp()
-                                    clearCollectionError(collectionName)
-                                    retryDelayMs = 2000L
-                                }
-
                                 // Detect legacy or mixed collections where documents lack updatedAt (Firestore orderBy omits them silently)
                                 if (useOrderBy && !isFromCache && updatedAtProbeAttempted.add(collectionName)) {
                                     if (snap.documents.isEmpty()) {
                                         val probe = runCatching { colRef.limit(1).get().await() }.getOrNull()
                                         if (probe != null && !probe.isEmpty) {
                                             if (collectionsWithoutUpdatedAt.add(collectionName)) {
-                                                nudgeReconnect()
+                                                triggerCollectionUnorderedSwitch(collectionName)
                                             }
                                         }
                                     } else if (snap.documents.size < winLimit) {
@@ -758,7 +769,7 @@ class ErpRepository(
                                             serverExactCounts[collectionName] = agg.count
                                             if (agg.count > snap.documents.size) {
                                                 if (collectionsWithoutUpdatedAt.add(collectionName)) {
-                                                    nudgeReconnect()
+                                                    triggerCollectionUnorderedSwitch(collectionName)
                                                 }
                                             }
                                         }
@@ -810,7 +821,11 @@ class ErpRepository(
                                 liveTailSizeByCollection[collectionName] = livePairs.size
                                 val existingPaged = pagedHistoryByCollection[collectionName].orEmpty()
                                 if (existingPaged.isEmpty()) {
-                                    cursorDocsByCollection[collectionName] = snap.documents.lastOrNull()
+                                    DashboardMetrics.putOrRemove(
+                                        cursorDocsByCollection,
+                                        collectionName,
+                                        snap.documents.lastOrNull()
+                                    )
                                     hasMoreByCollection[collectionName] = snap.documents.size >= winLimit
                                 }
 
@@ -839,6 +854,11 @@ class ErpRepository(
                                     maxInMemory = HyperScaleLimits.MAX_IN_MEMORY_ROWS_PER_COLLECTION
                                 )
                                 refreshCollectionWindowMeta(collectionName, mergedPairs.size, capped)
+                                if (!isFromCache && pendingForCol == 0) {
+                                    _lastServerSyncAt.value = nowSyncTimestamp()
+                                    clearCollectionError(collectionName)
+                                    retryDelayMs = 2000L
+                                }
                                 mergedPairs.map { it.second }
                             }
                                 .flowOn(Dispatchers.Default)
@@ -909,7 +929,11 @@ class ErpRepository(
             }
             val prev = pagedHistoryByCollection[collectionName].orEmpty()
             pagedHistoryByCollection[collectionName] = prev + nextPairs
-            cursorDocsByCollection[collectionName] = snap.documents.lastOrNull()
+            DashboardMetrics.putOrRemove(
+                cursorDocsByCollection,
+                collectionName,
+                snap.documents.lastOrNull()
+            )
             hasMoreByCollection[collectionName] = snap.documents.size >= pageSize
             loadingMoreCollections.remove(collectionName)
             bumpWindowRevision(collectionName)
@@ -2047,6 +2071,7 @@ class ErpRepository(
             val succeededCounter = java.util.concurrent.atomic.AtomicInteger(0)
             val failedCollections = ConcurrentHashMap<String, String>()
             val recoveredCols = ConcurrentHashMap.newKeySet<String>()
+            val newlyUnordered = ConcurrentHashMap.newKeySet<String>()
 
             coroutineScope {
                 keyCollections.map { col ->
@@ -2083,7 +2108,9 @@ class ErpRepository(
                                     if (useOrderBy && res.isEmpty) {
                                         val fallbackRes = baseRef.limit(colLimit).get(Source.SERVER).await()
                                         if (!fallbackRes.isEmpty) {
-                                            collectionsWithoutUpdatedAt.add(col)
+                                            if (collectionsWithoutUpdatedAt.add(col)) {
+                                                newlyUnordered.add(col)
+                                            }
                                             res = fallbackRes
                                         }
                                     } else if (useOrderBy && res.size() < colLimit) {
@@ -2092,7 +2119,9 @@ class ErpRepository(
                                             serverExactCounts[col] = agg.count
                                             if (agg.count > res.size()) {
                                                 val fallbackRes = baseRef.limit(colLimit).get(Source.SERVER).await()
-                                                collectionsWithoutUpdatedAt.add(col)
+                                                if (collectionsWithoutUpdatedAt.add(col)) {
+                                                    newlyUnordered.add(col)
+                                                }
                                                 res = fallbackRes
                                             }
                                         }
@@ -2126,8 +2155,8 @@ class ErpRepository(
             if (succeededCollections > 0) {
                 _lastServerSyncAt.value = ts
             }
-            if (collectionsWithoutUpdatedAt.isNotEmpty()) {
-                nudgeReconnect()
+            if (newlyUnordered.isNotEmpty()) {
+                newlyUnordered.forEach { triggerCollectionUnorderedSwitch(it) }
             }
             val report = ServerResyncReport(
                 totalDocs = refreshedCount,

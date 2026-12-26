@@ -230,6 +230,21 @@ export function resolveCloudSyncBadge(params: {
   };
 }
 
+export function buildSyncErrorSignature(syncErrors: Record<string, string>): string {
+  return Object.entries(syncErrors)
+    .map(([k, v]) => `${k.trim()}=${(v || 'ERROR').trim().slice(0, 64)}`)
+    .filter((entry) => !entry.startsWith('='))
+    .sort()
+    .join('|');
+}
+
+export function shouldShowPartialSyncBanner(
+  currentSignature: string,
+  dismissedSignature: string | null
+): boolean {
+  return currentSignature.length > 0 && currentSignature !== dismissedSignature;
+}
+
 export interface ComputeDashboardInput {
   financialYear: string;
   items: ItemRecord[];

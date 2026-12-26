@@ -13,7 +13,9 @@ import com.example.data.QcRecord
 import com.example.data.SalesDocRecord
 import com.example.data.ShiftAttendanceRecord
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -367,5 +369,40 @@ class DashboardMetricsTest {
             bomDefinitions = listOf(bom)
         )
         assertEquals(2, withBom.mrpShortageCount)
+    }
+
+    @Test
+    fun syncErrorSignatureAndNullSafeCursorMapPreventEmptyCollectionNpe() {
+        val cursorMap = java.util.concurrent.ConcurrentHashMap<String, String>()
+        DashboardMetrics.putOrRemove(cursorMap, "items", "doc-33")
+        assertEquals("doc-33", cursorMap["items"])
+
+        // Empty snapshot returns null; putOrRemove must remove instead of throwing NullPointerException
+        DashboardMetrics.putOrRemove(cursorMap, "items", null)
+        assertEquals(null, cursorMap["items"])
+        DashboardMetrics.putOrRemove(cursorMap, "ai_learning_memory", null)
+        assertEquals(0, cursorMap.size)
+
+        val bareNpe = NullPointerException()
+        val hint = DashboardMetrics.formatThrowableHint(bareNpe, "Cloud sync error")
+        assertTrue(hint.contains("NullPointerException"))
+        assertTrue(hint.contains("at "))
+        val withMsg = IllegalStateException("Custom failure detail")
+        assertEquals("Custom failure detail", DashboardMetrics.formatThrowableHint(withMsg))
+
+        val sigA = DashboardMetrics.buildSyncErrorSignature(
+            mapOf("qc_records" to "UNAVAILABLE", "ai_learning_memory" to "NullPointerException")
+        )
+        val sigB = DashboardMetrics.buildSyncErrorSignature(
+            mapOf("ai_learning_memory" to "NullPointerException", "qc_records" to "UNAVAILABLE")
+        )
+        assertEquals(sigA, sigB)
+        assertFalse(DashboardMetrics.shouldShowPartialSyncBanner(sigA, sigB))
+
+        val sigChanged = DashboardMetrics.buildSyncErrorSignature(
+            mapOf("ai_learning_memory" to "NullPointerException", "qc_records" to "PERMISSION_DENIED")
+        )
+        assertTrue(DashboardMetrics.shouldShowPartialSyncBanner(sigChanged, sigA))
+        assertFalse(DashboardMetrics.shouldShowPartialSyncBanner("", null))
     }
 }

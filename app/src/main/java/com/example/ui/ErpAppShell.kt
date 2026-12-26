@@ -778,6 +778,7 @@ private fun AdaptiveErpShell(
     var showTrainAiDialog by remember { mutableStateOf(false) }
     var showSyncDiagnosticsDialog by remember { mutableStateOf(false) }
     var syncDiagCopied by remember { mutableStateOf(false) }
+    var dismissedSyncBannerSignature by remember { mutableStateOf<String?>(null) }
     var dataHealthDismissed by remember { mutableStateOf(false) }
     var qrLookupQuery by remember { mutableStateOf("") }
     var showFyDropdown by remember { mutableStateOf(false) }
@@ -1383,7 +1384,22 @@ private fun AdaptiveErpShell(
                         }
                     }
 
-                    if (syncErrorDetails.isNotEmpty()) {
+                    val syncErrorSignature = remember(syncErrorInfo, syncErrorDetails) {
+                        com.example.data.DashboardMetrics.buildSyncErrorSignature(
+                            errorInfoCodes = syncErrorInfo.mapValues { it.value.code },
+                            fallbackErrorKeys = syncErrorDetails.keys
+                        )
+                    }
+                    LaunchedEffect(syncErrorSignature) {
+                        if (syncErrorSignature.isBlank()) {
+                            dismissedSyncBannerSignature = null
+                        }
+                    }
+                    val showSyncErrorBanner = com.example.data.DashboardMetrics.shouldShowPartialSyncBanner(
+                        currentSignature = syncErrorSignature,
+                        dismissedSignature = dismissedSyncBannerSignature
+                    )
+                    if (showSyncErrorBanner && syncErrorDetails.isNotEmpty()) {
                         val firstErr = syncErrorDetails.entries.first()
                         val isAllFailed = cloudSyncBadge.level == CloudSyncLevel.ERROR
                         Surface(
@@ -1400,8 +1416,8 @@ private fun AdaptiveErpShell(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
@@ -1434,6 +1450,18 @@ private fun AdaptiveErpShell(
                                     Text(
                                         text = "Details",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isAllFailed) t.dangerInk else t.warningInk
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { dismissedSyncBannerSignature = syncErrorSignature },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("hide_sync_banner_btn")
+                                ) {
+                                    Text(
+                                        text = "Hide",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = if (isAllFailed) t.dangerInk else t.warningInk
                                     )
                                 }
@@ -1865,6 +1893,13 @@ private fun AdaptiveErpShell(
 
     if (showSyncDiagnosticsDialog) {
         val diagContext = LocalContext.current
+        val currentDiagSig = remember(syncErrorInfo, syncErrorDetails) {
+            com.example.data.DashboardMetrics.buildSyncErrorSignature(
+                errorInfoCodes = syncErrorInfo.mapValues { it.value.code },
+                fallbackErrorKeys = syncErrorDetails.keys
+            )
+        }
+        val isBannerCurrentlyHidden = currentDiagSig.isNotBlank() && dismissedSyncBannerSignature == currentDiagSig
         AlertDialog(
             onDismissRequest = { showSyncDiagnosticsDialog = false },
             title = {
@@ -1874,7 +1909,13 @@ private fun AdaptiveErpShell(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = t.rowStripe,
@@ -1930,7 +1971,7 @@ private fun AdaptiveErpShell(
                             } else {
                                 syncErrorDetails.entries.map { Triple(it.key, "ERROR", it.value) }
                             }
-                            entries.take(8).forEach { (colName, meta, msg) ->
+                            entries.forEach { (colName, meta, msg) ->
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = t.dangerBg,
@@ -1939,7 +1980,7 @@ private fun AdaptiveErpShell(
                                 ) {
                                     Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text("$colName ($meta)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = t.dangerInk)
-                                        Text(msg, style = MaterialTheme.typography.bodySmall, color = t.textPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                        Text(msg, style = MaterialTheme.typography.bodySmall, color = t.textPrimary, maxLines = 4, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
@@ -1974,57 +2015,89 @@ private fun AdaptiveErpShell(
                     }
                 }
             },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        val cb = diagContext.getSystemService(android.content.ClipboardManager::class.java)
-                        cb?.setPrimaryClip(
-                            android.content.ClipData.newPlainText(
-                                "GVPL Sync Diagnostics",
-                                viewModel.buildSyncDiagnosticsText()
-                            )
-                        )
-                        syncDiagCopied = true
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("sync_diag_copy_btn")
-                ) {
-                    Text(if (syncDiagCopied) "Copied Diagnostics" else "Copy Diagnostics")
-                }
-            },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(
-                        onClick = { showSyncDiagnosticsDialog = false },
-                        modifier = Modifier.heightIn(min = 48.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Close")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.runAiSelfHeal(
-                                trigger = com.example.data.SelfHealTrigger.SYNC_RECOVERY,
-                                silent = false,
-                                retryFailedListeners = true
+                        TextButton(
+                            onClick = {
+                                val cb = diagContext.getSystemService(android.content.ClipboardManager::class.java)
+                                cb?.setPrimaryClip(
+                                    android.content.ClipData.newPlainText(
+                                        "GVPL Sync Diagnostics",
+                                        viewModel.buildSyncDiagnosticsText()
+                                    )
+                                )
+                                syncDiagCopied = true
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("sync_diag_copy_btn")
+                        ) {
+                            Text(
+                                when {
+                                    syncDiagCopied -> "Copied"
+                                    isBannerCurrentlyHidden -> "Copy"
+                                    else -> "Copy Diagnostics"
+                                },
+                                maxLines = 1
                             )
-                        },
-                        enabled = !isForceSyncing && !isSelfHealing,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("sync_diag_self_heal_btn"),
-                        border = BorderStroke(1.dp, t.accentPrimary)
-                    ) {
-                        Text(if (isSelfHealing) "Healing..." else "Auto-Heal & Sync")
+                        }
+                        if (isBannerCurrentlyHidden) {
+                            TextButton(
+                                onClick = { dismissedSyncBannerSignature = null },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("sync_diag_show_banner_btn")
+                            ) {
+                                Text("Show Banner", maxLines = 1)
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        TextButton(
+                            onClick = { showSyncDiagnosticsDialog = false },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Close", maxLines = 1)
+                        }
                     }
-                    Button(
-                        onClick = { viewModel.forceCloudResync(manual = true) },
-                        enabled = !isForceSyncing && !isSelfHealing,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("sync_diag_force_sync_btn")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(if (isForceSyncing) "Syncing..." else "Force Sync")
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.runAiSelfHeal(
+                                    trigger = com.example.data.SelfHealTrigger.SYNC_RECOVERY,
+                                    silent = false,
+                                    retryFailedListeners = true
+                                )
+                            },
+                            enabled = !isForceSyncing && !isSelfHealing,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("sync_diag_self_heal_btn"),
+                            border = BorderStroke(1.dp, t.accentPrimary)
+                        ) {
+                            Text(if (isSelfHealing) "Healing..." else "Auto-Heal", maxLines = 1)
+                        }
+                        Button(
+                            onClick = { viewModel.forceCloudResync(manual = true) },
+                            enabled = !isForceSyncing && !isSelfHealing,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("sync_diag_force_sync_btn")
+                        ) {
+                            Text(if (isForceSyncing) "Syncing..." else "Force Sync", maxLines = 1)
+                        }
                     }
                 }
             }
