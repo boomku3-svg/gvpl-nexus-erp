@@ -682,9 +682,8 @@ export const AccountsBillingView: React.FC = () => {
     const makerGate = resolveTransactionApproval({
       strictMakerCheckerEnabled: webAppSettings.strictMakerCheckerEnabled,
       operatorMode: webAppSettings.activeOperatorMode,
-      isAdmin,
       actorName: currentMember?.displayName || 'GVPL User',
-      todayIso: todayIso(),
+      nowStamp: todayIso(),
     });
     const prevInvGov = editingVoucher
       ? parseInvoiceGovernanceMeta(editingVoucher)

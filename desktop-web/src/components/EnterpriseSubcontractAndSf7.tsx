@@ -162,16 +162,11 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
       const baseLineText = serializeStoreLineItems([
         {
           id: 'grnsc_1',
-          itemType: matchedItem?.itemType || 'SEMI_FINISH',
+          poNo: whMeta.scoNo,
+          itemCategory: matchedItem?.itemType || 'SEMI_FINISH',
           itemName: challan.productName,
-          hsnCode: challan.hsnCode || matchedItem?.hsnCode || '73261990',
-          materialGrade: challan.materialGrade || matchedItem?.materialGrade || '',
           uom: matchedItem?.uom || 'NOS',
           qty: evalRes.totalAccountedQty,
-          acceptedQty: pQty,
-          rejectedQty: dQty + cQty,
-          missedQty: 0,
-          scrapQty: dQty,
           price: Number(challan.materialPrice || matchedItem?.price || 0),
           location: holdInQuarantine ? 'IQC Hold Bay' : 'SFG Store',
           rack: 'GRN-SC',

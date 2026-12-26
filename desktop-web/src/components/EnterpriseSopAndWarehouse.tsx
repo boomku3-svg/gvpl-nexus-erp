@@ -157,7 +157,7 @@ export const SopDeskSplitWorkbench: React.FC<{
       .filter((c) => c.masterType === 'MACHINE' && c.status === 'ACTIVE')
       .map((c) => ({ value: c.name, label: c.name, sublabel: c.code || 'Machine Master' }));
     const mItems = items
-      .filter((it) => it.itemType === 'MACHINERY' || it.category.toLowerCase().includes('machin'))
+      .filter((it) => it.category.toLowerCase().includes('machin'))
       .map((it) => ({ value: it.itemName, label: it.itemName, sublabel: it.itemCode || '' }));
     return [...mConfig, ...mItems];
   }, [configMasters, items]);
@@ -750,8 +750,8 @@ th { background: #f1f5f9; font-size: 9.5px; text-transform: uppercase; }
 </style></head>
 <body>
   <div class="sheet" style="position:relative;border:1.5px solid #1e293b;padding:10px;">
-    ${gvplLetterheadHtml(companyInfo)}
-    ${gvplWatermarkHtml(companyInfo)}
+    ${gvplLetterheadHtml()}
+    ${gvplWatermarkHtml()}
     <div style="display:flex;justify-content:space-between;background:#f1f5f9;padding:6px 10px;border:1px solid #cbd5e1;margin-top:6px;">
       <strong>7-WAREHOUSE LIVE INVENTORY STATEMENT (${bucketFilter})</strong>
       <span>Rows: ${visibleRows.length} | Total Qty: ${totalQty.toFixed(3)} | Value: INR ${totalVal.toLocaleString('en-IN')}</span>

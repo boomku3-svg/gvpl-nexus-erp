@@ -815,9 +815,8 @@ export const SalesDocumentModal: React.FC<{
     const makerGate = resolveTransactionApproval({
       strictMakerCheckerEnabled: webAppSettings.strictMakerCheckerEnabled,
       operatorMode: webAppSettings.activeOperatorMode,
-      isAdmin,
       actorName: currentMember?.displayName || 'GVPL User',
-      todayIso: todayIsoDate(),
+      nowStamp: todayIsoDate(),
     });
     const gatedByMaker = mode === 'SALES_ORDER' && !initial?.id && makerGate.approvalState === 'PENDING_APPROVAL';
     const finalStatus =

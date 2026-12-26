@@ -89,7 +89,7 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
   };
 
   const handleCheckExceptions = () => {
-    const found = checkMrpExceptions({ demandLines, items, bomDefinitions });
+    const found = checkMrpExceptions(demandLines, items, bomDefinitions);
     setExceptions(found);
     setExceptionsChecked(true);
     const errs = found.filter((e) => e.severity === 'ERROR').length;
@@ -107,7 +107,7 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
       return;
     }
     if (!exceptionsChecked) {
-      const found = checkMrpExceptions({ demandLines, items, bomDefinitions });
+      const found = checkMrpExceptions(demandLines, items, bomDefinitions);
       setExceptions(found);
       setExceptionsChecked(true);
       if (found.some((e) => e.severity === 'ERROR')) {

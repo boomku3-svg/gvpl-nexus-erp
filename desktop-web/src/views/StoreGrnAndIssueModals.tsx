@@ -158,7 +158,7 @@ export const StoreGrnFormModal: React.FC<{
         .map((pl, idx) => {
           const pend = Math.max(0, Number(((pl.qty || 0) - (pl.receiveQty || 0)).toFixed(3)));
           const matched = items.find((i) => i.itemName.toLowerCase() === pl.itemName.trim().toLowerCase());
-          const pol = matched ? parseItemPolicyMeta(matched.bomSummary) : null;
+          const pol = matched ? parseItemPolicyMeta(matched) : null;
           return {
             id: `grn_ln_${idx + 1}`,
             poNo: fromPo.docNo,
@@ -304,7 +304,7 @@ export const StoreGrnFormModal: React.FC<{
       return;
     }
     const match = items.find((i) => i.itemName.toLowerCase() === lnItem.trim().toLowerCase());
-    const pol = match ? parseItemPolicyMeta(match.bomSummary) : null;
+    const pol = match ? parseItemPolicyMeta(match) : null;
     if (pol?.qcPolicy === 'SELF_CERTIFIED' && lines.length === 0) {
       setInspectionMode('SELF_CERTIFIED');
     }
@@ -638,7 +638,7 @@ export const StoreGrnFormModal: React.FC<{
                 type="button"
                 onClick={() => {
                   const m = items.find((i) => i.itemName.toLowerCase() === lnItem.trim().toLowerCase());
-                  const pol = m ? parseItemPolicyMeta(m.bomSummary) : null;
+                  const pol = m ? parseItemPolicyMeta(m) : null;
                   setLnHeat(generateLotHeatNumber(pol?.lotPrefixRule || 'HT', allStoreTxns.length + lines.length));
                 }}
                 title="Generate Lot / Heat Number"

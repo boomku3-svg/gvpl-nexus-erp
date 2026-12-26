@@ -5564,7 +5564,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       highValueRequiresApproval: mode === 'PO' && totals.netAmount > 50000,
     });
     const soRefs = Array.from(
-      new Set(eligible.flatMap((r) => (r.demandBreakdown || []).map((d) => d.soNo).filter(Boolean)))
+      new Set(eligible.flatMap((r) => (r.demandBreakdown || []).map((d) => d.refDoc).filter(Boolean)))
     )
       .slice(0, 5)
       .join(', ');
@@ -5789,7 +5789,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await saveRecord(
         FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
         inv.id,
-        { status: inv.status === 'DRAFT' ? 'PENDING' : inv.status, packingCratesJson: nextCrates },
+        { status: inv.status, packingCratesJson: nextCrates },
         'Account Master',
         inv.voucherNo,
         { allowApproveAction: true }

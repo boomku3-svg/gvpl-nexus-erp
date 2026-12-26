@@ -214,7 +214,8 @@ export type StoreSection =
   | 'CLIENT_FORGING'
   | 'GATE_CONTROL'
   | 'PHYSICAL_AUDIT'
-  | 'SCRAP_REGISTER';
+  | 'SCRAP_REGISTER'
+  | 'WAREHOUSE_LEDGER';
 
 export interface StoreSectionDef {
   id: StoreSection;

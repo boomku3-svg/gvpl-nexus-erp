@@ -16,11 +16,7 @@ export const PrHistoryIntelligenceModal: React.FC<{
   const intel = useMemo(
     () =>
       open && itemName
-        ? buildPrHistoryIntelligence({
-            itemName,
-            purchaseDocs,
-            storeTxns,
-          })
+        ? buildPrHistoryIntelligence(itemName, purchaseDocs, storeTxns)
         : null,
     [open, itemName, purchaseDocs, storeTxns]
   );

@@ -672,13 +672,13 @@ export const ReportHubView: React.FC = () => {
                 </div>
                 <div className="text-xs space-y-1">
                   {traceDossier.procurementAndRawSection.purchaseDocs.map((po) => (
-                    <div key={po.id}><span className="font-mono font-bold">{po.docNo}</span> ({po.docType}) | {po.supplierName}</div>
+                    <div key={po.id}><span className="font-mono font-bold">{po.docNo}</span> ({po.docType}) | {po.partyName}</div>
                   ))}
                   {traceDossier.procurementAndRawSection.storeTxns.map((tx) => (
                     <div key={tx.id}><span className="font-mono font-bold">{tx.docNo}</span> ({tx.txnType}) | {tx.itemName} | {tx.qty} {tx.uom}</div>
                   ))}
                   {traceDossier.procurementAndRawSection.ibrMtcs.map((m) => (
-                    <div key={m.id}>MTC: <span className="font-mono font-bold">{m.mtcNo}</span> | Heat: {m.heatNo}</div>
+                    <div key={m.id}>MTC: <span className="font-mono font-bold">{m.no}</span> | Heat: {m.heatNo}</div>
                   ))}
                 </div>
               </div>
@@ -700,10 +700,10 @@ export const ReportHubView: React.FC = () => {
                 <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">4. Manufacturing, PRC, QC &amp; TPI</h4>
                 <div className="text-xs space-y-1">
                   {traceDossier.manufacturingAndQaSection.prcs.map((p) => (
-                    <div key={p.id}><span className="font-mono font-bold">{p.prcNo}</span> | {p.itemName} | Qty: {p.qty} | {p.status}</div>
+                    <div key={p.id}><span className="font-mono font-bold">{p.prcNo}</span> | {p.productName} | Qty: {p.qty} | {p.status}</div>
                   ))}
                   {traceDossier.manufacturingAndQaSection.qcRecords.map((q) => (
-                    <div key={q.id}><span className="font-mono font-bold">{q.reportNo}</span> ({q.category}) | {q.result}</div>
+                    <div key={q.id}><span className="font-mono font-bold">{q.reportNo}</span> ({q.testCategory}) | {q.result}</div>
                   ))}
                   {traceDossier.manufacturingAndQaSection.tpiRecords.map((r) => (
                     <div key={r.id}><span className="font-mono font-bold">{r.docNo}</span> ({r.recordType}) | {r.status}</div>
