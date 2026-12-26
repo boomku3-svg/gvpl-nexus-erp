@@ -115,16 +115,26 @@ export function getSkippedDesktopUpdate(): { version: string; buildCode: number 
   }
 }
 
-async function fetchJsonCrossPlatform<T>(url: string): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
+async function fetchJsonCrossPlatform<T>(
+  url: string,
+  timeoutMs = 10000
+): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
   const bridge = getElectronBridge();
   if (bridge?.fetchJson) {
-    const res = await bridge.fetchJson(url);
-    return { ok: res.ok, status: res.status, data: res.data as T | undefined, error: res.error };
+    try {
+      const res = await bridge.fetchJson(url);
+      return { ok: res.ok, status: res.status, data: res.data as T | undefined, error: res.error };
+    } catch (err) {
+      return { ok: false, status: 0, error: err instanceof Error ? err.message : 'Network error' };
+    }
   }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(url, {
       cache: 'no-store',
       headers: { Accept: 'application/json, application/vnd.github+json' },
+      signal: controller?.signal,
     });
     if (!res.ok) {
       return { ok: false, status: res.status, error: `HTTP ${res.status}` };
@@ -132,7 +142,12 @@ async function fetchJsonCrossPlatform<T>(url: string): Promise<{ ok: boolean; st
     const data = (await res.json()) as T;
     return { ok: true, status: res.status, data };
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { ok: false, status: 0, error: 'Request timed out after 10 seconds' };
+    }
     return { ok: false, status: 0, error: err instanceof Error ? err.message : 'Network error' };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -144,9 +159,12 @@ export async function checkDesktopUpdate(
   manifest: DesktopReleaseManifest | null;
   error?: string;
 }> {
-  const releasePageUrl = `https://github.com/${owner}/${repo}/releases/tag/${DESKTOP_RELEASE_TAG}`;
-  const manifestUrl = `https://github.com/${owner}/${repo}/releases/download/${DESKTOP_RELEASE_TAG}/desktop-update-manifest.json?t=${Date.now()}`;
-  const apiTagUrl = `https://api.github.com/repos/${owner}/${repo}/releases/tags/${DESKTOP_RELEASE_TAG}`;
+  const cleanOwner = (owner || GITHUB_OWNER).trim();
+  const cleanRepo = (repo || GITHUB_REPO).trim();
+  const releasePageUrl = `https://github.com/${cleanOwner}/${cleanRepo}/releases/tag/${DESKTOP_RELEASE_TAG}`;
+  const manifestUrl = `https://github.com/${cleanOwner}/${cleanRepo}/releases/download/${DESKTOP_RELEASE_TAG}/desktop-update-manifest.json?t=${Date.now()}`;
+  const apiTagUrl = `https://api.github.com/repos/${cleanOwner}/${cleanRepo}/releases/tags/${DESKTOP_RELEASE_TAG}`;
+  const apiLatestUrl = `https://api.github.com/repos/${cleanOwner}/${cleanRepo}/releases/latest`;
 
   // 1. In Electron (CORS-free via main-process IPC), try static desktop-update-manifest.json first
   if (getElectronBridge()?.fetchJson) {
@@ -176,27 +194,41 @@ export async function checkDesktopUpdate(
   }
 
   // 2. GitHub Releases API for the dedicated `desktop-latest` tag (CORS-friendly on Web & fallback for Desktop)
-  const apiRes = await fetchJsonCrossPlatform<{
+  type GithubReleasePayload = {
     name?: string;
     tag_name?: string;
     body?: string;
     published_at?: string;
     html_url?: string;
     assets?: Array<{ name: string; browser_download_url: string }>;
-  }>(apiTagUrl);
+  };
+
+  let apiRes = await fetchJsonCrossPlatform<GithubReleasePayload>(apiTagUrl);
+
+  // Fallback to /releases/latest if the dedicated desktop-latest tag has not been published yet
+  if ((!apiRes.ok || !apiRes.data) && apiRes.status === 404) {
+    apiRes = await fetchJsonCrossPlatform<GithubReleasePayload>(apiLatestUrl);
+  }
 
   if (!apiRes.ok || !apiRes.data) {
+    if (apiRes.status === 403) {
+      return {
+        hasUpdate: false,
+        manifest: null,
+        error: `GitHub API rate limit reached (HTTP 403). Please try again shortly or open the GitHub Releases page directly.`,
+      };
+    }
     if (apiRes.status === 404) {
       return {
         hasUpdate: false,
         manifest: null,
-        error: `Desktop release feed (${DESKTOP_RELEASE_TAG}) has not been published yet. Run "Build GVPL Nexus ERP Desktop & Web" on GitHub Actions.`,
+        error: `No published release found for ${cleanOwner}/${cleanRepo} (checked "${DESKTOP_RELEASE_TAG}" and latest). Run "Build GVPL Nexus ERP Desktop & Web" on GitHub Actions.`,
       };
     }
     return {
       hasUpdate: false,
       manifest: null,
-      error: `Could not reach GitHub Releases (${apiRes.error || apiRes.status}). Check internet connection.`,
+      error: `Could not reach GitHub Releases (${apiRes.error || apiRes.status}). Check internet connection or open GitHub Releases directly.`,
     };
   }
 

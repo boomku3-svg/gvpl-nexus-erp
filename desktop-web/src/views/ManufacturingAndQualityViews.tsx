@@ -155,8 +155,29 @@ const HydroNdtSubView: React.FC = () => {
     [employees]
   );
 
+  const selectedPrc = useMemo(
+    () =>
+      prcNo.trim()
+        ? prcOrders.find((p) => p.prcNo.toLowerCase() === prcNo.trim().toLowerCase()) || null
+        : null,
+    [prcNo, prcOrders]
+  );
+
+  const alreadyAcceptedForCat = useMemo(() => {
+    if (!selectedPrc) return 0;
+    return allQcRecords
+      .filter(
+        (q) =>
+          q.id !== (editing?.id || '') &&
+          q.prcNo.trim().toLowerCase() === selectedPrc.prcNo.trim().toLowerCase() &&
+          q.testCategory === testCategory
+      )
+      .reduce((sum, q) => sum + Math.max(0, Number(q.acceptedQty) || 0), 0);
+  }, [selectedPrc, allQcRecords, editing?.id, testCategory]);
+
   const handlePrcPick = (selectedPrcNo: string) => {
     setPrcNo(selectedPrcNo);
+    setFormError(null);
     const matched = prcOrders.find((p) => p.prcNo.toLowerCase() === selectedPrcNo.trim().toLowerCase());
     if (matched) {
       setProductName(matched.productName);
@@ -164,7 +185,20 @@ const HydroNdtSubView: React.FC = () => {
       setHeatNo(matched.heatNo || '');
       setCustomerName(matched.customerName || '');
       if (!editing && (matched.pendingQcQty > 0 || matched.qty > 0)) {
-        const defaultQty = matched.pendingQcQty > 0 ? matched.pendingQcQty : matched.qty;
+        const passedBefore = allQcRecords
+          .filter(
+            (q) =>
+              q.prcNo.trim().toLowerCase() === matched.prcNo.trim().toLowerCase() &&
+              q.testCategory === testCategory
+          )
+          .reduce((sum, q) => sum + Math.max(0, Number(q.acceptedQty) || 0), 0);
+        const remForCat = Math.max(0, Number(((matched.qty || 0) - passedBefore).toFixed(3)));
+        const defaultQty =
+          remForCat > 0
+            ? remForCat
+            : matched.pendingQcQty > 0 && matched.pendingQcQty <= (matched.qty || matched.pendingQcQty)
+              ? matched.pendingQcQty
+              : matched.qty;
         setInspectedQty(String(defaultQty));
         setAcceptedQty(String(defaultQty));
         setRejectedQty('0');
@@ -303,6 +337,8 @@ const HydroNdtSubView: React.FC = () => {
                   rejectedQty: rej,
                   existingQcRecords: allQcRecords,
                   editingId: editing?.id,
+                  prcQty: selectedPrc ? Number(selectedPrc.qty) : null,
+                  alreadyAcceptedQty: alreadyAcceptedForCat,
                 });
                 if (!check.valid) {
                   setFormError(check.errors[0]);
@@ -429,9 +465,16 @@ const HydroNdtSubView: React.FC = () => {
           <Field label="Seat Pressure (Bar)" value={seatPressureBar} onChange={setSeatPressureBar} type="number" />
           <Field label="Pneumatic Air (Bar)" value={pneumaticPressureBar} onChange={setPneumaticPressureBar} type="number" />
           <Field label="Hold Time (Sec) *" value={holdTimeSec} onChange={setHoldTimeSec} type="number" />
-          <Field label="Inspected Qty *" value={inspectedQty} onChange={setInspectedQty} type="number" />
-          <Field label="Accepted Qty *" value={acceptedQty} onChange={setAcceptedQty} type="number" />
-          <Field label="Rejected Qty" value={rejectedQty} onChange={setRejectedQty} type="number" />
+          {selectedPrc && Number(selectedPrc.qty) > 0 && (
+            <div className="sm:col-span-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-800 dark:text-sky-200 flex flex-wrap gap-x-4 gap-y-1">
+              <span>PRC <strong>{selectedPrc.prcNo}</strong> Qty: <strong className="font-mono">{selectedPrc.qty}</strong></span>
+              <span>Already Passed ({testCategory.replace(/_/g, ' ')}): <strong className="font-mono">{Number(alreadyAcceptedForCat.toFixed(3))}</strong></span>
+              <span>Remaining: <strong className="font-mono">{Math.max(0, Number((Number(selectedPrc.qty) - alreadyAcceptedForCat).toFixed(3)))}</strong></span>
+            </div>
+          )}
+          <Field label="Inspected Qty *" value={inspectedQty} onChange={(v) => { setInspectedQty(v); setFormError(null); }} type="number" />
+          <Field label="Accepted Qty *" value={acceptedQty} onChange={(v) => { setAcceptedQty(v); setFormError(null); }} type="number" />
+          <Field label="Rejected Qty" value={rejectedQty} onChange={(v) => { setRejectedQty(v); setFormError(null); }} type="number" />
           <SearchableSelect
             label="Inspector Name"
             value={inspectorName}

@@ -138,7 +138,10 @@ const ResetTabBar: React.FC<{ label: string; onReset: () => void }> = ({ label, 
   </div>
 );
 
-export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ onCheckUpdate }) => {
+export const AppSettingsWebView: React.FC<{
+  onCheckUpdate: (overrideRepo?: { owner: string; repo: string }) => void;
+  checkingUpdate?: boolean;
+}> = ({ onCheckUpdate, checkingUpdate = false }) => {
   const {
     themeMode,
     setThemeMode,
@@ -525,11 +528,20 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={onCheckUpdate}
-              className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95"
+              disabled={checkingUpdate}
+              onClick={() => {
+                const res = validateGithubRepo(repoOwner, repoName);
+                if (res.ok && res.owner && res.repo) {
+                  setRepoError(null);
+                  onCheckUpdate({ owner: res.owner, repo: res.repo });
+                } else {
+                  onCheckUpdate();
+                }
+              }}
+              className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Check GitHub for Latest Release
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+              {checkingUpdate ? 'Checking GitHub...' : 'Check GitHub for Latest Release'}
             </button>
             <button
               type="button"
@@ -1521,7 +1533,7 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
         <div className="space-y-4">
           <p className="text-xs text-[var(--gvpl-text-sec)] leading-relaxed">
             Deletes all test &amp; completed entries across Sales, Purchase, Store, Production, Quality, IBR, HR &amp; Finance,
-            resets Item stock counters to <strong>0</strong>, and hides sample loaders. Company Info &amp; Staff Logins remain 100% safe.
+            resets Item stock counters to <strong>0</strong>, and hides sample loaders. Company Info, Staff Logins &amp; immutable Audit Trail remain 100% safe.
           </p>
           <label className="flex items-start gap-2.5 p-2.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] cursor-pointer text-xs text-[var(--gvpl-text)]">
             <input

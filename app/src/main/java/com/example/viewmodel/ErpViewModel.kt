@@ -2444,9 +2444,9 @@ class ErpViewModel(
                 onSuccess = { count ->
                     showMessage(
                         if (includeMasters) {
-                            "Go-Live Full Reset complete: cleared $count records. Company Info & staff logins kept safe."
+                            "Go-Live Full Reset complete: cleared $count records. Company Info, staff logins & immutable Audit Trail kept safe."
                         } else {
-                            "Go-Live Ready! Cleared $count test/completed entries and reset Item stock to 0. Masters & Company Info kept safe."
+                            "Go-Live Ready! Cleared $count test/completed entries and reset Item stock to 0. Masters, Company Info & Audit Trail kept safe."
                         }
                     )
                     onDone?.invoke(count)
@@ -3764,7 +3764,7 @@ class ErpViewModel(
                 return@launch
             }
             val effectiveTxn = if (txn.txnType == "STOCK_VERIFICATION" && !isAdmin && StoreValidation.isStockVerificationPosted(txn)) {
-                txn.copy(status = "PENDING_APPROVAL")
+                txn.copy(status = "PENDING")
             } else {
                 txn
             }
@@ -5532,21 +5532,37 @@ class ErpViewModel(
                 existingQcRecords = allQcRecords.value,
                 editingId = qc.id
             )
-            "HYDRO_NDT" -> QualityValidation.validateHydroNdtRecord(
-                reportNo = qc.reportNo,
-                inspectionDate = qc.inspectionDate,
-                productName = qc.productName,
-                testCategory = qc.testCategory,
-                shellPressureBar = qc.shellPressureBar,
-                seatPressureBar = qc.seatPressureBar,
-                pneumaticPressureBar = qc.pneumaticPressureBar,
-                holdTimeSec = qc.holdTimeSec,
-                inspectedQty = qc.inspectedQty,
-                acceptedQty = qc.acceptedQty,
-                rejectedQty = qc.rejectedQty,
-                existingQcRecords = allQcRecords.value,
-                editingId = qc.id
-            )
+            "HYDRO_NDT" -> {
+                val matchedPrc = if (qc.prcNo.isNotBlank()) {
+                    allPrcs.value.firstOrNull { it.prcNo.equals(qc.prcNo.trim(), ignoreCase = true) }
+                } else null
+                val alreadyAccepted = if (matchedPrc != null) {
+                    allQcRecords.value
+                        .filter {
+                            it.id != qc.id &&
+                                it.prcNo.equals(matchedPrc.prcNo, ignoreCase = true) &&
+                                it.testCategory.equals(qc.testCategory, ignoreCase = true)
+                        }
+                        .sumOf { it.acceptedQty.coerceAtLeast(0.0) }
+                } else 0.0
+                QualityValidation.validateHydroNdtRecord(
+                    reportNo = qc.reportNo,
+                    inspectionDate = qc.inspectionDate,
+                    productName = qc.productName,
+                    testCategory = qc.testCategory,
+                    shellPressureBar = qc.shellPressureBar,
+                    seatPressureBar = qc.seatPressureBar,
+                    pneumaticPressureBar = qc.pneumaticPressureBar,
+                    holdTimeSec = qc.holdTimeSec,
+                    inspectedQty = qc.inspectedQty,
+                    acceptedQty = qc.acceptedQty,
+                    rejectedQty = qc.rejectedQty,
+                    existingQcRecords = allQcRecords.value,
+                    editingId = qc.id,
+                    prcQty = matchedPrc?.qty,
+                    alreadyAcceptedQty = alreadyAccepted
+                )
+            }
             "FINAL_INSPECTION" -> {
                 val errs = mutableListOf<String>()
                 if (qc.reportNo.isBlank()) errs += "FIR Lot No. is required."

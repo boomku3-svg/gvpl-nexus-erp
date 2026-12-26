@@ -205,10 +205,10 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
           stockBefore: Number(matchedItem?.stockQty || 0),
           price: Number(challan.materialPrice || matchedItem?.price || 0),
           returnable: false,
-          finalStore: holdInQuarantine ? 'QUARANTINE' : 'SFG',
+          finalStore: !holdInQuarantine,
           issuedTo: challan.prcNo,
           lineItemsText: lineItemsWithWh,
-          status: holdInQuarantine ? 'INSPECTION_PENDING' : 'COMPLETED',
+          status: holdInQuarantine ? 'PENDING' : 'COMPLETED',
           remark: (
             remark.trim() ||
             `GRN-SC 4-Bucket Offset for ${whMeta.scoNo} (Proc:${pQty}, Unproc:${uQty}, Scrap:${dQty}, Sample:${cQty})`

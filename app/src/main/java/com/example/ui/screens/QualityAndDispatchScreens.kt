@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -382,6 +385,18 @@ private fun QcFormDialog(
             val inspVal = if (inspected.isBlank()) 0.0 else inspected.toDoubleOrNull() ?: -1.0
             val accVal = if (accepted.isBlank()) 0.0 else accepted.toDoubleOrNull() ?: -1.0
             val rejVal = if (rejected.isBlank()) 0.0 else rejected.toDoubleOrNull() ?: -1.0
+            val matchedPrc = if (prcNo.isNotBlank()) {
+                prcs.firstOrNull { it.prcNo.equals(prcNo.trim(), ignoreCase = true) }
+            } else null
+            val alreadyAcceptedForCat = if (matchedPrc != null) {
+                existingQcRecords
+                    .filter {
+                        it.id != initial.id &&
+                            it.prcNo.equals(matchedPrc.prcNo, ignoreCase = true) &&
+                            it.testCategory.equals(category, ignoreCase = true)
+                    }
+                    .sumOf { it.acceptedQty.coerceAtLeast(0.0) }
+            } else 0.0
             val check = QualityValidation.validateHydroNdtRecord(
                 reportNo = reportNo.trim(),
                 inspectionDate = date.trim(),
@@ -395,7 +410,9 @@ private fun QcFormDialog(
                 acceptedQty = accVal,
                 rejectedQty = rejVal,
                 existingQcRecords = existingQcRecords,
-                editingId = initial.id
+                editingId = initial.id,
+                prcQty = matchedPrc?.qty,
+                alreadyAcceptedQty = alreadyAcceptedForCat
             )
             if (!check.valid) {
                 errorText = check.errors.first()
@@ -442,11 +459,25 @@ private fun QcFormDialog(
                 options = prcOptions,
                 onSelect = { chosen ->
                     prcNo = chosen
+                    errorText = null
                     prcs.firstOrNull { it.prcNo.equals(chosen, ignoreCase = true) }?.let { matched ->
                         if (matched.productName.isNotBlank()) productName = matched.productName
                         if (matched.batchNo.isNotBlank()) batchNo = matched.batchNo
                         if (matched.heatNo.isNotBlank()) heatNo = matched.heatNo
                         if (matched.customerName.isNotBlank()) customerName = matched.customerName
+                        if (initial.id.isBlank() && matched.qty > 0.0) {
+                            val passedBefore = existingQcRecords
+                                .filter {
+                                    it.prcNo.equals(matched.prcNo, ignoreCase = true) &&
+                                        it.testCategory.equals(category, ignoreCase = true)
+                                }
+                                .sumOf { it.acceptedQty.coerceAtLeast(0.0) }
+                            val rem = QualityValidation.roundQty((matched.qty - passedBefore).coerceAtLeast(0.0))
+                            val defQty = if (rem > 0.0) rem else QualityValidation.roundQty(matched.qty)
+                            inspected = defQty.toString().removeSuffix(".0")
+                            accepted = defQty.toString().removeSuffix(".0")
+                            rejected = "0"
+                        }
                     }
                 },
                 placeholder = "Search PRC...",
@@ -485,10 +516,33 @@ private fun QcFormDialog(
             ErpTextField(pneuBar, { pneuBar = it }, "Pneu Bar", modifier = Modifier.weight(1f))
             ErpTextField(holdSec, { holdSec = it }, "Hold s", modifier = Modifier.weight(0.8f))
         }
+        val activeMatchedPrc = prcs.firstOrNull { prcNo.isNotBlank() && it.prcNo.equals(prcNo.trim(), ignoreCase = true) }
+        if (activeMatchedPrc != null && activeMatchedPrc.qty > 0.0) {
+            val passedForCat = existingQcRecords
+                .filter {
+                    it.id != initial.id &&
+                        it.prcNo.equals(activeMatchedPrc.prcNo, ignoreCase = true) &&
+                        it.testCategory.equals(category, ignoreCase = true)
+                }
+                .sumOf { it.acceptedQty.coerceAtLeast(0.0) }
+            val remForCat = QualityValidation.roundQty((activeMatchedPrc.qty - passedForCat).coerceAtLeast(0.0))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "PRC ${activeMatchedPrc.prcNo} Qty: ${ErpFormatters.qty(activeMatchedPrc.qty)} | Passed (${category.replace('_', ' ')}): ${ErpFormatters.qty(passedForCat)} | Remaining: ${ErpFormatters.qty(remForCat)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(inspected, { inspected = it }, "Insp Qty", modifier = Modifier.weight(1f))
-            ErpTextField(accepted, { accepted = it }, "Pass Qty", modifier = Modifier.weight(1f))
-            ErpTextField(rejected, { rejected = it }, "Rej Qty", modifier = Modifier.weight(1f))
+            ErpTextField(inspected, { inspected = it; errorText = null }, "Insp Qty", modifier = Modifier.weight(1f))
+            ErpTextField(accepted, { accepted = it; errorText = null }, "Pass Qty", modifier = Modifier.weight(1f))
+            ErpTextField(rejected, { rejected = it; errorText = null }, "Rej Qty", modifier = Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpSearchableDropdownField(

@@ -581,6 +581,8 @@ export function validateHydroNdtRecord(params: {
   rejectedQty: number;
   existingQcRecords: QcRecord[];
   editingId?: string;
+  prcQty?: number | null;
+  alreadyAcceptedQty?: number;
 }): QualityValidationResult {
   const errors: string[] = [];
   if (!params.reportNo.trim()) errors.push('QC Report No. is required.');
@@ -615,6 +617,25 @@ export function validateHydroNdtRecord(params: {
     expectedLabel: 'Inspected Qty',
   });
   if (!qtyRes.valid) errors.push(...qtyRes.errors);
+  if (typeof params.prcQty === 'number' && Number.isFinite(params.prcQty) && params.prcQty > 0) {
+    const cleanPrcQty = roundQualQty(params.prcQty);
+    if (params.inspectedQty > cleanPrcQty + QUAL_EPS) {
+      errors.push(`Inspected Qty (${roundQualQty(params.inspectedQty)}) cannot exceed selected PRC Qty (${cleanPrcQty}).`);
+    }
+    if (params.acceptedQty > cleanPrcQty + QUAL_EPS) {
+      errors.push(`Accepted Qty (${roundQualQty(params.acceptedQty)}) cannot exceed selected PRC Qty (${cleanPrcQty}).`);
+    }
+    if (params.rejectedQty > cleanPrcQty + QUAL_EPS) {
+      errors.push(`Rejected Qty (${roundQualQty(params.rejectedQty)}) cannot exceed selected PRC Qty (${cleanPrcQty}).`);
+    }
+    const prevAcc = roundQualQty(Math.max(0, Number(params.alreadyAcceptedQty) || 0));
+    if (params.acceptedQty > 0 && prevAcc + params.acceptedQty > cleanPrcQty + QUAL_EPS) {
+      const remaining = roundQualQty(Math.max(0, cleanPrcQty - prevAcc));
+      errors.push(
+        `Cumulative Accepted Qty (${roundQualQty(prevAcc + params.acceptedQty)}) exceeds PRC Qty (${cleanPrcQty}) for ${params.testCategory.replace(/_/g, ' ')}. Already passed: ${prevAcc}, remaining: ${remaining}.`
+      );
+    }
+  }
   return { valid: errors.length === 0, errors, warnings: [] };
 }
 

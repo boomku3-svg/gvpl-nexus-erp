@@ -1750,7 +1750,7 @@ fun AppSettingsScreen(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Deletes all test & completed entries across Sales, Purchase, Store, Production, Quality, IBR, HR & Finance, resets Item stock counters to 0, and hides sample loaders. Your Company Info & Staff Logins remain 100% safe. (Recommended: Export JSON Backup first.)",
+                    text = "Deletes all test & completed entries across Sales, Purchase, Store, Production, Quality, IBR, HR & Finance, resets Item stock counters to 0, and hides sample loaders. Your Company Info, Staff Logins & immutable Audit Trail remain 100% safe. (Recommended: Export JSON Backup first.)",
                     style = MaterialTheme.typography.bodySmall,
                     color = t.textSecondary
                 )

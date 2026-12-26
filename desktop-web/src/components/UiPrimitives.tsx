@@ -610,12 +610,14 @@ export const UpdateModal: React.FC<{
   hasUpdate: boolean;
   manifest: DesktopReleaseManifest | null;
   error?: string | null;
+  releasesUrl?: string;
   onClose: () => void;
   onRecheck: () => void;
   onSkip?: () => void;
-}> = ({ open, checking, hasUpdate, manifest, error, onClose, onRecheck, onSkip }) => {
+}> = ({ open, checking, hasUpdate, manifest, error, releasesUrl, onClose, onRecheck, onSkip }) => {
   const platform = detectPlatform();
   const rec = manifest ? recommendedDownloadForPlatform(manifest, platform) : null;
+  const fallbackReleasesUrl = releasesUrl || 'https://github.com/boomku3-svg/gvpl-nexus-erp/releases';
 
   return (
     <Modal
@@ -637,10 +639,12 @@ export const UpdateModal: React.FC<{
           )}
           <button
             type="button"
+            disabled={checking}
             onClick={onRecheck}
-            className="px-3.5 py-2 text-xs font-medium rounded-md border border-[var(--gvpl-border)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[var(--gvpl-border)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            Check Again
+            <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+            {checking ? 'Checking...' : 'Check Again'}
           </button>
           <button
             type="button"
@@ -653,12 +657,23 @@ export const UpdateModal: React.FC<{
       }
     >
       {checking ? (
-        <div className="py-6 text-center text-sm text-[var(--gvpl-text-sec)]">
-          Checking GitHub Releases for the latest GVPL Nexus ERP build...
+        <div className="py-6 flex flex-col items-center justify-center gap-2 text-center text-sm text-[var(--gvpl-text-sec)]">
+          <Loader2 className="w-5 h-5 animate-spin text-[var(--gvpl-accent)]" />
+          <span>Checking GitHub Releases for the latest GVPL Nexus ERP build...</span>
         </div>
       ) : error ? (
-        <div className="p-3.5 rounded-lg border border-rose-300 bg-rose-50 dark:bg-rose-950/50 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
-          {error}
+        <div className="space-y-3">
+          <div className="p-3.5 rounded-lg border border-rose-300 bg-rose-50 dark:bg-rose-950/50 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+            {error}
+          </div>
+          <button
+            type="button"
+            onClick={() => openExternalUrl(fallbackReleasesUrl)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            Open GitHub Releases Page
+          </button>
         </div>
       ) : manifest ? (
         <div className="space-y-3">

@@ -262,31 +262,46 @@ const ErpWorkspaceShell: React.FC = () => {
   const [updateManifest, setUpdateManifest] = useState<DesktopReleaseManifest | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
-  const runUpdateCheck = async (openIfAvailableOnly = false) => {
+  const runUpdateCheck = async (
+    openIfAvailableOnly = false,
+    overrideRepo?: { owner: string; repo: string }
+  ) => {
+    if (checkingUpdate) return;
     setCheckingUpdate(true);
     setUpdateError(null);
-    const res = await checkDesktopUpdate(
-      webAppSettings.githubRepoOwner,
-      webAppSettings.githubRepoName
-    );
-    const stamp = new Date().toLocaleString('en-IN');
-    updateWebAppSettings({ lastCheckedTimestamp: stamp });
-    setCheckingUpdate(false);
-    const isSkipped =
-      res.hasUpdate && res.manifest
-        ? isDesktopUpdateSkipped(res.manifest.version, res.manifest.buildCode)
-        : false;
-    if (!openIfAvailableOnly && isSkipped) {
-      clearSkippedDesktopUpdate();
-    }
-    const effectiveHasUpdate = openIfAvailableOnly ? res.hasUpdate && !isSkipped : res.hasUpdate;
-    setHasUpdate(effectiveHasUpdate);
-    setUpdateManifest(res.manifest);
-    setUpdateError(openIfAvailableOnly ? null : res.error || null);
     if (!openIfAvailableOnly) {
       setUpdateOpen(true);
-    } else if (effectiveHasUpdate) {
-      setUpdateOpen(true);
+    }
+    const targetOwner = (overrideRepo?.owner || webAppSettings.githubRepoOwner || '').trim();
+    const targetRepo = (overrideRepo?.repo || webAppSettings.githubRepoName || '').trim();
+    try {
+      const res = await checkDesktopUpdate(targetOwner, targetRepo);
+      const stamp = new Date().toLocaleString('en-IN');
+      updateWebAppSettings({ lastCheckedTimestamp: stamp });
+      const isSkipped =
+        res.hasUpdate && res.manifest
+          ? isDesktopUpdateSkipped(res.manifest.version, res.manifest.buildCode)
+          : false;
+      if (!openIfAvailableOnly && isSkipped) {
+        clearSkippedDesktopUpdate();
+      }
+      const effectiveHasUpdate = openIfAvailableOnly ? res.hasUpdate && !isSkipped : res.hasUpdate;
+      setHasUpdate(effectiveHasUpdate);
+      setUpdateManifest(res.manifest);
+      setUpdateError(openIfAvailableOnly ? null : res.error || null);
+      if (openIfAvailableOnly && effectiveHasUpdate) {
+        setUpdateOpen(true);
+      }
+    } catch (err) {
+      if (!openIfAvailableOnly) {
+        setUpdateError(
+          err instanceof Error
+            ? `Update check failed: ${err.message}`
+            : 'Update check failed due to an unexpected error.'
+        );
+      }
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -1097,7 +1112,12 @@ const ErpWorkspaceShell: React.FC = () => {
                 {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
                 {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
                 {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
-                {destination === 'APP_SETTINGS' && <AppSettingsView onCheckUpdate={() => void runUpdateCheck(false)} />}
+                {destination === 'APP_SETTINGS' && (
+                  <AppSettingsView
+                    checkingUpdate={checkingUpdate}
+                    onCheckUpdate={(overrideRepo) => void runUpdateCheck(false, overrideRepo)}
+                  />
+                )}
               </Suspense>
             </ErrorBoundary>
           </main>
@@ -1120,6 +1140,7 @@ const ErpWorkspaceShell: React.FC = () => {
         hasUpdate={hasUpdate}
         manifest={updateManifest}
         error={updateError}
+        releasesUrl={`https://github.com/${(webAppSettings.githubRepoOwner || 'boomku3-svg').trim()}/${(webAppSettings.githubRepoName || 'gvpl-nexus-erp').trim()}/releases`}
         onClose={() => setUpdateOpen(false)}
         onRecheck={() => void runUpdateCheck(false)}
         onSkip={() => {

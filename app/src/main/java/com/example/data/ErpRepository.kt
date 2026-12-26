@@ -2475,8 +2475,11 @@ class ErpRepository(
 
     suspend fun clearWorkspaceForGoLive(includeMasters: Boolean): Result<Int> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
+        var currentPath = path
         return try {
             requireUserId()
+            // Note: audit_logs is intentionally excluded because firestore.rules enforces
+            // an immutable, append-only audit trail (allow update: if false; allow delete: if false).
             val transactionCollections = listOf(
                 "sales_docs", "dispatches", "purchase_orders", "store_transactions",
                 "prcs", "process_logs", "outsource_challans", "qc_records",
@@ -2484,8 +2487,7 @@ class ErpRepository(
                 "valve_serials", "capa_records", "qa_compliance_records",
                 "crm_and_service_records", "gate_and_audit_records", "tooling_assets",
                 "shift_attendance", "machine_downtime", "finance_vouchers",
-                "factory_expenses", "payroll_records", "banking_compliance_records",
-                "audit_logs"
+                "factory_expenses", "payroll_records", "banking_compliance_records"
             )
             val masterCollections = listOf(
                 "config_masters", "employees", "parties", "items",
@@ -2494,6 +2496,7 @@ class ErpRepository(
             val toClear = if (includeMasters) transactionCollections + masterCollections else transactionCollections
             var deletedCount = 0
             for (colName in toClear) {
+                currentPath = "$path/$colName"
                 val snap = workspaceRef.collection(colName).get().await()
                 snap.documents.chunked(350).forEach { chunk ->
                     val batch = db.batch()
@@ -2503,6 +2506,7 @@ class ErpRepository(
                 }
             }
             if (!includeMasters) {
+                currentPath = "$path/items"
                 val itemsSnap = workspaceRef.collection("items").get().await()
                 itemsSnap.documents.chunked(350).forEach { chunk ->
                     val batch = db.batch()
@@ -2522,6 +2526,7 @@ class ErpRepository(
                     batch.commit().await()
                 }
             }
+            currentPath = path
             workspaceRef.update(
                 mapOf(
                     "seeded" to false,
@@ -2538,7 +2543,7 @@ class ErpRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.DELETE, currentPath)
             Result.failure(e)
         }
     }

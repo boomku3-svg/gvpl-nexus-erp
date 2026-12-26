@@ -9291,7 +9291,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify('Only GVPL Admin can run Company Go-Live Data Cleanup.', 'error');
       return 0;
     }
+    let currentStep = 'workspace';
     try {
+      // Note: audit_logs is intentionally excluded because firestore.rules enforces
+      // an immutable, append-only audit trail (allow update: if false; allow delete: if false).
       const transactionCollections = [
         FIRESTORE_COLLECTIONS.SALES_DOCS,
         FIRESTORE_COLLECTIONS.DISPATCHES,
@@ -9317,7 +9320,6 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         FIRESTORE_COLLECTIONS.FACTORY_EXPENSES,
         FIRESTORE_COLLECTIONS.PAYROLL_RECORDS,
         FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS,
-        FIRESTORE_COLLECTIONS.AUDIT_LOGS,
       ];
       const masterCollections = [
         FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
@@ -9331,6 +9333,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let deletedCount = 0;
 
       for (const colName of toClear) {
+        currentStep = colName;
         const snap = await getDocsFromServer(wsCol(handles.db, colName));
         const docs = snap.docs;
         for (let i = 0; i < docs.length; i += 350) {
@@ -9343,6 +9346,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (!includeMasters) {
+        currentStep = FIRESTORE_COLLECTIONS.ITEMS;
         const itemsSnap = await getDocsFromServer(wsCol(handles.db, FIRESTORE_COLLECTIONS.ITEMS));
         const itemDocs = itemsSnap.docs;
         for (let i = 0; i < itemDocs.length; i += 350) {
@@ -9362,6 +9366,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
+      currentStep = 'workspace';
       const writeState = await waitForCloudWrites(handles.db, 8000);
       if (writeState === 'PENDING_TIMEOUT') {
         notify('Go-Live cleanup queued locally. Keep PC online & tap Force Sync so Phone receives all deletions.', 'error');
@@ -9393,13 +9398,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       notify(
         includeMasters
-          ? `Go-Live Full Reset complete: cleared ${deletedCount} records. Company Info & staff logins preserved.`
-          : `Go-Live Ready! Cleared ${deletedCount} test/completed entries and reset Item stock to 0. Masters & Company Info preserved.`,
+          ? `Go-Live Full Reset complete: cleared ${deletedCount} records. Company Info, staff logins & immutable Audit Trail preserved.`
+          : `Go-Live Ready! Cleared ${deletedCount} test/completed entries and reset Item stock to 0. Masters, Company Info & Audit Trail preserved.`,
         'success'
       );
       return deletedCount;
     } catch (err) {
-      notify(formatCloudError(err, 'Go-Live cleanup failed.'), 'error');
+      notify(formatCloudError(err, `Go-Live cleanup failed (${currentStep}).`), 'error');
       return 0;
     }
   };

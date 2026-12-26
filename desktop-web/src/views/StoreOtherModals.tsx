@@ -627,7 +627,7 @@ export const StockVerifyModal: React.FC<{
           finalStore: false,
           issuedTo: '',
           lineItemsText: '',
-          status: 'PENDING_APPROVAL',
+          status: 'PENDING',
           remark: remark.trim() || `Physical count variance: ${variance >= 0 ? '+' : ''}${variance}`,
         },
         'Stock Verification',

@@ -468,7 +468,9 @@ object QualityValidation {
         acceptedQty: Double,
         rejectedQty: Double,
         existingQcRecords: List<QcRecord>,
-        editingId: String = ""
+        editingId: String = "",
+        prcQty: Double? = null,
+        alreadyAcceptedQty: Double = 0.0
     ): QualityValidationResult {
         val errors = mutableListOf<String>()
         if (reportNo.isBlank()) errors += "QC Report No. is required."
@@ -497,6 +499,23 @@ object QualityValidation {
             expectedLabel = "Inspected Qty"
         )
         if (!res.valid) errors += res.errors
+        if (prcQty != null && prcQty > 0.0) {
+            val cleanPrcQty = roundQty(prcQty)
+            if (inspectedQty > cleanPrcQty + EPS) {
+                errors += "Inspected Qty (${roundQty(inspectedQty)}) cannot exceed selected PRC Qty ($cleanPrcQty)."
+            }
+            if (acceptedQty > cleanPrcQty + EPS) {
+                errors += "Accepted Qty (${roundQty(acceptedQty)}) cannot exceed selected PRC Qty ($cleanPrcQty)."
+            }
+            if (rejectedQty > cleanPrcQty + EPS) {
+                errors += "Rejected Qty (${roundQty(rejectedQty)}) cannot exceed selected PRC Qty ($cleanPrcQty)."
+            }
+            val prevAccepted = roundQty(alreadyAcceptedQty.coerceAtLeast(0.0))
+            if (acceptedQty > 0.0 && prevAccepted + acceptedQty > cleanPrcQty + EPS) {
+                val remaining = roundQty((cleanPrcQty - prevAccepted).coerceAtLeast(0.0))
+                errors += "Cumulative Accepted Qty (${roundQty(prevAccepted + acceptedQty)}) exceeds PRC Qty ($cleanPrcQty) for ${testCategory.replace('_', ' ')}. Already passed: $prevAccepted, remaining: $remaining."
+            }
+        }
         return QualityValidationResult(valid = errors.isEmpty(), errors = errors)
     }
 
