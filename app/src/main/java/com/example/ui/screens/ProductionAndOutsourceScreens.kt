@@ -1327,7 +1327,7 @@ fun ProductionScreen(
                     }
                     OutlinedButton(
                         onClick = { showVendorRatesDialog = true },
-                        modifier = Modifier.heightIn(min = 40.dp).testTag("open_vendor_rates_btn"),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_vendor_rates_btn"),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text("Rate Contracts", style = MaterialTheme.typography.labelMedium)
@@ -1390,7 +1390,7 @@ fun ProductionScreen(
                                 if (canWrite) {
                                     OutlinedButton(
                                         onClick = { viewModel.generateJobWorkBillFromChallan(vc) },
-                                        modifier = Modifier.heightIn(min = 44.dp).testTag("jw_bill_${vc.challanNo}"),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("jw_bill_${vc.challanNo}"),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
                                         Text("Job-Work Bill", style = MaterialTheme.typography.labelSmall)
@@ -1806,7 +1806,10 @@ fun ProductionScreen(
                             modifier = Modifier.heightIn(max = 260.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(row.demandBreakdown) { entry ->
+                            items(
+                                items = row.demandBreakdown,
+                                key = { "${it.sourceType}::${it.refDoc}::${it.label}" }
+                            ) { entry ->
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = t.rowStripe,

@@ -1,4 +1,5 @@
 import type { Auth } from 'firebase/auth';
+import { resilientFetch } from './resilientFetch';
 import {
   clearGoogleDriveToken,
   connectGoogleDrivePopup,
@@ -119,13 +120,17 @@ export async function ensureDriveSession(
 }
 
 async function driveJsonFetch<T>(url: string, accessToken: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      ...(init?.headers || {}),
+  const res = await resilientFetch(
+    url,
+    {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        ...(init?.headers || {}),
+      },
     },
-  });
+    { timeoutMs: 20_000, maxRetries: 2, circuitKey: 'google_drive' }
+  );
   if (res.status === 401) {
     clearGoogleDriveToken(true);
     throw new Error('Google Drive session expired. Click Reconnect Drive to refresh access.');
@@ -301,7 +306,7 @@ export async function uploadFileToGoogleDrive(
   const closing = `\r\n--${boundary}--`;
   const bodyBlob = new Blob([metaPart, fileHeader, file, closing]);
 
-  const res = await fetch(
+  const res = await resilientFetch(
     `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,mimeType,size,webViewLink,modifiedTime`,
     {
       method: 'POST',
@@ -310,7 +315,8 @@ export async function uploadFileToGoogleDrive(
         'Content-Type': `multipart/related; boundary=${boundary}`,
       },
       body: bodyBlob,
-    }
+    },
+    { timeoutMs: 60_000, maxRetries: 1, circuitKey: 'google_drive' }
   );
 
   if (res.status === 401) {
@@ -640,12 +646,16 @@ async function postDriveRelay<T extends RelayResponseBase>(
   if (!isValidDriveRelayUrl(cleanUrl)) {
     throw new Error('Company 5 TB Drive Relay URL must start with https://script.google.com/ or https://script.googleusercontent.com/.');
   }
-  const res = await fetch(cleanUrl, {
-    method: 'POST',
-    // Keep CORS simple request so Google Apps Script accepts cross-origin POST without OPTIONS preflight
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload),
-  });
+  const res = await resilientFetch(
+    cleanUrl,
+    {
+      method: 'POST',
+      // Keep CORS simple request so Google Apps Script accepts cross-origin POST without OPTIONS preflight
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+    },
+    { timeoutMs: 30_000, maxRetries: 1, circuitKey: 'google_drive_relay' }
+  );
   const text = await res.text().catch(() => '');
   if (!res.ok) {
     throw new Error(`Company Drive Relay HTTP ${res.status}: ${text.slice(0, 180) || res.statusText}`);

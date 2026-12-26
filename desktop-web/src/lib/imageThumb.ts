@@ -129,10 +129,14 @@ export function compressImageToThumbnail(
         ctx.drawImage(img, 0, 0, w, h);
 
         let quality = 0.78;
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const encode = (q: number) => {
+          const webp = canvas.toDataURL('image/webp', q);
+          return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', q);
+        };
+        let dataUrl = encode(quality);
         while (dataUrl.length > maxChars && quality > 0.25) {
           quality -= 0.12;
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
+          dataUrl = encode(quality);
         }
         if (dataUrl.length > maxChars) {
           reject(new Error('Image thumbnail is still too large after compression. Try a simpler image.'));

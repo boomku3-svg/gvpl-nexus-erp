@@ -75,10 +75,14 @@ async function compressImageFileToDataUrl(file: File): Promise<string> {
           ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
           let quality = 0.72;
-          out = canvas.toDataURL('image/jpeg', quality);
+          const encode = (q: number) => {
+            const webp = canvas.toDataURL('image/webp', q);
+            return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', q);
+          };
+          out = encode(quality);
           while (out.length > 85000 && quality > 0.25) {
             quality -= 0.12;
-            out = canvas.toDataURL('image/jpeg', quality);
+            out = encode(quality);
           }
           if (out.length <= 85000) {
             return resolve(out);

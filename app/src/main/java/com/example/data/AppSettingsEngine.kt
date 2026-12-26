@@ -479,6 +479,59 @@ object AppSettingsEngine {
         )
     }
 
+    data class BackupIntegrityReport(
+        val valid: Boolean,
+        val totalDocuments: Int,
+        val verifiedCollections: Int,
+        val malformedDocs: Int,
+        val errors: List<String> = emptyList(),
+        val warnings: List<String> = emptyList()
+    )
+
+    fun verifyBackupBundleIntegrity(rawJson: String): BackupIntegrityReport {
+        val preview = parseBackupPreview(rawJson)
+        if (!preview.ok) {
+            return BackupIntegrityReport(
+                valid = false,
+                totalDocuments = preview.totalDocuments,
+                verifiedCollections = 0,
+                malformedDocs = 0,
+                errors = listOf(preview.errorMessage.ifBlank { "Invalid backup JSON payload." }),
+                warnings = preview.warnings
+            )
+        }
+        val errors = mutableListOf<String>()
+        var malformedDocs = 0
+        var verifiedCollections = 0
+        try {
+            val root = StrictJsonParser(rawJson.trim()).parse() as? Map<*, *>
+            val cols = root?.get("collections") as? Map<*, *> ?: emptyMap<Any?, Any?>()
+            for ((k, v) in cols) {
+                val colName = k?.toString().orEmpty()
+                if (colName !in ALLOWED_BACKUP_COLLECTIONS || v !is List<*>) continue
+                verifiedCollections += 1
+                v.forEachIndexed { idx, row ->
+                    if (row !is Map<*, *>) {
+                        malformedDocs += 1
+                        if (errors.size < 8) {
+                            errors += "Collection '$colName' row #${idx + 1} is not a valid record object."
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            errors += e.message ?: "Unable to verify backup bundle rows."
+        }
+        return BackupIntegrityReport(
+            valid = errors.isEmpty() && malformedDocs == 0 && preview.totalDocuments > 0,
+            totalDocuments = preview.totalDocuments,
+            verifiedCollections = verifiedCollections,
+            malformedDocs = malformedDocs,
+            errors = errors,
+            warnings = preview.warnings
+        )
+    }
+
     /** Minimal strict RFC-8259 JSON parser with zero Android framework dependencies. */
     private class StrictJsonParser(private val src: String) {
         private var pos = 0

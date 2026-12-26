@@ -1,5 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type Auth, type User } from 'firebase/auth';
+import { loadWebVaultSecret, saveWebVaultSecret } from '../lib/webSecretVault';
+import { sharedWebRateLimiter } from '../lib/rateLimiter';
+import { buildWriteFingerprint, sharedWriteIdempotency } from '../lib/idempotencyGuard';
+import { sharedWebObservability } from '../lib/observability';
+import { disposeSearchWorker } from '../lib/erpWorkerClient';
 import { ConfirmDialog, type ConfirmRequestOptions } from '../components/ConfirmDialog';
 import { VerifyPinModalWeb } from '../components/PinLockWebModal';
 import {
@@ -1165,8 +1170,20 @@ function loadAiPrefsForScope(scope: string): { apiKey: string; model: string; pr
       }
       return { apiKey: storedKey || legacyApiKey, model, preference };
     }
-    if (raw) {
-      return { apiKey: legacyApiKey, model, preference };
+    const browserSlot = `gvpl_web_sec::gemini_key::${norm}`;
+    const sealed = loadWebVaultSecret(browserSlot, localStorage).trim();
+    if (!sealed && legacyApiKey.trim()) {
+      saveWebVaultSecret(browserSlot, legacyApiKey.trim(), localStorage);
+    }
+    if (legacyApiKey) {
+      try {
+        localStorage.setItem(getScopedAiPrefsKey(norm), JSON.stringify({ apiKey: '', model, preference }));
+      } catch {
+        // ignore
+      }
+    }
+    if (raw || sealed) {
+      return { apiKey: sealed || legacyApiKey, model, preference };
     }
   } catch {
     // ignore
@@ -1185,9 +1202,11 @@ function saveAiPrefsForScope(
     const secKey = `gvpl_gemini_api_key::${norm}`;
     if (next.apiKey.trim()) sec.setItem(secKey, next.apiKey.trim());
     else sec.removeItem(secKey);
+  } else if (typeof localStorage !== 'undefined') {
+    saveWebVaultSecret(`gvpl_web_sec::gemini_key::${norm}`, next.apiKey, localStorage);
   }
   try {
-    const payload = sec ? { ...next, apiKey: '' } : next;
+    const payload = { ...next, apiKey: '' };
     localStorage.setItem(getScopedAiPrefsKey(norm), JSON.stringify(payload));
   } catch {
     // ignore storage errors
@@ -3286,6 +3305,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [handles, user]);
 
+  useEffect(() => () => {
+    disposeSearchWorker();
+  }, []);
+
   const clearLocalCacheAndReload = async (): Promise<void> => {
     const ok = await confirmAction({
       title: 'Clear Local Cache & Reload Server?',
@@ -4679,6 +4702,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify(msg, 'error');
       throw new Error(msg);
     }
+    const opStartedAt = Date.now();
     try {
       const clean = sanitizePayloadForCollection(collectionName, payload);
       const sizeError = validatePayloadFieldSizes(collectionName, clean);
@@ -4687,43 +4711,49 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw new Error(sizeError);
       }
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
-
-      const targetId = id || slugId(collectionName.replace(/_/g, '').slice(0, 4));
-      const ref = doc(wsCol(handles.db, collectionName), targetId);
-      if (id) {
-        try {
-          await updateDoc(ref, {
-            ...clean,
-            memberUids: membersList,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (updateErr) {
-          const code = (updateErr as { code?: string })?.code;
-          if (code === 'not-found') {
-            await setDoc(ref, {
+      const fp = buildWriteFingerprint(collectionName, id || undefined, clean);
+      const { targetId, deduplicated } = await sharedWriteIdempotency.runDeduped(fp, 1500, async () => {
+        const nextId = id || slugId(collectionName.replace(/_/g, '').slice(0, 4));
+        const ref = doc(wsCol(handles.db, collectionName), nextId);
+        if (id) {
+          try {
+            await updateDoc(ref, {
               ...clean,
               memberUids: membersList,
-              createdBy: user.uid,
-              createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
-          } else {
-            throw updateErr;
+          } catch (updateErr) {
+            const code = (updateErr as { code?: string })?.code;
+            if (code === 'not-found') {
+              await setDoc(ref, {
+                ...clean,
+                memberUids: membersList,
+                createdBy: user.uid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              throw updateErr;
+            }
           }
+          await writeAudit(handles.db, user, moduleLabel, 'UPDATE', docRefLabel, `Updated ${docRefLabel} from Desktop`);
+          notify(`${docRefLabel} updated in cloud.`, 'success');
+        } else {
+          await setDoc(ref, {
+            ...clean,
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          void bumpGlobalRollupCounter(handles.db, user.uid, membersList, collectionName, 1);
+          await writeAudit(handles.db, user, moduleLabel, 'CREATE', docRefLabel, `Created ${docRefLabel} from Desktop`);
+          notify(`${docRefLabel} saved to cloud.`, 'success');
         }
-        await writeAudit(handles.db, user, moduleLabel, 'UPDATE', docRefLabel, `Updated ${docRefLabel} from Desktop`);
-        notify(`${docRefLabel} updated in cloud.`, 'success');
-      } else {
-        await setDoc(ref, {
-          ...clean,
-          memberUids: membersList,
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        void bumpGlobalRollupCounter(handles.db, user.uid, membersList, collectionName, 1);
-        await writeAudit(handles.db, user, moduleLabel, 'CREATE', docRefLabel, `Created ${docRefLabel} from Desktop`);
-        notify(`${docRefLabel} saved to cloud.`, 'success');
+        return nextId;
+      });
+      if (deduplicated) {
+        return targetId;
       }
 
       const upsertDoc = <R extends { id: string }>(list: R[], rec: R): R[] =>
@@ -4813,6 +4843,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ) {
         void mirrorRecordNonBlockingWeb(collectionName, targetId, clean);
       }
+      sharedWebObservability.recordOperation(
+        `firestore:save:${collectionName}`,
+        Date.now() - opStartedAt,
+        true
+      );
       return targetId;
     } catch (err) {
       const msg = formatCloudError(err, `Failed to save ${docRefLabel}.`, {
@@ -4821,6 +4856,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         databaseId: firebaseConfig?.databaseId,
         collectionName,
       });
+      sharedWebObservability.recordOperation(
+        `firestore:save:${collectionName}`,
+        Date.now() - opStartedAt,
+        false,
+        msg
+      );
       notify(msg, 'error');
       throw new Error(msg);
     }
@@ -6878,6 +6919,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!handles || !user) {
       const error = 'Not connected to GVPL Cloud. Please sign in and retry.';
+      notify(error, 'error');
+      return { ok: false, error };
+    }
+    if (!sharedWebRateLimiter.tryAcquire('team_chat_send', { minIntervalMs: 350, maxPerWindow: 25, windowMs: 60_000 })) {
+      const error = 'Sending too fast. Wait a moment before sending another message.';
       notify(error, 'error');
       return { ok: false, error };
     }

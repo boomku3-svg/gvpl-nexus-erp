@@ -59,6 +59,12 @@ function getSecureTokenKey(scope?: string): string {
   return norm ? `${VAULT_PREFIX}_token::${norm}` : `${VAULT_PREFIX}_token`;
 }
 
+import { loadWebVaultSecret, saveWebVaultSecret } from './webSecretVault';
+
+function getBrowserVaultTokenKey(scope?: string): string {
+  return `gvpl_web_sec::${getSecureTokenKey(scope)}`;
+}
+
 export function loadNexusVault(scope?: string, storageOverride?: Storage): NexusAgentVault {
   const store = storageOverride || (typeof window !== 'undefined' ? window.localStorage : null);
   const sec = storageOverride ? null : getSecureStorageBridge();
@@ -85,23 +91,31 @@ export function loadNexusVault(scope?: string, storageOverride?: Storage): Nexus
     } else if (legacyPlainToken) {
       sec.setItem(secKey, legacyPlainToken);
     }
-    // Scrub any legacy plaintext githubToken from localStorage once secureStorage is active
-    if (store && legacyPlainToken) {
-      try {
-        store.setItem(
-          getStorageKey(scope),
-          JSON.stringify({
-            githubToken: '',
-            githubUsername: typeof parsedMeta.githubUsername === 'string' ? parsedMeta.githubUsername.trim() : '',
-            preferredWorkspacePath:
-              typeof parsedMeta.preferredWorkspacePath === 'string' ? parsedMeta.preferredWorkspacePath.trim() : '',
-            routerAdminUrl: typeof parsedMeta.routerAdminUrl === 'string' ? parsedMeta.routerAdminUrl.trim() : '',
-            autoHealOnError: typeof parsedMeta.autoHealOnError === 'boolean' ? parsedMeta.autoHealOnError : true,
-          })
-        );
-      } catch {
-        // ignore quota errors
-      }
+  } else if (store) {
+    const browserSlot = getBrowserVaultTokenKey(scope);
+    const sealed = loadWebVaultSecret(browserSlot, store).trim();
+    if (sealed) {
+      githubToken = sealed;
+    } else if (legacyPlainToken) {
+      saveWebVaultSecret(browserSlot, legacyPlainToken, store);
+    }
+  }
+  // Scrub any legacy plaintext githubToken from localStorage metadata slot
+  if (store && legacyPlainToken) {
+    try {
+      store.setItem(
+        getStorageKey(scope),
+        JSON.stringify({
+          githubToken: '',
+          githubUsername: typeof parsedMeta.githubUsername === 'string' ? parsedMeta.githubUsername.trim() : '',
+          preferredWorkspacePath:
+            typeof parsedMeta.preferredWorkspacePath === 'string' ? parsedMeta.preferredWorkspacePath.trim() : '',
+          routerAdminUrl: typeof parsedMeta.routerAdminUrl === 'string' ? parsedMeta.routerAdminUrl.trim() : '',
+          autoHealOnError: typeof parsedMeta.autoHealOnError === 'boolean' ? parsedMeta.autoHealOnError : true,
+        })
+      );
+    } catch {
+      // ignore quota errors
     }
   }
   if (!store && !sec) return { ...DEFAULT_VAULT };
@@ -130,6 +144,7 @@ export function saveNexusVault(
     autoHealOnError: next.autoHealOnError !== undefined ? next.autoHealOnError : current.autoHealOnError,
   };
   const sec = storageOverride ? null : getSecureStorageBridge();
+  const store = storageOverride || (typeof window !== 'undefined' ? window.localStorage : null);
   if (sec) {
     const secKey = getSecureTokenKey(scope);
     if (merged.githubToken) {
@@ -137,11 +152,12 @@ export function saveNexusVault(
     } else {
       sec.removeItem(secKey);
     }
+  } else if (store) {
+    saveWebVaultSecret(getBrowserVaultTokenKey(scope), merged.githubToken, store);
   }
-  const store = storageOverride || (typeof window !== 'undefined' ? window.localStorage : null);
   if (store) {
     try {
-      const persisted = sec ? { ...merged, githubToken: '' } : merged;
+      const persisted = sec || store ? { ...merged, githubToken: '' } : merged;
       store.setItem(getStorageKey(scope), JSON.stringify(persisted));
     } catch {
       // ignore quota errors

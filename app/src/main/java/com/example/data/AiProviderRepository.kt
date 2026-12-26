@@ -137,7 +137,12 @@ class AiProviderRepository(private val context: Context) {
                         prefs[legacyActiveProvider]?.let { prefs[keyActiveProvider(nextScope)] = it }
                         prefs[legacyBaseUrl]?.let { prefs[keyBaseUrl(nextScope)] = it }
                         prefs[legacyCorsProxy]?.let { prefs[keyCorsProxy(nextScope)] = it }
-                        prefs[legacyApiKey]?.let { prefs[keyApiKey(nextScope)] = it }
+                        prefs[legacyApiKey]?.let { legacySecret ->
+                            val plain = SecureSecretCipher.decryptSecret(context, legacySecret)
+                            if (plain.isNotBlank()) {
+                                prefs[keyApiKey(nextScope)] = SecureSecretCipher.encryptSecret(context, plain)
+                            }
+                        }
                         prefs[legacyModelSelection]?.let { prefs[keyModelSelection(nextScope)] = it }
                         prefs[legacyCustomModel]?.let { prefs[keyCustomModel(nextScope)] = it }
                         prefs[legacyTemperature]?.let { prefs[keyTemperature(nextScope)] = it }
@@ -183,7 +188,7 @@ class AiProviderRepository(private val context: Context) {
                 baseUrl = prefs[keyBaseUrl(scope)]?.ifBlank { AiProviderEngine.DEFAULT_BASE_URL }
                     ?: AiProviderEngine.DEFAULT_BASE_URL,
                 corsProxyUrl = prefs[keyCorsProxy(scope)] ?: "",
-                apiKey = prefs[keyApiKey(scope)] ?: "",
+                apiKey = SecureSecretCipher.decryptSecret(context, prefs[keyApiKey(scope)]),
                 modelSelection = prefs[keyModelSelection(scope)]?.ifBlank { AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID }
                     ?: AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID,
                 customModelId = prefs[keyCustomModel(scope)] ?: "",
@@ -198,7 +203,7 @@ class AiProviderRepository(private val context: Context) {
                 baseUrl = prefs[keyOrBaseUrl(scope)]?.ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL }
                     ?: AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL,
                 corsProxyUrl = prefs[keyOrCorsProxy(scope)] ?: "",
-                apiKey = prefs[keyOrApiKey(scope)] ?: "",
+                apiKey = SecureSecretCipher.decryptSecret(context, prefs[keyOrApiKey(scope)]),
                 modelSelection = prefs[keyOrModelSelection(scope)]?.ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_MODEL }
                     ?: AiProviderEngine.DEFAULT_OPENROUTER_MODEL,
                 customModelId = prefs[keyOrCustomModel(scope)] ?: "",
@@ -227,7 +232,7 @@ class AiProviderRepository(private val context: Context) {
             prefs[keyActiveProvider(scope)] = settings.activeProvider.name
             prefs[keyBaseUrl(scope)] = AiProviderEngine.normalizeBaseUrl(settings.nvidia.baseUrl)
             prefs[keyCorsProxy(scope)] = settings.nvidia.corsProxyUrl.trim()
-            prefs[keyApiKey(scope)] = settings.nvidia.apiKey.trim()
+            prefs[keyApiKey(scope)] = SecureSecretCipher.encryptSecret(context, settings.nvidia.apiKey.trim())
             prefs[keyModelSelection(scope)] = settings.nvidia.modelSelection.trim()
                 .ifBlank { AiProviderEngine.DEFAULT_NVIDIA_MODEL_ID }
             prefs[keyCustomModel(scope)] = settings.nvidia.customModelId.trim()
@@ -241,7 +246,7 @@ class AiProviderRepository(private val context: Context) {
             prefs[keyOrBaseUrl(scope)] = settings.openRouter.baseUrl.trim().trimEnd('/')
                 .ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL }
             prefs[keyOrCorsProxy(scope)] = settings.openRouter.corsProxyUrl.trim()
-            prefs[keyOrApiKey(scope)] = settings.openRouter.apiKey.trim()
+            prefs[keyOrApiKey(scope)] = SecureSecretCipher.encryptSecret(context, settings.openRouter.apiKey.trim())
             prefs[keyOrModelSelection(scope)] = settings.openRouter.modelSelection.trim()
                 .ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_MODEL }
             prefs[keyOrCustomModel(scope)] = settings.openRouter.customModelId.trim()

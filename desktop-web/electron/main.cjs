@@ -3,6 +3,7 @@ const { registerNexusBridge } = require('./nexusBridge.cjs');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -13,10 +14,13 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
 };
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.css', '.json', '.webmanifest', '.svg']);
 
 let staticServer = null;
 let mainWindow = null;
@@ -36,8 +40,33 @@ function startLoopbackServer(distDir) {
 
         const ext = path.extname(targetFile).toLowerCase();
         const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-        res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
-        fs.createReadStream(targetFile).pipe(res);
+        const acceptEncoding = String(req.headers['accept-encoding'] || '').toLowerCase();
+        const useBrotli = COMPRESSIBLE_EXTS.has(ext) && /\bbr\b/.test(acceptEncoding);
+        const useGzip = !useBrotli && COMPRESSIBLE_EXTS.has(ext) && /\bgzip\b/.test(acceptEncoding);
+
+        const headers = {
+          'Content-Type': contentType,
+          'Cache-Control': 'no-cache',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy':
+            "default-src 'self'; script-src 'self' https://apis.google.com https://www.google.com https://www.gstatic.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://*.google.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https: http: ws: wss:;",
+        };
+        if (useBrotli) {
+          headers['Content-Encoding'] = 'br';
+          headers['Vary'] = 'Accept-Encoding';
+        } else if (useGzip) {
+          headers['Content-Encoding'] = 'gzip';
+          headers['Vary'] = 'Accept-Encoding';
+        }
+        res.writeHead(200, headers);
+        const fileStream = fs.createReadStream(targetFile);
+        if (useBrotli) {
+          fileStream.pipe(zlib.createBrotliCompress()).pipe(res);
+        } else if (useGzip) {
+          fileStream.pipe(zlib.createGzip()).pipe(res);
+        } else {
+          fileStream.pipe(res);
+        }
       } catch (err) {
         res.writeHead(500);
         res.end('Internal server error');
@@ -163,23 +192,44 @@ ipcMain.handle('gvpl:fetch-json', async (_event, url) => {
   if (typeof url !== 'string' || !isAllowedGithubUpdateUrl(url)) {
     return { ok: false, status: 400, error: 'Unsupported update URL.' };
   }
-  try {
-    const res = await fetch(url, {
-      redirect: 'follow',
-      headers: {
-        Accept: 'application/json, application/vnd.github+json',
-        'User-Agent': 'GVPL-Nexus-ERP-Desktop',
-        'Cache-Control': 'no-cache',
-      },
-    });
-    if (!res.ok) {
-      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+  let lastError = 'Network error';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12_000);
+    try {
+      const res = await fetch(url, {
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json, application/vnd.github+json',
+          'User-Agent': 'GVPL-Nexus-ERP-Desktop',
+          'Cache-Control': 'no-cache',
+        },
+      });
+      if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      if (!res.ok) {
+        return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+      }
+      const data = await res.json();
+      return { ok: true, status: res.status, data };
+    } catch (err) {
+      lastError =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Request timed out (12s)'
+          : err instanceof Error
+          ? err.message
+          : 'Network error';
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    const data = await res.json();
-    return { ok: true, status: res.status, data };
-  } catch (err) {
-    return { ok: false, status: 0, error: err instanceof Error ? err.message : 'Network error' };
   }
+  return { ok: false, status: 0, error: lastError };
 });
 
 function isAllowedAiStreamUrl(rawUrl) {

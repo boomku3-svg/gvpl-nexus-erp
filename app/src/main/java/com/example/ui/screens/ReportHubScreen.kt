@@ -304,33 +304,70 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
         currentPage = 1
     }
 
-    val result = remember(
+    var result by remember {
+        mutableStateOf(
+            GvplReportEngine.generate(
+                reportKey = selectedReportKey,
+                ds = ReportDataset(
+                    companyInfo = company,
+                    items = items,
+                    parties = parties,
+                    purchaseDocs = purchaseDocs,
+                    storeTxns = storeTxns,
+                    prcs = prcs,
+                    processLogs = processLogs,
+                    outsourceChallans = outsourceChallans,
+                    qcRecords = qcRecords,
+                    dispatches = dispatches,
+                    salesDocs = salesDocs,
+                    machineDowntimes = machineDowntimes,
+                    configMasters = configMasters,
+                    financeVouchers = financeVouchers,
+                    selectedFy = selectedFy,
+                    bomDefinitions = bomDefinitions
+                ),
+                filters = filters
+            )
+        )
+    }
+
+    LaunchedEffect(
         selectedReportKey, company, items, bomDefinitions, parties, purchaseDocs, storeTxns, prcs,
         processLogs, outsourceChallans, qcRecords, dispatches, salesDocs,
         machineDowntimes, financeVouchers, configMasters, selectedFy, filters
     ) {
-        GvplReportEngine.generate(
-            reportKey = selectedReportKey,
-            ds = ReportDataset(
-                companyInfo = company,
-                items = items,
-                parties = parties,
-                purchaseDocs = purchaseDocs,
-                storeTxns = storeTxns,
-                prcs = prcs,
-                processLogs = processLogs,
-                outsourceChallans = outsourceChallans,
-                qcRecords = qcRecords,
-                dispatches = dispatches,
-                salesDocs = salesDocs,
-                machineDowntimes = machineDowntimes,
-                configMasters = configMasters,
-                financeVouchers = financeVouchers,
-                selectedFy = selectedFy,
-                bomDefinitions = bomDefinitions
-            ),
-            filters = filters
+        val dataset = ReportDataset(
+            companyInfo = company,
+            items = items,
+            parties = parties,
+            purchaseDocs = purchaseDocs,
+            storeTxns = storeTxns,
+            prcs = prcs,
+            processLogs = processLogs,
+            outsourceChallans = outsourceChallans,
+            qcRecords = qcRecords,
+            dispatches = dispatches,
+            salesDocs = salesDocs,
+            machineDowntimes = machineDowntimes,
+            configMasters = configMasters,
+            financeVouchers = financeVouchers,
+            selectedFy = selectedFy,
+            bomDefinitions = bomDefinitions
         )
+        val startedAt = System.currentTimeMillis()
+        val computed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            GvplReportEngine.generate(
+                reportKey = selectedReportKey,
+                ds = dataset,
+                filters = filters
+            )
+        }
+        com.example.data.AppObservability.tracker.recordOperation(
+            operation = "report:${selectedReportKey.substringAfterLast(':')}",
+            durationMs = System.currentTimeMillis() - startedAt,
+            ok = true
+        )
+        result = computed
     }
 
     val totalRows = result.rows.size

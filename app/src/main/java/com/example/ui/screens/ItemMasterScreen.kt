@@ -71,6 +71,7 @@ import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.rememberDebouncedValue
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
@@ -167,7 +168,9 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
         }
     }
 
-    val filteredItems = remember(sectionItemsBase, activeSection, statusFilter, searchQuery) {
+    val debouncedSearch by rememberDebouncedValue(searchQuery)
+
+    val filteredItems = remember(sectionItemsBase, activeSection, statusFilter, debouncedSearch) {
         if (activeSection.isConfigMaster) emptyList()
         else sectionItemsBase.filter { item ->
             val matchesStatus = when {
@@ -179,33 +182,33 @@ fun ItemMasterScreen(viewModel: ErpViewModel) {
                 else -> true
             }
             matchesStatus &&
-                (searchQuery.isBlank() ||
-                    item.itemName.contains(searchQuery, true) ||
-                    item.itemCode.contains(searchQuery, true) ||
-                    item.category.contains(searchQuery, true) ||
-                    item.groupName.contains(searchQuery, true) ||
-                    item.customerName.contains(searchQuery, true) ||
-                    item.materialGrade.contains(searchQuery, true) ||
-                    item.hsnCode.contains(searchQuery, true) ||
-                    item.makeBrand.contains(searchQuery, true) ||
-                    item.bomSummary.contains(searchQuery, true))
+                (debouncedSearch.isBlank() ||
+                    item.itemName.contains(debouncedSearch, true) ||
+                    item.itemCode.contains(debouncedSearch, true) ||
+                    item.category.contains(debouncedSearch, true) ||
+                    item.groupName.contains(debouncedSearch, true) ||
+                    item.customerName.contains(debouncedSearch, true) ||
+                    item.materialGrade.contains(debouncedSearch, true) ||
+                    item.hsnCode.contains(debouncedSearch, true) ||
+                    item.makeBrand.contains(debouncedSearch, true) ||
+                    item.bomSummary.contains(debouncedSearch, true))
         }
     }
 
-    val filteredConfigs = remember(configMasters, activeSection, searchQuery) {
+    val filteredConfigs = remember(configMasters, activeSection, debouncedSearch) {
         if (!activeSection.isConfigMaster) emptyList()
         else configMasters.filter { cfg ->
             cfg.masterType == activeSection.key &&
-                (searchQuery.isBlank() ||
-                    cfg.name.contains(searchQuery, true) ||
-                    cfg.code.contains(searchQuery, true) ||
-                    cfg.category.contains(searchQuery, true) ||
-                    cfg.parentGroup.contains(searchQuery, true) ||
-                    cfg.subtitle.contains(searchQuery, true) ||
-                    cfg.refCode.contains(searchQuery, true) ||
-                    cfg.colorCode.contains(searchQuery, true) ||
-                    cfg.expenseNames.contains(searchQuery, true) ||
-                    cfg.details.contains(searchQuery, true))
+                (debouncedSearch.isBlank() ||
+                    cfg.name.contains(debouncedSearch, true) ||
+                    cfg.code.contains(debouncedSearch, true) ||
+                    cfg.category.contains(debouncedSearch, true) ||
+                    cfg.parentGroup.contains(debouncedSearch, true) ||
+                    cfg.subtitle.contains(debouncedSearch, true) ||
+                    cfg.refCode.contains(debouncedSearch, true) ||
+                    cfg.colorCode.contains(debouncedSearch, true) ||
+                    cfg.expenseNames.contains(debouncedSearch, true) ||
+                    cfg.details.contains(debouncedSearch, true))
         }
     }
 

@@ -316,9 +316,34 @@ export const AuthGate: React.FC = () => {
 
   if (accessStatus === 'LOADING') {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[var(--gvpl-bg)]">
-        <div className="w-10 h-10 rounded-full border-4 border-[var(--gvpl-accent)]/25 border-t-[var(--gvpl-accent)] animate-spin" />
-        <p className="text-sm font-medium text-[var(--gvpl-text-sec)]">Connecting to GVPL Nexus ERP Cloud...</p>
+      <div className="min-h-screen flex flex-col bg-[var(--gvpl-bg)]">
+        <div className="h-14 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-5 flex items-center justify-between animate-pulse">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-slate-200 dark:bg-slate-800" />
+            <div className="h-4 w-44 rounded bg-slate-200 dark:bg-slate-800" />
+          </div>
+          <div className="h-6 w-28 rounded-full bg-slate-200 dark:bg-slate-800" />
+        </div>
+        <div className="flex-1 p-5 max-w-6xl w-full mx-auto space-y-5 animate-pulse">
+          <div className="h-24 rounded-xl bg-slate-200/80 dark:bg-slate-800/80" />
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="h-24 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2">
+                <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-6 w-28 rounded bg-slate-200 dark:bg-slate-800" />
+              </div>
+            ))}
+          </div>
+          <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-3">
+            <div className="h-5 w-48 rounded bg-slate-200 dark:bg-slate-800" />
+            {[0, 1, 2, 3, 4].map((row) => (
+              <div key={row} className="h-9 rounded bg-slate-100 dark:bg-slate-800/60" />
+            ))}
+          </div>
+          <p className="text-center text-xs font-medium text-[var(--gvpl-text-sec)]">
+            Connecting to GVPL Nexus ERP Cloud...
+          </p>
+        </div>
       </div>
     );
   }
@@ -391,6 +416,9 @@ export const AuthGate: React.FC = () => {
             <img
               src={GVPL_LOGO_ICON_DATA_URI}
               alt="GVPL Nexus ERP"
+              width={48}
+              height={48}
+              decoding="async"
               className="w-12 h-12 rounded-xl bg-white p-1 object-contain shadow"
             />
             <div>

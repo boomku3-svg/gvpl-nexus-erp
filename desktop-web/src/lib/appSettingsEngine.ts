@@ -400,6 +400,67 @@ export function parseBackupPreview(rawJson: string): BackupPreview {
   };
 }
 
+export interface BackupIntegrityReport {
+  valid: boolean;
+  totalDocuments: number;
+  verifiedCollections: number;
+  malformedDocs: number;
+  errors: string[];
+  warnings: string[];
+}
+
+/**
+ * Deep integrity audit for exported or incoming GVPL workspace JSON backups.
+ * Validates schema shape, ensures recognized collections hold plain object records,
+ * and flags empty or corrupted rows before export/restore.
+ */
+export function verifyBackupBundleIntegrity(rawJson: string): BackupIntegrityReport {
+  const preview = parseBackupPreview(rawJson);
+  if (!preview.ok) {
+    return {
+      valid: false,
+      totalDocuments: preview.totalDocuments,
+      verifiedCollections: 0,
+      malformedDocs: 0,
+      errors: [preview.errorMessage || 'Invalid backup JSON payload.'],
+      warnings: [...preview.warnings],
+    };
+  }
+  const errors: string[] = [];
+  const warnings = [...preview.warnings];
+  let malformedDocs = 0;
+  let verifiedCollections = 0;
+
+  try {
+    const parsed = JSON.parse(rawJson.trim()) as { collections?: Record<string, unknown> };
+    const cols = parsed.collections || {};
+    for (const [colName, arr] of Object.entries(cols)) {
+      if (!ALLOWED_BACKUP_COLLECTIONS.has(colName) || !Array.isArray(arr)) continue;
+      verifiedCollections += 1;
+      for (let i = 0; i < arr.length; i += 1) {
+        const doc = arr[i];
+        if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+          malformedDocs += 1;
+          if (errors.length < 8) {
+            errors.push(`Collection '${colName}' row #${i + 1} is not a valid record object.`);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : 'Unable to audit backup rows.');
+  }
+
+  return {
+    valid: errors.length === 0 && malformedDocs === 0 && preview.totalDocuments > 0,
+    totalDocuments: preview.totalDocuments,
+    verifiedCollections,
+    malformedDocs,
+    errors,
+    warnings,
+  };
+}
+
 export function resetWebSettingsCategory(
   current: WebAppSettings,
   category: SettingsResetCategory

@@ -1,3 +1,5 @@
+import { loadWebVaultSecret, saveWebVaultSecret } from './webSecretVault';
+
 export type AiProviderId = 'DEFAULT' | 'NVIDIA_NEMOTRON' | 'OPENROUTER';
 
 export const NVIDIA_DEFAULT_BASE_URL = 'https://integrate.api.nvidia.com/v1';
@@ -467,7 +469,33 @@ export function loadAiProviderSettingsForUser(
         openRouter: { ...parsed.openRouter, apiKey: resolvedOr },
       };
     }
-    return parsed;
+    const nvWebSlot = `gvpl_web_sec::ai_nv::${norm}`;
+    const orWebSlot = `gvpl_web_sec::ai_or::${norm}`;
+    const legacyNv = parsed.nvidia.apiKey.trim();
+    const legacyOr = parsed.openRouter.apiKey.trim();
+    const sealedNv = loadWebVaultSecret(nvWebSlot, store).trim();
+    const sealedOr = loadWebVaultSecret(orWebSlot, store).trim();
+    if (!sealedNv && legacyNv) saveWebVaultSecret(nvWebSlot, legacyNv, store);
+    if (!sealedOr && legacyOr) saveWebVaultSecret(orWebSlot, legacyOr, store);
+    if (legacyNv || legacyOr) {
+      try {
+        store.setItem(
+          getScopedProviderStorageKey(norm),
+          JSON.stringify({
+            ...parsed,
+            nvidia: { ...parsed.nvidia, apiKey: '' },
+            openRouter: { ...parsed.openRouter, apiKey: '' },
+          })
+        );
+      } catch {
+        // ignore quota errors
+      }
+    }
+    return {
+      ...parsed,
+      nvidia: { ...parsed.nvidia, apiKey: sealedNv || legacyNv },
+      openRouter: { ...parsed.openRouter, apiKey: sealedOr || legacyOr },
+    };
   } catch {
     return createDefaultAiProviderSettings();
   }
@@ -489,16 +517,17 @@ export function saveAiProviderSettingsForUser(
     else sec.removeItem(nvKey);
     if (clean.openRouter.apiKey.trim()) sec.setItem(orKey, clean.openRouter.apiKey.trim());
     else sec.removeItem(orKey);
+  } else if (store && norm) {
+    saveWebVaultSecret(`gvpl_web_sec::ai_nv::${norm}`, clean.nvidia.apiKey, store);
+    saveWebVaultSecret(`gvpl_web_sec::ai_or::${norm}`, clean.openRouter.apiKey, store);
   }
   if (store && norm) {
     try {
-      const toPersist = sec
-        ? {
-            ...clean,
-            nvidia: { ...clean.nvidia, apiKey: '' },
-            openRouter: { ...clean.openRouter, apiKey: '' },
-          }
-        : clean;
+      const toPersist = {
+        ...clean,
+        nvidia: { ...clean.nvidia, apiKey: '' },
+        openRouter: { ...clean.openRouter, apiKey: '' },
+      };
       store.setItem(getScopedProviderStorageKey(norm), JSON.stringify(toPersist));
     } catch {
       // ignore quota errors
@@ -538,15 +567,20 @@ export function saveAiProviderSettings(next: AiProviderSettings): AiProviderSett
         else sec.removeItem('gvpl_ai_nvidia_key::__default__');
         if (clean.openRouter.apiKey.trim()) sec.setItem('gvpl_ai_openrouter_key::__default__', clean.openRouter.apiKey.trim());
         else sec.removeItem('gvpl_ai_openrouter_key::__default__');
+      } else {
+        try {
+          saveWebVaultSecret('gvpl_web_sec::ai_nv::__default__', clean.nvidia.apiKey, window.localStorage);
+          saveWebVaultSecret('gvpl_web_sec::ai_or::__default__', clean.openRouter.apiKey, window.localStorage);
+        } catch {
+          // ignore
+        }
       }
       try {
-        const toPersist = sec
-          ? {
-              ...clean,
-              nvidia: { ...clean.nvidia, apiKey: '' },
-              openRouter: { ...clean.openRouter, apiKey: '' },
-            }
-          : clean;
+        const toPersist = {
+          ...clean,
+          nvidia: { ...clean.nvidia, apiKey: '' },
+          openRouter: { ...clean.openRouter, apiKey: '' },
+        };
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(toPersist));
         window.dispatchEvent(new CustomEvent<AiProviderSettings>(PROVIDER_EVENT, { detail: clean }));
       } catch {

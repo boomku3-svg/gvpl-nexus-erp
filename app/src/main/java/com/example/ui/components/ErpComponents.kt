@@ -306,7 +306,7 @@ fun SectionToolbar(
                 Button(
                     onClick = onAddClick,
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("${testTagPrefix}_add_btn"),
                     shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = t.accentPrimary),
@@ -331,7 +331,7 @@ fun SectionToolbar(
                 OutlinedButton(
                     onClick = onExtraAction,
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("${testTagPrefix}_extra_action_btn"),
                     shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(1.dp, t.accentPrimary),
@@ -359,7 +359,7 @@ fun SectionToolbar(
                 OutlinedButton(
                     onClick = onExportCsv,
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("${testTagPrefix}_export_csv_btn"),
                     shape = RoundedCornerShape(6.dp),
                     border = BorderStroke(1.dp, t.border),
@@ -448,9 +448,24 @@ fun SectionToolbar(
         }
 
         Spacer(Modifier.height(10.dp))
+        var draftSearch by remember { mutableStateOf(searchQuery) }
+        val latestOnSearchChange by androidx.compose.runtime.rememberUpdatedState(onSearchChange)
+        LaunchedEffect(searchQuery) {
+            if (searchQuery != draftSearch) {
+                draftSearch = searchQuery
+            }
+        }
+        LaunchedEffect(draftSearch) {
+            if (draftSearch != searchQuery) {
+                if (draftSearch.isNotEmpty()) {
+                    kotlinx.coroutines.delay(250L)
+                }
+                latestOnSearchChange(draftSearch)
+            }
+        }
         OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
+            value = draftSearch,
+            onValueChange = { draftSearch = it },
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("${testTagPrefix}_search_input"),
@@ -472,8 +487,11 @@ fun SectionToolbar(
                 )
             },
             trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchChange("") }) {
+                if (draftSearch.isNotEmpty()) {
+                    IconButton(onClick = {
+                        draftSearch = ""
+                        latestOnSearchChange("")
+                    }) {
                         Icon(
                             imageVector = GvplIcons.CloseX,
                             contentDescription = "Clear search",
@@ -1298,6 +1316,60 @@ fun CloudWindowFooterBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun ErpScreenSkeletonLoader(
+    statusLabel: String = "Connecting to GVPL Nexus Cloud Workspace...",
+    modifier: Modifier = Modifier
+) {
+    val t = LocalGvplTheme.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = t.cardSurface,
+            border = BorderStroke(1.dp, t.border)
+        ) {}
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            repeat(2) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(74.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = t.cardSurface,
+                    border = BorderStroke(1.dp, t.border)
+                ) {}
+            }
+        }
+        repeat(4) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = t.rowStripe,
+                border = BorderStroke(1.dp, t.border.copy(alpha = 0.6f))
+            ) {}
+        }
+        Text(
+            text = statusLabel,
+            style = MaterialTheme.typography.bodySmall,
+            color = t.textSecondary,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
     }
 }
 

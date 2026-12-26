@@ -106,8 +106,9 @@ class NexusDeviceBridge(private val context: Context) {
         activeScopeFlow,
         appContext.nexusVaultDataStore.data
     ) { scope, prefs ->
+        val rawToken = prefs[keyGithubToken(scope)].orEmpty()
         NexusVaultState(
-            githubToken = prefs[keyGithubToken(scope)].orEmpty(),
+            githubToken = com.example.data.SecureSecretCipher.decryptSecret(appContext, rawToken),
             githubUsername = prefs[keyGithubUsername(scope)].orEmpty(),
             routerAdminUrl = prefs[keyRouterUrl(scope)].orEmpty(),
             autoHealOnError = prefs[keyAutoHeal(scope)] ?: true
@@ -126,7 +127,9 @@ class NexusDeviceBridge(private val context: Context) {
     ) {
         val scope = activeScopeFlow.value
         appContext.nexusVaultDataStore.edit { prefs ->
-            githubToken?.let { prefs[keyGithubToken(scope)] = it.trim() }
+            githubToken?.let {
+                prefs[keyGithubToken(scope)] = com.example.data.SecureSecretCipher.encryptSecret(appContext, it.trim())
+            }
             githubUsername?.let { prefs[keyGithubUsername(scope)] = it.trim() }
             routerAdminUrl?.let { prefs[keyRouterUrl(scope)] = it.trim() }
             autoHealOnError?.let { prefs[keyAutoHeal(scope)] = it }

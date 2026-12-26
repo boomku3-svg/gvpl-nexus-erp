@@ -644,10 +644,9 @@ private fun AuthenticatedErpHost(
                     .background(t.pageBackground),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(color = t.accentPrimary)
-                    Text("Connecting to GVPL Nexus Cloud Workspace...", style = MaterialTheme.typography.bodyMedium, color = t.textSecondary)
-                }
+                com.example.ui.components.ErpScreenSkeletonLoader(
+                    statusLabel = "Connecting to GVPL Nexus Cloud Workspace..."
+                )
             }
         }
         AccessStatus.PENDING_APPROVAL, AccessStatus.ERROR -> {
@@ -1941,6 +1940,24 @@ private fun AdaptiveErpShell(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = t.textSecondary
                             )
+                            val openCircuits = remember(showSyncDiagnosticsDialog) {
+                                com.example.data.NetworkResilience.circuitBreaker.openCircuitsSnapshot()
+                            }
+                            val obs = remember(showSyncDiagnosticsDialog, openCircuits) {
+                                com.example.data.AppObservability.tracker.snapshot(openCircuits)
+                            }
+                            Text(
+                                "Telemetry: ${obs.totalOps} ops • p50 ${obs.p50Ms}ms • p95 ${obs.p95Ms}ms • Slow(>=800ms): ${obs.slowOps} • Errs: ${obs.errorOps}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (obs.slowOps > 0 || obs.errorOps > 0) t.warningInk else t.textSecondary
+                            )
+                            if (obs.openCircuits.isNotEmpty()) {
+                                Text(
+                                    "Open Circuits: ${obs.openCircuits.joinToString(", ")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = t.dangerInk
+                                )
+                            }
                         }
                     }
 

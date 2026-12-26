@@ -143,29 +143,15 @@ object GitHubUpdater {
         request: Request,
         maxAttempts: Int = 3
     ): Response {
-        var lastError: IOException? = null
-        for (attempt in 1..maxAttempts) {
-            try {
-                val resp = client.newCall(request).execute()
-                if (resp.code in setOf(429, 500, 502, 503, 504) && attempt < maxAttempts) {
-                    val code = resp.code
-                    resp.close()
-                    Log.w(TAG, "Transient HTTP $code on ${request.url.encodedPath} (attempt $attempt/$maxAttempts)")
-                    delay(700L * attempt)
-                    continue
-                }
-                return resp
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: IOException) {
-                lastError = e
-                if (attempt < maxAttempts) {
-                    Log.w(TAG, "Network error on attempt $attempt/$maxAttempts: ${e.message}")
-                    delay(700L * attempt)
-                }
-            }
-        }
-        throw lastError ?: IOException("Network request failed after $maxAttempts attempts")
+        return com.example.data.NetworkResilience.executeWithBackoffAndCircuit(
+            client = client,
+            request = request,
+            serviceKey = "github_updater",
+            maxRetries = (maxAttempts - 1).coerceAtLeast(0),
+            baseDelayMs = 600L,
+            failureThreshold = 3,
+            cooldownMs = 30_000L
+        )
     }
 
     private fun parseManifestJson(

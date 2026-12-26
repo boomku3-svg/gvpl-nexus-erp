@@ -33,16 +33,18 @@ object GstLookupService {
     private const val KEY_GST_API_KEY = "gst_api_key"
 
     fun getSavedApiKey(context: Context): String {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_GST_API_KEY, "")
             .orEmpty()
             .trim()
+        return com.example.data.SecureSecretCipher.decryptSecret(context, raw)
     }
 
     fun saveApiKey(context: Context, apiKey: String) {
+        val sealed = com.example.data.SecureSecretCipher.encryptSecret(context, apiKey.trim())
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_GST_API_KEY, apiKey.trim())
+            .putString(KEY_GST_API_KEY, sealed)
             .apply()
     }
 
@@ -90,7 +92,18 @@ object GstLookupService {
             }
 
             for ((sourceName, urlStr) in endpoints) {
-                val fetched = runCatching { fetchJson(urlStr) }.getOrNull() ?: continue
+                val circuitKey = "gst_lookup_$sourceName"
+                if (com.example.data.NetworkResilience.circuitBreaker.getState(circuitKey) == com.example.data.CircuitState.OPEN) {
+                    continue
+                }
+                val fetched = try {
+                    val json = fetchJson(urlStr)
+                    com.example.data.NetworkResilience.circuitBreaker.recordSuccess(circuitKey)
+                    json
+                } catch (e: Exception) {
+                    com.example.data.NetworkResilience.circuitBreaker.recordFailure(circuitKey, e.localizedMessage ?: "GST portal error")
+                    null
+                } ?: continue
                 val parsed = parseTaxpayerJson(fetched, gstin, local.extractedPan, local.stateCode, local.stateName, entityType, taxRegime, sourceName)
                 if (parsed != null) return@withContext parsed
             }

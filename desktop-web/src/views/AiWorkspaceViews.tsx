@@ -37,6 +37,8 @@ import {
   collectionToModuleKey,
   scanErpHealth,
 } from '../lib/erpDiagnostics';
+import { scanErpHealthInWorker } from '../lib/erpWorkerClient';
+import { sharedWebObservability } from '../lib/observability';
 import {
   buildErpAgentContextSummary,
   testGeminiConnection,
@@ -158,24 +160,39 @@ export const AutoFixDiagnosticsModal: React.FC<{ open: boolean; onClose: () => v
     canModifyModule,
   } = useErp();
 
-  const issues = useMemo<DiagnosticIssue[]>(() => {
-    if (!open) return [];
-    return [
-      ...scanErpHealth({
-        items,
-        parties,
-        configMasters,
-        purchaseDocs: allPurchaseDocs,
-        storeTxns: allStoreTxns,
-        prcOrders: allPrcOrders,
-        outsourceChallans: allOutsourceChallans,
-        qcRecords: allQcRecords,
-        salesDocs: allSalesDocs,
-        dispatchRecords: allDispatchRecords,
-      }),
-      ...legacyDiagnosticIssues,
-    ];
-  }, [open, items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords, legacyDiagnosticIssues]);
+  const [scannedIssues, setScannedIssues] = useState<DiagnosticIssue[]>([]);
+
+  useEffect(() => {
+    if (!open) {
+      setScannedIssues([]);
+      return;
+    }
+    let cancelled = false;
+    void scanErpHealthInWorker({
+      items,
+      parties,
+      configMasters,
+      purchaseDocs: allPurchaseDocs,
+      storeTxns: allStoreTxns,
+      prcOrders: allPrcOrders,
+      outsourceChallans: allOutsourceChallans,
+      qcRecords: allQcRecords,
+      salesDocs: allSalesDocs,
+      dispatchRecords: allDispatchRecords,
+    }).then((found) => {
+      if (!cancelled) {
+        setScannedIssues(found);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, items, parties, configMasters, allPurchaseDocs, allStoreTxns, allPrcOrders, allOutsourceChallans, allQcRecords, allSalesDocs, allDispatchRecords]);
+
+  const issues = useMemo<DiagnosticIssue[]>(
+    () => (open ? [...scannedIssues, ...legacyDiagnosticIssues] : []),
+    [open, scannedIssues, legacyDiagnosticIssues]
+  );
 
   const [activeTab, setActiveTab] = useState<'ISSUES' | 'HISTORY'>('ISSUES');
   const [severityFilter, setSeverityFilter] = useState<'ALL' | 'CRITICAL' | 'WARNING' | 'INFO'>('ALL');

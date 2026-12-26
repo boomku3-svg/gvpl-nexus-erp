@@ -2281,6 +2281,8 @@ class ErpRepository(
         }
     }
 
+    private val writeIdempotencyGuard = WriteIdempotencyGuard()
+
     suspend fun saveDocument(
         collectionName: String,
         docId: String?,
@@ -2288,22 +2290,28 @@ class ErpRepository(
         updateFields: Map<String, Any>? = null
     ): Result<String> {
         val basePath = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName"
+        val opStartedAt = System.currentTimeMillis()
+        val opName = "firestore:save:$collectionName"
         return try {
             val uid = requireUserId()
             val members = getActiveMemberUids()
             val col = workspaceRef.collection(collectionName)
             if (docId.isNullOrBlank()) {
-                val docRef = col.document()
                 val payload = createPayload(uid, members)
                 ErpValidation.validatePayloadFieldSizes(collectionName, payload)?.let { sizeErr ->
                     return Result.failure(IllegalArgumentException(sizeErr))
                 }
-                docRef.set(payload).await()
-                scheduleGlobalRollupCounter(uid, members, collectionName, 1L)
-                if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
-                    _savedDocumentEvents.tryEmit(Triple(collectionName, docRef.id, payload))
+                val fp = buildAndroidWriteFingerprint(collectionName, null, payload)
+                writeIdempotencyGuard.runDeduped(fp, windowMs = 1500L) {
+                    val docRef = col.document()
+                    docRef.set(payload).await()
+                    scheduleGlobalRollupCounter(uid, members, collectionName, 1L)
+                    if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
+                        _savedDocumentEvents.tryEmit(Triple(collectionName, docRef.id, payload))
+                    }
+                    AppObservability.tracker.recordOperation(opName, System.currentTimeMillis() - opStartedAt, true)
+                    Result.success(docRef.id)
                 }
-                Result.success(docRef.id)
             } else {
                 val docRef = col.document(docId)
                 if (updateFields != null) {
@@ -2367,11 +2375,18 @@ class ErpRepository(
                         }
                     }
                 }
+                AppObservability.tracker.recordOperation(opName, System.currentTimeMillis() - opStartedAt, true)
                 Result.success(docId)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            AppObservability.tracker.recordOperation(
+                opName,
+                System.currentTimeMillis() - opStartedAt,
+                false,
+                e.localizedMessage ?: "save error"
+            )
             handleFirestoreError(e, if (docId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE, "$basePath/${docId ?: "new"}")
             Result.failure(e)
         }
@@ -2434,16 +2449,25 @@ class ErpRepository(
 
     suspend fun deleteDocument(collectionName: String, docId: String): Result<Unit> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}/$collectionName/$docId"
+        val opStartedAt = System.currentTimeMillis()
+        val opName = "firestore:delete:$collectionName"
         return try {
             val uid = requireUserId()
             require(docId.isNotBlank()) { "Document ID required for deletion" }
             workspaceRef.collection(collectionName).document(docId).delete().await()
             val members = runCatching { getActiveMemberUids() }.getOrDefault(listOf(uid))
             scheduleGlobalRollupCounter(uid, members, collectionName, -1L)
+            AppObservability.tracker.recordOperation(opName, System.currentTimeMillis() - opStartedAt, true)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            AppObservability.tracker.recordOperation(
+                opName,
+                System.currentTimeMillis() - opStartedAt,
+                false,
+                e.localizedMessage ?: "delete error"
+            )
             handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }

@@ -326,6 +326,13 @@ class ErpViewModel(
     private val aiRepository: AiSettingsRepository
 ) : ViewModel() {
 
+    private val rateLimiter = com.example.data.ActionRateLimiter()
+
+    val safeCoroutineHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+        com.example.CrashGuardStore.recordCrash(aiRepository.appContext, Thread.currentThread().name, throwable)
+        _snackbarMessage.value = "Action safely interrupted: ${com.example.sanitizeCrashText(throwable.localizedMessage)}"
+    }
+
     private val aiProviderRepository = AiProviderRepository(aiRepository.appContext)
 
     val aiProviderSettings: StateFlow<AiProviderSettings> = aiProviderRepository.settingsFlow
@@ -807,6 +814,11 @@ class ErpViewModel(
         val appCtx = context.applicationContext
         val firstBind = storageAppContext == null
         storageAppContext = appCtx
+        if (firstBind) {
+            com.example.CrashGuardStore.consumeLastCrashNotice(appCtx)?.let { crashSummary ->
+                showMessage("Recovered cleanly from previous unexpected error: $crashSummary")
+            }
+        }
         _offlineStorageQueue.value = StorageOfflineQueue.getItems(appCtx)
         _migrationCheckpoint.value = StorageOfflineQueue.getCheckpoint(appCtx)
         _localStorageActivities.value = StorageOfflineQueue.getLocalActivities(appCtx)
@@ -3060,6 +3072,13 @@ class ErpViewModel(
         onResult: ((Result<String>) -> Unit)? = null
     ) {
         if (_chatSending.value) return
+        if (!rateLimiter.tryAcquire("team_chat_send", minIntervalMs = 350L, maxPerWindow = 25, windowMs = 60_000L)) {
+            val msg = "Sending too fast. Please wait a moment before sending another message."
+            _chatSendError.value = msg
+            showMessage(msg)
+            onResult?.invoke(Result.failure(IllegalStateException(msg)))
+            return
+        }
         val myUid = _session.value.member?.uid.orEmpty()
         val normalized = TeamChatEngine.normalizeOutgoingMessage(
             channel = channel,

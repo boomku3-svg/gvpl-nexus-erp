@@ -117,6 +117,7 @@ export const AccountsBillingView: React.FC = () => {
   const [search, setSearch] = useState('');
   const [modalType, setModalType] = useState<FinanceVoucherRecord['voucherType'] | null>(null);
   const [editingVoucher, setEditingVoucher] = useState<FinanceVoucherRecord | null>(null);
+  const [voucherSaving, setVoucherSaving] = useState(false);
 
   const [settleTarget, setSettleTarget] = useState<FinanceVoucherRecord | null>(null);
   const [settleAmt, setSettleAmt] = useState('');
@@ -124,6 +125,7 @@ export const AccountsBillingView: React.FC = () => {
   const [settleRef, setSettleRef] = useState('');
   const [settleErrors, setSettleErrors] = useState<string[]>([]);
   const [settleWarnings, setSettleWarnings] = useState<string[]>([]);
+  const [settleSaving, setSettleSaving] = useState(false);
 
   const [reasonModal, setReasonModal] = useState<{
     action: 'CANCEL' | 'REOPEN' | 'DELETE';
@@ -644,27 +646,33 @@ export const AccountsBillingView: React.FC = () => {
     setFormErrors(check.hardErrors);
     setFormWarnings(check.softWarnings);
     if (!check.isValid) return;
+    if (voucherSaving) return;
 
-    const savedId = await saveRecord(
-      FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
-      editingVoucher?.id ?? null,
-      payload,
-      'Accounts & Billing',
-      vNo
-    );
-    if (!savedId) return;
-    if (isEdit && overrideReason.trim()) {
-      await logAdminAudit('Accounts & Billing', 'UPDATE', vNo, `Admin override edit: ${overrideReason.trim()}`);
-    } else if (!isEdit && modalType === 'PURCHASE_BILL' && overrideReason.trim()) {
-      await logAdminAudit('Accounts & Billing', 'CREATE', vNo, `Admin 3-way override: ${overrideReason.trim()}`);
+    setVoucherSaving(true);
+    try {
+      const savedId = await saveRecord(
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        editingVoucher?.id ?? null,
+        payload,
+        'Accounts & Billing',
+        vNo
+      );
+      if (!savedId) return;
+      if (isEdit && overrideReason.trim()) {
+        await logAdminAudit('Accounts & Billing', 'UPDATE', vNo, `Admin override edit: ${overrideReason.trim()}`);
+      } else if (!isEdit && modalType === 'PURCHASE_BILL' && overrideReason.trim()) {
+        await logAdminAudit('Accounts & Billing', 'CREATE', vNo, `Admin 3-way override: ${overrideReason.trim()}`);
+      }
+      if (!isEdit && voucherDraftKey) {
+        clearLocalDraft(voucherDraftKey);
+      }
+      setDraftRestoredAt(null);
+      setEditingVoucher(null);
+      setModalType(null);
+      notify(`${isEdit ? 'Updated' : 'Saved'} ${modalType.replace('_', ' ')} ${vNo}.`, 'success');
+    } finally {
+      setVoucherSaving(false);
     }
-    if (!isEdit && voucherDraftKey) {
-      clearLocalDraft(voucherDraftKey);
-    }
-    setDraftRestoredAt(null);
-    setEditingVoucher(null);
-    setModalType(null);
-    notify(`${isEdit ? 'Updated' : 'Saved'} ${modalType.replace('_', ' ')} ${vNo}.`, 'success');
   };
 
   const openSettleModal = (v: FinanceVoucherRecord) => {
@@ -677,7 +685,7 @@ export const AccountsBillingView: React.FC = () => {
   };
 
   const handleSettle = async () => {
-    if (!settleTarget) return;
+    if (!settleTarget || settleSaving) return;
     if (!caps.canModify && !caps.isAdmin) {
       setSettleErrors(['Permission denied: Account Master modify access required to record settlements.']);
       return;
@@ -693,63 +701,68 @@ export const AccountsBillingView: React.FC = () => {
     setSettleWarnings(check.softWarnings);
     if (!check.isValid) return;
 
-    const updatedId = await saveRecord(
-      FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
-      settleTarget.id,
-      {
-        paidAmount: check.newPaidAmount,
-        balanceAmount: check.newBalanceAmount,
-        status: check.newStatus,
-        paymentMode: settleMode.trim(),
-        paymentRef: settleRef.trim(),
-      },
-      'Accounts & Billing',
-      settleTarget.voucherNo
-    );
-    if (!updatedId) return;
+    setSettleSaving(true);
+    try {
+      const updatedId = await saveRecord(
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        settleTarget.id,
+        {
+          paidAmount: check.newPaidAmount,
+          balanceAmount: check.newBalanceAmount,
+          status: check.newStatus,
+          paymentMode: settleMode.trim(),
+          paymentRef: settleRef.trim(),
+        },
+        'Accounts & Billing',
+        settleTarget.voucherNo
+      );
+      if (!updatedId) return;
 
-    const contraType = settleTarget.voucherType === 'PURCHASE_BILL' ? 'PAYMENT' : 'RECEIPT';
-    const contraNo = nextVoucherDocNo(contraType, financialYear, allFinanceVouchers);
-    await saveRecord(
-      FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
-      null,
-      {
-        voucherType: contraType,
-        voucherNo: contraNo,
-        voucherDate: formatDmy(new Date()),
-        dueDate: '',
-        partyName: settleTarget.partyName,
-        partyGstin: settleTarget.partyGstin,
-        partyType: settleTarget.partyType,
-        gstType: 'EXEMPT',
-        refDocNo: settleTarget.voucherNo,
-        soOrPoNo: settleTarget.soOrPoNo,
-        ewayBillNo: '',
-        vehicleNo: '',
-        transportName: '',
-        itemsJson: '[]',
-        subTotal: check.normalizedAmount,
-        freightAmount: 0,
-        packingAmount: 0,
-        cgstAmount: 0,
-        sgstAmount: 0,
-        igstAmount: 0,
-        tcsAmount: 0,
-        tdsAmount: 0,
-        roundOffAmount: 0,
-        netAmount: check.normalizedAmount,
-        paidAmount: check.normalizedAmount,
-        balanceAmount: 0,
-        paymentMode: settleMode.trim(),
-        paymentRef: settleRef.trim(),
-        status: 'PAID',
-        remark: `Settlement against ${settleTarget.voucherNo}`,
-      },
-      'Accounts & Billing',
-      contraNo
-    );
-    notify(`Recorded INR ${fmt(check.normalizedAmount)} against ${settleTarget.voucherNo}.`, 'success');
-    setSettleTarget(null);
+      const contraType = settleTarget.voucherType === 'PURCHASE_BILL' ? 'PAYMENT' : 'RECEIPT';
+      const contraNo = nextVoucherDocNo(contraType, financialYear, allFinanceVouchers);
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        null,
+        {
+          voucherType: contraType,
+          voucherNo: contraNo,
+          voucherDate: formatDmy(new Date()),
+          dueDate: '',
+          partyName: settleTarget.partyName,
+          partyGstin: settleTarget.partyGstin,
+          partyType: settleTarget.partyType,
+          gstType: 'EXEMPT',
+          refDocNo: settleTarget.voucherNo,
+          soOrPoNo: settleTarget.soOrPoNo,
+          ewayBillNo: '',
+          vehicleNo: '',
+          transportName: '',
+          itemsJson: '[]',
+          subTotal: check.normalizedAmount,
+          freightAmount: 0,
+          packingAmount: 0,
+          cgstAmount: 0,
+          sgstAmount: 0,
+          igstAmount: 0,
+          tcsAmount: 0,
+          tdsAmount: 0,
+          roundOffAmount: 0,
+          netAmount: check.normalizedAmount,
+          paidAmount: check.normalizedAmount,
+          balanceAmount: 0,
+          paymentMode: settleMode.trim(),
+          paymentRef: settleRef.trim(),
+          status: 'PAID',
+          remark: `Settlement against ${settleTarget.voucherNo}`,
+        },
+        'Accounts & Billing',
+        contraNo
+      );
+      notify(`Recorded INR ${fmt(check.normalizedAmount)} against ${settleTarget.voucherNo}.`, 'success');
+      setSettleTarget(null);
+    } finally {
+      setSettleSaving(false);
+    }
   };
 
   const openCancelDialog = (v: FinanceVoucherRecord) => {
@@ -1460,9 +1473,9 @@ export const AccountsBillingView: React.FC = () => {
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button onClick={() => { setModalType(null); setEditingVoucher(null); }} className="px-3 py-1.5 rounded-lg border border-slate-300">Cancel</button>
-            <button onClick={() => void handleSaveVoucher()} className="px-4 py-1.5 rounded-lg bg-blue-600 text-white font-semibold">
-              {editingVoucher ? 'Update Voucher' : 'Save Voucher'}
+            <button onClick={() => { setModalType(null); setEditingVoucher(null); }} disabled={voucherSaving} className="px-3 py-1.5 rounded-lg border border-slate-300 disabled:opacity-50">Cancel</button>
+            <button onClick={() => void handleSaveVoucher()} disabled={voucherSaving} className="px-4 py-1.5 rounded-lg bg-blue-600 text-white font-semibold disabled:opacity-60">
+              {voucherSaving ? 'Saving...' : editingVoucher ? 'Update Voucher' : 'Save Voucher'}
             </button>
           </div>
         </div>
@@ -1488,8 +1501,10 @@ export const AccountsBillingView: React.FC = () => {
           <div><label className="font-semibold">Mode *</label><input value={settleMode} onChange={(e) => setSettleMode(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
           <div><label className="font-semibold">UTR / Cheque Ref</label><input value={settleRef} onChange={(e) => setSettleRef(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
           <div className="flex justify-end gap-2 pt-2">
-            <button onClick={() => setSettleTarget(null)} className="px-3 py-1.5 rounded-lg border border-slate-300">Cancel</button>
-            <button onClick={() => void handleSettle()} className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold">Post Settlement</button>
+            <button onClick={() => setSettleTarget(null)} disabled={settleSaving} className="px-3 py-1.5 rounded-lg border border-slate-300 disabled:opacity-50">Cancel</button>
+            <button onClick={() => void handleSettle()} disabled={settleSaving} className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold disabled:opacity-60">
+              {settleSaving ? 'Posting...' : 'Post Settlement'}
+            </button>
           </div>
         </div>
       </Modal>

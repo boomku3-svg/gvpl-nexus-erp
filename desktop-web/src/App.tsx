@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -48,28 +48,35 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { GvplDostEmblem } from './components/GvplDostEmblem';
 import { ExplainSectionModal } from './components/ExplainSectionModal';
 import { GeminiScreenCopilotPanel } from './components/GeminiScreenCopilotPanel';
-import { UpdateModal } from './components/UiPrimitives';
+import { ModuleSkeletonLoader, UpdateModal } from './components/UiPrimitives';
 import { LinkedRecordsBlockerModal } from './components/LinkedRecordsBlockerModal';
 import { UniversalQrLookupModal } from './components/UniversalQrLookupModal';
 import { AiCommandPaletteModal } from './components/AiCommandPaletteModal';
 import { TrainAiModal } from './components/TrainAiModal';
-import { DashboardView, SmartAlertsView, TeamChatView } from './views/DashboardAndChatViews';
-import { AiCopilotView, AiSettingsPanel, AutoFixDiagnosticsModal } from './views/AiWorkspaceViews';
-import { ConfigurationView } from './views/ConfigurationView';
-import { AccountMasterView } from './views/AccountMasterView';
-import { ItemMasterView } from './views/ItemMasterView';
-import { UserMasterView } from './views/UserMasterView';
-import { PurchaseView } from './views/PurchaseView';
-import { StoreView } from './views/StoreView';
-import { ProductionView } from './views/ProductionView';
-import { QualityNdtView } from './views/ManufacturingAndQualityViews';
-import { MaintenanceSuiteView } from './views/MaintenanceSuiteView';
-import { SalesSuiteView } from './views/SalesSuiteView';
-import { PackingDispatchView } from './views/PackingDispatchView';
-import { AccountsBillingView } from './views/AccountsBillingView';
-import { NpdView } from './views/NpdView';
-import { ReportHubView } from './views/ReportHubView';
-import { AppSettingsView, EngineeringToolsView, OperationsLogView } from './views/OperationsToolsAndSettingsViews';
+
+const DashboardView = lazy(() => import('./views/DashboardAndChatViews').then((m) => ({ default: m.DashboardView })));
+const SmartAlertsView = lazy(() => import('./views/DashboardAndChatViews').then((m) => ({ default: m.SmartAlertsView })));
+const TeamChatView = lazy(() => import('./views/DashboardAndChatViews').then((m) => ({ default: m.TeamChatView })));
+const AiCopilotView = lazy(() => import('./views/AiWorkspaceViews').then((m) => ({ default: m.AiCopilotView })));
+const AiSettingsPanel = lazy(() => import('./views/AiWorkspaceViews').then((m) => ({ default: m.AiSettingsPanel })));
+const AutoFixDiagnosticsModal = lazy(() => import('./views/AiWorkspaceViews').then((m) => ({ default: m.AutoFixDiagnosticsModal })));
+const ConfigurationView = lazy(() => import('./views/ConfigurationView').then((m) => ({ default: m.ConfigurationView })));
+const AccountMasterView = lazy(() => import('./views/AccountMasterView').then((m) => ({ default: m.AccountMasterView })));
+const ItemMasterView = lazy(() => import('./views/ItemMasterView').then((m) => ({ default: m.ItemMasterView })));
+const UserMasterView = lazy(() => import('./views/UserMasterView').then((m) => ({ default: m.UserMasterView })));
+const PurchaseView = lazy(() => import('./views/PurchaseView').then((m) => ({ default: m.PurchaseView })));
+const StoreView = lazy(() => import('./views/StoreView').then((m) => ({ default: m.StoreView })));
+const ProductionView = lazy(() => import('./views/ProductionView').then((m) => ({ default: m.ProductionView })));
+const QualityNdtView = lazy(() => import('./views/ManufacturingAndQualityViews').then((m) => ({ default: m.QualityNdtView })));
+const MaintenanceSuiteView = lazy(() => import('./views/MaintenanceSuiteView').then((m) => ({ default: m.MaintenanceSuiteView })));
+const SalesSuiteView = lazy(() => import('./views/SalesSuiteView').then((m) => ({ default: m.SalesSuiteView })));
+const PackingDispatchView = lazy(() => import('./views/PackingDispatchView').then((m) => ({ default: m.PackingDispatchView })));
+const AccountsBillingView = lazy(() => import('./views/AccountsBillingView').then((m) => ({ default: m.AccountsBillingView })));
+const NpdView = lazy(() => import('./views/NpdView').then((m) => ({ default: m.NpdView })));
+const ReportHubView = lazy(() => import('./views/ReportHubView').then((m) => ({ default: m.ReportHubView })));
+const AppSettingsView = lazy(() => import('./views/OperationsToolsAndSettingsViews').then((m) => ({ default: m.AppSettingsView })));
+const EngineeringToolsView = lazy(() => import('./views/OperationsToolsAndSettingsViews').then((m) => ({ default: m.EngineeringToolsView })));
+const OperationsLogView = lazy(() => import('./views/OperationsToolsAndSettingsViews').then((m) => ({ default: m.OperationsLogView })));
 import {
   APP_VERSION,
   checkDesktopUpdate,
@@ -80,6 +87,8 @@ import {
 } from './lib/updater';
 import { GVPL_LOGO_ICON_DATA_URI } from './lib/gvplPrintBrand';
 import { buildSyncErrorSignature, shouldShowPartialSyncBanner } from './lib/dashboardMetrics';
+import { sharedWebObservability } from './lib/observability';
+import { sharedCircuitBreaker } from './lib/resilientFetch';
 import {
   ERP_CONSTANTS,
   ITEM_MASTER_SECTIONS,
@@ -1008,29 +1017,31 @@ const ErpWorkspaceShell: React.FC = () => {
               onAutoHealAndRetry={() => runAiSelfHeal('ERROR_BOUNDARY', { retryFailedListeners: true })}
               compact
             >
-              {destination === 'DASHBOARD' && <DashboardView />}
-              {destination === 'TEAM_CHAT' && <TeamChatView />}
-              {destination === 'ALERTS_CENTER' && <SmartAlertsView />}
-              {destination === 'AI_ASSISTANT' && <AiCopilotView />}
-              {destination === 'CONFIGURATION' && <ConfigurationView />}
-              {destination === 'ACCOUNT_MASTER' && <AccountMasterView />}
-              {destination === 'ITEM_MASTER' && <ItemMasterView />}
-              {destination === 'USER_MASTER' && <UserMasterView />}
-              {destination === 'PURCHASE' && <PurchaseView />}
-              {destination === 'STORE' && <StoreView />}
-              {destination === 'PRODUCTION' && <ProductionView />}
-              {destination === 'OUTSOURCE' && <ProductionView />}
-              {destination === 'QUALITY_NDT' && <QualityNdtView />}
-              {destination === 'MAINTENANCE' && <MaintenanceSuiteView />}
-              {destination === 'SALES' && <SalesSuiteView />}
-              {destination === 'ACCOUNTS_BILLING' && <AccountsBillingView />}
-              {destination === 'NPD' && <NpdView />}
-              {destination === 'PACKING_DISPATCH' && <PackingDispatchView />}
-              {destination === 'REPORTS' && <ReportHubView />}
-              {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
-              {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
-              {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
-              {destination === 'APP_SETTINGS' && <AppSettingsView onCheckUpdate={() => void runUpdateCheck(false)} />}
+              <Suspense fallback={<ModuleSkeletonLoader title={currentNav?.title || destination} />}>
+                {destination === 'DASHBOARD' && <DashboardView />}
+                {destination === 'TEAM_CHAT' && <TeamChatView />}
+                {destination === 'ALERTS_CENTER' && <SmartAlertsView />}
+                {destination === 'AI_ASSISTANT' && <AiCopilotView />}
+                {destination === 'CONFIGURATION' && <ConfigurationView />}
+                {destination === 'ACCOUNT_MASTER' && <AccountMasterView />}
+                {destination === 'ITEM_MASTER' && <ItemMasterView />}
+                {destination === 'USER_MASTER' && <UserMasterView />}
+                {destination === 'PURCHASE' && <PurchaseView />}
+                {destination === 'STORE' && <StoreView />}
+                {destination === 'PRODUCTION' && <ProductionView />}
+                {destination === 'OUTSOURCE' && <ProductionView />}
+                {destination === 'QUALITY_NDT' && <QualityNdtView />}
+                {destination === 'MAINTENANCE' && <MaintenanceSuiteView />}
+                {destination === 'SALES' && <SalesSuiteView />}
+                {destination === 'ACCOUNTS_BILLING' && <AccountsBillingView />}
+                {destination === 'NPD' && <NpdView />}
+                {destination === 'PACKING_DISPATCH' && <PackingDispatchView />}
+                {destination === 'REPORTS' && <ReportHubView />}
+                {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
+                {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
+                {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
+                {destination === 'APP_SETTINGS' && <AppSettingsView onCheckUpdate={() => void runUpdateCheck(false)} />}
+              </Suspense>
             </ErrorBoundary>
           </main>
           <GeminiScreenCopilotPanel />
@@ -1084,7 +1095,11 @@ const ErpWorkspaceShell: React.FC = () => {
         }}
       />
 
-      <AutoFixDiagnosticsModal open={autoFixOpen} onClose={() => setAutoFixOpen(false)} />
+      {autoFixOpen && (
+        <Suspense fallback={null}>
+          <AutoFixDiagnosticsModal open={autoFixOpen} onClose={() => setAutoFixOpen(false)} />
+        </Suspense>
+      )}
 
       <UniversalQrLookupModal open={qrLookupOpen} onClose={() => setQrLookupOpen(false)} />
 
@@ -1193,6 +1208,34 @@ const ErpWorkspaceShell: React.FC = () => {
                     {pendingSyncCount} / {fromCacheCount} / {sanitizedRecordCount}
                   </span>
                 </div>
+                {(() => {
+                  const snap = sharedWebObservability.snapshot(sharedCircuitBreaker.listOpenOrHalfOpen());
+                  return (
+                    <div className="flex flex-col gap-1 pt-1 border-t border-[var(--gvpl-border)]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[var(--gvpl-text-meta)]">Latency (p50 / p95)</span>
+                        <span className="font-mono font-semibold">
+                          {snap.p50Ms}ms / {snap.p95Ms}ms ({snap.totalOps} ops)
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[var(--gvpl-text-meta)]">Slow Ops (&gt;=800ms) / Errors</span>
+                        <span
+                          className={`font-mono font-semibold ${
+                            snap.slowOps > 0 || snap.errorOps > 0 ? 'text-amber-600 dark:text-amber-400' : ''
+                          }`}
+                        >
+                          {snap.slowOps} / {snap.errorOps}
+                        </span>
+                      </div>
+                      {snap.openCircuits.length > 0 && (
+                        <div className="text-[11px] font-mono text-rose-600 dark:text-rose-400 break-words">
+                          Open Circuits: {snap.openCircuits.join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="space-y-1.5">
@@ -1234,6 +1277,7 @@ const ErpWorkspaceShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  const snap = sharedWebObservability.snapshot(sharedCircuitBreaker.listOpenOrHalfOpen());
                   const failingLines = Object.entries(syncErrors).map(([k, v]) => `  - ${k}: ${v}`);
                   const diag = [
                     'GVPL Nexus ERP Sync Diagnostics (Web/Desktop)',
@@ -1249,6 +1293,8 @@ const ErpWorkspaceShell: React.FC = () => {
                     `Pending Writes: ${pendingSyncCount}`,
                     `Cached Collections: ${fromCacheCount}`,
                     `Sanitized Docs: ${sanitizedRecordCount}`,
+                    `Telemetry: ops=${snap.totalOps}, p50=${snap.p50Ms}ms, p95=${snap.p95Ms}ms, slow=${snap.slowOps}, errs=${snap.errorOps}`,
+                    `Open Circuits: ${snap.openCircuits.length > 0 ? snap.openCircuits.join(', ') : 'None'}`,
                     `Failing Collections (${failingLines.length}):`,
                     ...(failingLines.length > 0 ? failingLines : ['  None']),
                   ].join('\n');

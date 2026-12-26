@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { KpiCard, StatusBadge } from '../components/UiPrimitives';
 import { MdAnalyticsCharts } from '../components/MdAnalyticsCharts';
 import { computeDashboardMetrics, resolveCloudSyncBadge } from '../lib/dashboardMetrics';
@@ -840,6 +841,7 @@ export const TeamChatView: React.FC = () => {
   const myUid = user?.uid || '';
   const isOversightMode = Boolean(oversightPair && isAdmin);
   const activeThreadKey = isOversightMode && oversightPair ? oversightPair.pairKey : threadKeyFor(channel, dmTarget?.uid);
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 280);
 
   const visibleMessages = useMemo(
     () =>
@@ -850,10 +852,10 @@ export const TeamChatView: React.FC = () => {
         oversightPair,
         myUid,
         isAdmin,
-        searchQuery,
+        searchQuery: debouncedSearchQuery,
         urgentOnly,
       }),
-    [teamMessages, channel, dmTarget, oversightPair, myUid, isAdmin, searchQuery, urgentOnly]
+    [teamMessages, channel, dmTarget, oversightPair, myUid, isAdmin, debouncedSearchQuery, urgentOnly]
   );
 
   const otherStaffDms = useMemo(
@@ -861,7 +863,7 @@ export const TeamChatView: React.FC = () => {
     [teamMessages, myUid, isAdmin]
   );
 
-  const hasActiveFilter = Boolean(searchQuery.trim() || urgentOnly);
+  const hasActiveFilter = Boolean(debouncedSearchQuery.trim() || urgentOnly);
 
   // Mark active thread as read & auto-scroll to newest message
   useEffect(() => {

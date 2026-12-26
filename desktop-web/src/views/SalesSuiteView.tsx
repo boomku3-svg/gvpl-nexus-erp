@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import { DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
@@ -258,7 +259,8 @@ export const SalesSuiteView: React.FC = () => {
     [orders, items, allPrcOrders, prcs, allDispatchRecords, dispatches]
   );
 
-  const qLower = search.trim().toLowerCase();
+  const debouncedSearch = useDebouncedValue(search, 280);
+  const qLower = debouncedSearch.trim().toLowerCase();
 
   const filteredEnquiries = useMemo(
     () =>

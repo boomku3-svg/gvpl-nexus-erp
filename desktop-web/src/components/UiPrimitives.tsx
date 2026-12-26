@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -24,6 +24,7 @@ import {
 } from '../lib/updater';
 import { filterProjectedRowsInWorker } from '../lib/erpWorkerClient';
 import { formatCompactScaleCount, type CollectionWindowMeta } from '../lib/hyperScaleEngine';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 
 export function statusTone(status: string): string {
   const s = (status || '').toUpperCase();
@@ -287,8 +288,8 @@ export function DataGrid<T extends { id: string }>({
   const [scrollTop, setScrollTop] = useState(0);
   const [isFiltering, setIsFiltering] = useState(false);
 
-  const deferredGlobalSearch = useDeferredValue(globalSearch);
-  const deferredColFilters = useDeferredValue(colFilters);
+  const deferredGlobalSearch = useDebouncedValue(globalSearch, 280);
+  const deferredColFilters = useDebouncedValue(colFilters, 280);
 
   const projectedRows = useMemo(
     () =>
@@ -724,3 +725,62 @@ export const UpdateModal: React.FC<{
     </Modal>
   );
 };
+
+export const ModuleSkeletonLoader: React.FC<{ title?: string }> = ({ title }) => (
+  <div className="space-y-4 animate-pulse" aria-busy="true" aria-label={title || 'Loading module'}>
+    <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="space-y-2">
+        <div className="h-5 w-48 rounded bg-slate-200 dark:bg-slate-800" />
+        <div className="h-3 w-72 max-w-full rounded bg-slate-100 dark:bg-slate-800/70" />
+      </div>
+      <div className="flex gap-2">
+        <div className="h-8 w-24 rounded-md bg-slate-200 dark:bg-slate-800" />
+        <div className="h-8 w-28 rounded-md bg-slate-200 dark:bg-slate-800" />
+      </div>
+    </div>
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {[0, 1, 2, 3].map((idx) => (
+        <div key={idx} className="h-24 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5 space-y-2">
+          <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800" />
+          <div className="h-6 w-24 rounded bg-slate-200 dark:bg-slate-800" />
+          <div className="h-2.5 w-32 rounded bg-slate-100 dark:bg-slate-800/60" />
+        </div>
+      ))}
+    </div>
+    <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2.5">
+      <div className="flex justify-between gap-3 pb-2 border-b border-[var(--gvpl-border)]">
+        <div className="h-8 w-56 rounded bg-slate-100 dark:bg-slate-800/70" />
+        <div className="h-8 w-32 rounded bg-slate-100 dark:bg-slate-800/70" />
+      </div>
+      {[0, 1, 2, 3, 4, 5].map((r) => (
+        <div key={r} className="h-10 rounded bg-slate-100/90 dark:bg-slate-800/50" />
+      ))}
+    </div>
+  </div>
+);
+
+export const EmptyStatePanel: React.FC<{
+  title: string;
+  description: string;
+  ctaLabel?: string;
+  onCta?: () => void;
+  icon?: React.ReactNode;
+}> = ({ title, description, ctaLabel, onCta, icon }) => (
+  <div className="rounded-xl border border-dashed border-[var(--gvpl-border)] bg-[var(--gvpl-card)] py-10 px-6 text-center flex flex-col items-center justify-center gap-2.5">
+    <div className="w-10 h-10 rounded-full bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)] flex items-center justify-center">
+      {icon || <Database className="w-5 h-5" />}
+    </div>
+    <div className="text-sm font-semibold text-[var(--gvpl-text)]">{title}</div>
+    <p className="text-xs text-[var(--gvpl-text-sec)] max-w-md">{description}</p>
+    {ctaLabel && onCta && (
+      <button
+        type="button"
+        onClick={onCta}
+        className="mt-1 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold hover:opacity-95"
+      >
+        <Plus className="w-3.5 h-3.5" />
+        {ctaLabel}
+      </button>
+    )}
+  </div>
+);

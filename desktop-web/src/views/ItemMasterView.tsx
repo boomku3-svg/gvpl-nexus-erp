@@ -748,8 +748,8 @@ export const ItemMasterView: React.FC = () => {
         {previewItem && (
           <div className="space-y-3 text-xs">
             {previewItem.imageThumb && (
-              <div className="flex justify-center p-2 rounded-md border border-[var(--gvpl-border)] bg-white">
-                <img src={previewItem.imageThumb} alt={previewItem.itemName} className="max-h-56 rounded object-contain" />
+              <div className="flex justify-center items-center h-60 p-2 rounded-md border border-[var(--gvpl-border)] bg-white">
+                <img src={previewItem.imageThumb} alt={previewItem.itemName} width={224} height={224} decoding="async" className="max-h-56 w-auto rounded object-contain" />
               </div>
             )}
             <div className="grid grid-cols-2 gap-2 text-[var(--gvpl-text-sec)]">

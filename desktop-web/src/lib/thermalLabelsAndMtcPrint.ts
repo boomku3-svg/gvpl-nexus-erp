@@ -2,6 +2,7 @@ import type { CapaRecord, CompanyInfo, FinanceVoucherRecord, PartyRecord, PrcRec
 import { parseVoucherLines } from './enterpriseEngines';
 import { buildSignatureAndSealHtml, parseExportCrates } from './phase3Engines';
 import { generateCode128Svg, generateQrSvg } from './qrSvg';
+import { sanitizeImageDataUrl } from './printSanitizer';
 
 export type ThermalLabelSize = '100x50' | '50x25';
 
@@ -438,10 +439,10 @@ export function printExportPackingListWeb(
 }
 
 export function printCapa8DWeb(company: CompanyInfo | null, capa: CapaRecord): void {
-  const photoBlock =
-    capa.photoProofDataUrl && capa.photoProofDataUrl.startsWith('data:image/')
-      ? `<div class="box" style="margin-top:10px;"><b>Defect / Inspection Photo Evidence:</b><br/><img src="${capa.photoProofDataUrl}" style="max-height:190px;max-width:340px;margin-top:6px;border:1px solid #94A3B8;border-radius:4px;"/></div>`
-      : '';
+  const safePhotoUrl = sanitizeImageDataUrl(capa.photoProofDataUrl);
+  const photoBlock = safePhotoUrl
+    ? `<div class="box" style="margin-top:10px;"><b>Defect / Inspection Photo Evidence:</b><br/><img src="${safePhotoUrl}" style="max-height:190px;max-width:340px;margin-top:6px;border:1px solid #94A3B8;border-radius:4px;"/></div>`
+    : '';
   const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><style>
     @page { size: A4; margin: 10mm; }
     body { font-family: Arial, sans-serif; font-size: 9.5pt; color: #0F172A; }

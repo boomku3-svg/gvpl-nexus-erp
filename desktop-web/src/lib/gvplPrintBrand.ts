@@ -24,6 +24,7 @@ import {
 } from './salesHelpers';
 import { parseLogisticsMeta, stripLogisticsMeta } from './packingDispatchEngine';
 import { buildSignatureAndSealHtml } from './phase3Engines';
+import { sanitizeImageDataUrl } from './printSanitizer';
 
 export const GVPL_LETTERHEAD_DATA_URI: string = letterheadDataUri;
 export const GVPL_WATERMARK_DATA_URI: string = watermarkDataUri;
@@ -580,10 +581,11 @@ export function openOfficialQualitySuitePrint(qc: QcRecord, company: CompanyInfo
     `
     : '';
 
-  const imgHtml = qc.reportImageThumb
+  const safeQcThumb = sanitizeImageDataUrl(qc.reportImageThumb);
+  const imgHtml = safeQcThumb
     ? `<div style="margin-top:10px;border:1px solid #CBD5E1;padding:6px;text-align:center;">
          <div style="font-weight:700;font-size:10px;margin-bottom:4px;">Attached Inspection Report Scan</div>
-         <img src="${qc.reportImageThumb}" alt="QC Report Attachment" style="max-width:100%;max-height:280px;object-fit:contain;" />
+         <img src="${safeQcThumb}" alt="QC Report Attachment" style="max-width:100%;max-height:280px;object-fit:contain;" />
        </div>`
     : '';
 

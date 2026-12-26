@@ -4,6 +4,7 @@ import {
   type OnlineSearchResult,
   type RepoSetupRecipe,
 } from './nexusAgentTypes';
+import { resilientFetch } from './resilientFetch';
 
 export interface GithubRepoSummary {
   fullName: string;
@@ -72,9 +73,11 @@ export async function verifyGithubToken(token: string): Promise<{
   const clean = token.trim();
   if (!clean) return { ok: false, error: 'GitHub token is empty.' };
   try {
-    const res = await fetch('https://api.github.com/user', {
-      headers: githubHeaders(clean),
-    });
+    const res = await resilientFetch(
+      'https://api.github.com/user',
+      { headers: githubHeaders(clean) },
+      { timeoutMs: 12_000, maxRetries: 1, circuitKey: 'github_api' }
+    );
     if (!res.ok) {
       return {
         ok: false,
@@ -94,9 +97,11 @@ export async function verifyGithubToken(token: string): Promise<{
 
 export async function listGithubRepos(token: string): Promise<{ ok: boolean; repos: GithubRepoSummary[]; error?: string }> {
   try {
-    const res = await fetch('https://api.github.com/user/repos?sort=updated&per_page=15', {
-      headers: githubHeaders(token),
-    });
+    const res = await resilientFetch(
+      'https://api.github.com/user/repos?sort=updated&per_page=15',
+      { headers: githubHeaders(token) },
+      { timeoutMs: 12_000, maxRetries: 1, circuitKey: 'github_api' }
+    );
     if (!res.ok) {
       return { ok: false, repos: [], error: `Could not fetch repositories (HTTP ${res.status}).` };
     }
@@ -123,9 +128,11 @@ export async function listGithubRepos(token: string): Promise<{ ok: boolean; rep
 
 async function fetchGithubRawFile(owner: string, repo: string, filePath: string, token?: string): Promise<string | null> {
   try {
-    const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${filePath}`, {
-      headers: githubHeaders(token),
-    });
+    const res = await resilientFetch(
+      `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}`,
+      { headers: githubHeaders(token) },
+      { timeoutMs: 10_000, maxRetries: 1, circuitKey: 'github_api' }
+    );
     if (!res.ok) return null;
     const data = (await res.json()) as { content?: string; encoding?: string };
     if (data.content && data.encoding === 'base64') {
@@ -157,9 +164,11 @@ export async function inspectGithubRepoForSetup(repoInput: string, token?: strin
   }
 
   try {
-    const metaRes = await fetch(`https://api.github.com/repos/${slug.owner}/${slug.repo}`, {
-      headers: githubHeaders(token),
-    });
+    const metaRes = await resilientFetch(
+      `https://api.github.com/repos/${slug.owner}/${slug.repo}`,
+      { headers: githubHeaders(token) },
+      { timeoutMs: 12_000, maxRetries: 1, circuitKey: 'github_api' }
+    );
     if (!metaRes.ok) {
       return {
         ok: false,
@@ -184,9 +193,11 @@ export async function inspectGithubRepoForSetup(repoInput: string, token?: strin
       description?: string;
     };
 
-    const contentsRes = await fetch(`https://api.github.com/repos/${slug.owner}/${slug.repo}/contents`, {
-      headers: githubHeaders(token),
-    });
+    const contentsRes = await resilientFetch(
+      `https://api.github.com/repos/${slug.owner}/${slug.repo}/contents`,
+      { headers: githubHeaders(token) },
+      { timeoutMs: 12_000, maxRetries: 1, circuitKey: 'github_api' }
+    );
     const rootEntries = contentsRes.ok ? ((await contentsRes.json()) as Array<{ name?: string }>) : [];
     const filesFound = Array.isArray(rootEntries) ? rootEntries.map((e) => String(e.name || '')).filter(Boolean) : [];
 
@@ -204,8 +215,8 @@ export async function inspectGithubRepoForSetup(repoInput: string, token?: strin
         })
     );
 
+    const readmeKey = Object.keys(fetchedManifests).find((k) => k.toLowerCase() === 'readme.md');
     const recipe = analyzeRepoManifests(fetchedManifests);
-    const readmeExcerpt = (fetchedManifests['README.md'] || '').slice(0, 600);
 
     return {
       ok: true,
@@ -216,7 +227,7 @@ export async function inspectGithubRepoForSetup(repoInput: string, token?: strin
       description: meta.description || '',
       filesFound,
       recipe,
-      readmeExcerpt,
+      readmeExcerpt: (fetchedManifests['README.md'] || (readmeKey ? fetchedManifests[readmeKey] : '')).slice(0, 600),
     };
   } catch (err) {
     return {
@@ -253,9 +264,11 @@ export async function runOnlineResearch(query: string, source = 'ALL'): Promise<
   const tasks: Promise<void>[] = [];
 
   tasks.push(
-    fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(clean)}&per_page=4`, {
-      headers: { Accept: 'application/vnd.github+json' },
-    })
+    resilientFetch(
+      `https://api.github.com/search/repositories?q=${encodeURIComponent(clean)}&per_page=4`,
+      { headers: { Accept: 'application/vnd.github+json' } },
+      { timeoutMs: 8000, maxRetries: 1, circuitKey: 'github_search' }
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         for (const item of ((data as { items?: Array<Record<string, unknown>> })?.items || []).slice(0, 4)) {
@@ -271,7 +284,11 @@ export async function runOnlineResearch(query: string, source = 'ALL'): Promise<
   );
 
   tasks.push(
-    fetch(`https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(clean)}&size=3`)
+    resilientFetch(
+      `https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(clean)}&size=3`,
+      {},
+      { timeoutMs: 8000, maxRetries: 1, circuitKey: 'npm_search' }
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         for (const obj of ((data as { objects?: Array<{ package?: Record<string, unknown> }> })?.objects || []).slice(0, 3)) {
@@ -291,7 +308,11 @@ export async function runOnlineResearch(query: string, source = 'ALL'): Promise<
   );
 
   tasks.push(
-    fetch(`https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=${encodeURIComponent(clean)}&site=stackoverflow&pagesize=3`)
+    resilientFetch(
+      `https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=${encodeURIComponent(clean)}&site=stackoverflow&pagesize=3`,
+      {},
+      { timeoutMs: 8000, maxRetries: 1, circuitKey: 'stackoverflow_search' }
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         for (const q of ((data as { items?: Array<Record<string, unknown>> })?.items || []).slice(0, 3)) {

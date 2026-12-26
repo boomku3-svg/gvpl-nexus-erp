@@ -769,6 +769,7 @@ object GoogleDriveService {
         require(isValidRelayUrl(cleanUrl)) {
             "Company 5 TB Drive Relay URL must start with https://script.google.com/ or https://script.googleusercontent.com/."
         }
+        NetworkResilience.circuitBreaker.assertCanRequest("google_drive_relay", cooldownMs = 30_000L)
         val body = okhttp3.RequestBody.create(
             "text/plain; charset=utf-8".toMediaTypeOrNull(),
             payload.toString()
@@ -777,17 +778,26 @@ object GoogleDriveService {
             .url(cleanUrl)
             .post(body)
             .build()
-        client.newCall(req).execute().use { resp ->
-            val rawText = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                error("Company Drive Relay HTTP ${resp.code}: ${rawText.take(200)}")
+        return try {
+            client.newCall(req).execute().use { resp ->
+                val rawText = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    if (resp.code >= 500 || resp.code == 429) {
+                        NetworkResilience.circuitBreaker.recordFailure("google_drive_relay", "HTTP ${resp.code}")
+                    }
+                    error("Company Drive Relay HTTP ${resp.code}: ${rawText.take(200)}")
+                }
+                val parsed = runCatching { JSONObject(rawText) }.getOrNull()
+                    ?: error("Invalid response from Company Drive Relay. Ensure Apps Script deployment has access set to 'Anyone'.")
+                if (!parsed.optBoolean("ok", false)) {
+                    error(parsed.optString("error").ifBlank { "Company 5 TB Drive Relay rejected the request." })
+                }
+                NetworkResilience.circuitBreaker.recordSuccess("google_drive_relay")
+                parsed
             }
-            val parsed = runCatching { JSONObject(rawText) }.getOrNull()
-                ?: error("Invalid response from Company Drive Relay. Ensure Apps Script deployment has access set to 'Anyone'.")
-            if (!parsed.optBoolean("ok", false)) {
-                error(parsed.optString("error").ifBlank { "Company 5 TB Drive Relay rejected the request." })
-            }
-            return parsed
+        } catch (e: java.io.IOException) {
+            NetworkResilience.circuitBreaker.recordFailure("google_drive_relay", e.localizedMessage ?: "Relay I/O error")
+            throw e
         }
     }
 

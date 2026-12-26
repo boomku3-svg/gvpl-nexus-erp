@@ -50,6 +50,7 @@ import {
   parseBackupPreview,
   QUIET_HOUR_PRESETS,
   validateGithubRepo,
+  verifyBackupBundleIntegrity,
   type DensityMode,
   type SettingsResetCategory,
 } from '../lib/appSettingsEngine';
@@ -239,6 +240,11 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
     [pendingRestore]
   );
 
+  const restoreIntegrity = useMemo(
+    () => (pendingRestore ? verifyBackupBundleIntegrity(pendingRestore.json) : null),
+    [pendingRestore]
+  );
+
   const nowDate = new Date();
   const quietNow = isQuietHoursActive(
     webAppSettings.quietHoursEnabled,
@@ -276,6 +282,14 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
 
   const doExportBackup = () => {
     const json = buildWorkspaceBackupJson();
+    const integrity = verifyBackupBundleIntegrity(json);
+    if (integrity.malformedDocs > 0) {
+      notify(
+        `Backup integrity check blocked export: ${integrity.malformedDocs} malformed record(s) found.`,
+        'error'
+      );
+      return;
+    }
     const filename = formatExportFilename(
       `GVPL_Backup_FY${financialYear}`,
       'json',
@@ -283,7 +297,12 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
       todayIsoDate()
     );
     downloadTextFile(filename, json, 'application/json');
-    notify(`Downloaded ${filename}.`, 'success');
+    notify(
+      integrity.valid
+        ? `Downloaded ${filename} (Integrity verified: ${integrity.totalDocuments} docs across ${integrity.verifiedCollections} collections).`
+        : `Downloaded ${filename}.`,
+      'success'
+    );
   };
 
   return (
@@ -1371,12 +1390,19 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
             ) : (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
-                  <StatusBadge label="SCHEMA VALIDATED" />
+                  <StatusBadge label={restoreIntegrity?.malformedDocs ? 'ROW ERRORS FOUND' : 'SCHEMA VALIDATED'} />
                   <span className="font-mono">
                     <strong>{restorePreview.totalDocuments}</strong> restorable docs •{' '}
                     {restorePreview.schemaVersion || 'Legacy'}
                   </span>
                 </div>
+                {restoreIntegrity && restoreIntegrity.errors.length > 0 && (
+                  <div className="p-2.5 rounded-md border border-rose-300 bg-rose-50 dark:bg-rose-950/50 dark:border-rose-800 text-rose-700 dark:text-rose-200 space-y-1">
+                    {restoreIntegrity.errors.slice(0, 5).map((errLine, idx) => (
+                      <div key={idx}>{errLine}</div>
+                    ))}
+                  </div>
+                )}
                 {restorePreview.exportedAt && (
                   <div className="text-[var(--gvpl-text-sec)] font-mono">
                     Exported At: {restorePreview.exportedAt}
@@ -1413,7 +1439,7 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
               </button>
               <button
                 type="button"
-                disabled={!restorePreview.ok}
+                disabled={!restorePreview.ok || (restoreIntegrity !== null && !restoreIntegrity.valid)}
                 onClick={() => {
                   const json = pendingRestore.json;
                   setPendingRestore(null);

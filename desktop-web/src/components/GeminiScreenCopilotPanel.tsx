@@ -1654,7 +1654,7 @@ export const GeminiScreenCopilotPanel: React.FC = () => {
         {imagePreviewUrl && (
           <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-2">
             <div className="flex items-center gap-2 min-w-0">
-              <img src={imagePreviewUrl} alt="Slip or screen preview" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
+              <img src={imagePreviewUrl} alt="Slip or screen preview" width={40} height={40} decoding="async" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
               <div className="min-w-0">
                 <div className="truncate text-[11px] font-bold text-[var(--gvpl-text)]">
                   {attachedImage?.name || 'Attached Image'}

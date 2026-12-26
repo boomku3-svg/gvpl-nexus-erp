@@ -1418,9 +1418,11 @@ service cloud.firestore {
         reqString(data, 'actorEmail', 3, 180) &&
         optString(data, 'actorName', 120) &&
         reqString(data, 'module', 1, 80) &&
+        data.module.matches('.*\\S.*') &&
         data.action in ['CREATE', 'UPDATE', 'DELETE', 'REVERSE', 'APPROVE', 'REJECT', 'CANCEL', 'REOPEN', 'SETTLE', 'PROMOTE_ITEM', 'SPARE_ISSUE', 'SCHEDULE', 'TRANSFER', 'RESTORE', 'EXPORT', 'SETTINGS', 'CLEAR', 'ADMIN_FORCE_DELETE', 'ADMIN_OVERRIDE'] &&
         optString(data, 'docRef', 120) &&
         reqString(data, 'summary', 1, 500) &&
+        data.summary.matches('.*\\S.*') &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -1430,6 +1432,7 @@ service cloud.firestore {
     function isValidTeamMessage(data) {
       return reqString(data, 'senderUid', 2, 128) &&
         reqString(data, 'senderName', 1, 120) &&
+        data.senderName.matches('.*\\S.*') &&
         reqString(data, 'senderEmail', 3, 180) &&
         optString(data, 'senderRole', 32) &&
         reqString(data, 'recipientUid', 1, 128) &&
@@ -1438,6 +1441,7 @@ service cloud.firestore {
         ((data.channel == 'DIRECT' && data.recipientUid != 'ALL' && data.recipientUid != data.senderUid) ||
           (data.channel in ['GENERAL', 'PRODUCTION', 'QUALITY', 'DISPATCH'] && data.recipientUid == 'ALL')) &&
         reqString(data, 'messageText', 1, 2000) &&
+        data.messageText.matches('.*\\S.*') &&
         reqString(data, 'sentTimeText', 3, 40) &&
         data.priority in ['NORMAL', 'URGENT'] &&
         isValidMemberUids(data.memberUids) &&

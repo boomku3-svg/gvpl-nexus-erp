@@ -19,6 +19,7 @@ import type {
   ValveSerialRecord,
 } from '../types/erp';
 import { parseVoucherLines } from './enterpriseEngines';
+import { sanitizeImageDataUrl } from './printSanitizer';
 
 export interface BomLine {
   partCode: string;
@@ -1167,17 +1168,17 @@ export function buildSignatureAndSealHtml(company: CompanyInfo | null, labelPref
   const coName = escHtml(company?.companyName || 'Ghanshyam Valves Private Limited');
   const sigName = escHtml(company?.authorizedSignatoryName || company?.contactPerson || 'Authorized Signatory');
   const sigTitle = escHtml(company?.authorizedSignatoryTitle || 'Authorized Signatory');
-  const sigImg =
-    company?.signatureImageDataUrl && company.signatureImageDataUrl.startsWith('data:image/')
-      ? `<img src="${company.signatureImageDataUrl}" alt="Authorized Signature" style="max-height:46px;max-width:155px;object-fit:contain;display:block;margin:2px auto;"/>`
-      : '';
+  const cleanSigUrl = sanitizeImageDataUrl(company?.signatureImageDataUrl);
+  const sigImg = cleanSigUrl
+    ? `<img src="${cleanSigUrl}" alt="Authorized Signature" style="max-height:46px;max-width:155px;object-fit:contain;display:block;margin:2px auto;"/>`
+    : '';
   const useSeal = company?.useBuiltInDigitalSeal !== false;
-  const stampBlock =
-    company?.stampImageDataUrl && company.stampImageDataUrl.startsWith('data:image/')
-      ? `<img src="${company.stampImageDataUrl}" alt="Company Stamp" style="max-height:76px;max-width:96px;object-fit:contain;"/>`
-      : useSeal
-      ? buildGvplDigitalSealSvg(company?.companyName, company?.city)
-      : '';
+  const cleanStampUrl = sanitizeImageDataUrl(company?.stampImageDataUrl);
+  const stampBlock = cleanStampUrl
+    ? `<img src="${cleanStampUrl}" alt="Company Stamp" style="max-height:76px;max-width:96px;object-fit:contain;"/>`
+    : useSeal
+    ? buildGvplDigitalSealSvg(company?.companyName, company?.city)
+    : '';
 
   return `<div style="display:inline-flex;align-items:center;gap:12px;border:1px solid #CBD5E1;border-radius:8px;padding:8px 12px;background:#FFFFFF;">
     ${stampBlock ? `<div>${stampBlock}</div>` : ''}
@@ -1214,10 +1215,14 @@ export function compressImageFileToDataUrl(file: File, maxDimensionPx = 560, qua
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
           let q = pass === 0 ? quality : Math.max(0.35, quality - pass * 0.18);
-          let url = canvas.toDataURL('image/jpeg', q);
+          const encode = (qv: number) => {
+            const webp = canvas.toDataURL('image/webp', qv);
+            return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', qv);
+          };
+          let url = encode(q);
           while (url.length > 145000 && q > 0.3) {
             q -= 0.12;
-            url = canvas.toDataURL('image/jpeg', q);
+            url = encode(q);
           }
           if (url.length <= 148000) {
             return resolve(url);

@@ -1,6 +1,9 @@
 import { verifyIndianGstin } from '../data/gvplCatalogs';
+import { resilientFetch } from './resilientFetch';
+import { loadWebVaultSecret, saveWebVaultSecret } from './webSecretVault';
 
 const GST_API_KEY_STORAGE = 'gvpl_gst_lookup_api_key';
+const GST_API_KEY_SEALED_SLOT = 'gvpl_web_sec::gst_lookup_key';
 
 export interface GstOnlineLookupResult {
   valid: boolean;
@@ -24,7 +27,15 @@ export interface GstOnlineLookupResult {
 
 export function getSavedGstApiKey(): string {
   try {
-    return (localStorage.getItem(GST_API_KEY_STORAGE) || '').trim();
+    if (typeof localStorage === 'undefined') return '';
+    const sealed = loadWebVaultSecret(GST_API_KEY_SEALED_SLOT, localStorage).trim();
+    if (sealed) return sealed;
+    const legacyPlain = (localStorage.getItem(GST_API_KEY_STORAGE) || '').trim();
+    if (legacyPlain) {
+      saveWebVaultSecret(GST_API_KEY_SEALED_SLOT, legacyPlain, localStorage);
+      localStorage.removeItem(GST_API_KEY_STORAGE);
+    }
+    return legacyPlain;
   } catch {
     return '';
   }
@@ -32,9 +43,10 @@ export function getSavedGstApiKey(): string {
 
 export function saveGstApiKey(key: string): void {
   try {
+    if (typeof localStorage === 'undefined') return;
     const clean = key.trim();
-    if (clean) localStorage.setItem(GST_API_KEY_STORAGE, clean);
-    else localStorage.removeItem(GST_API_KEY_STORAGE);
+    saveWebVaultSecret(GST_API_KEY_SEALED_SLOT, clean, localStorage);
+    localStorage.removeItem(GST_API_KEY_STORAGE);
   } catch {
     // ignore storage quota errors
   }
@@ -112,13 +124,11 @@ export async function lookupGstinOnline(
 
   for (const ep of endpoints) {
     try {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 6500);
-      const res = await fetch(ep.url, {
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      window.clearTimeout(timer);
+      const res = await resilientFetch(
+        ep.url,
+        { headers: { Accept: 'application/json' } },
+        { timeoutMs: 6500, maxRetries: 1, circuitKey: `gst_lookup_${ep.source}`, failureThreshold: 3, cooldownMs: 30_000 }
+      );
       if (!res.ok) continue;
       const json = (await res.json()) as Record<string, unknown>;
       const dataObj = ((json.data as Record<string, unknown> | undefined) || json) as Record<string, unknown>;

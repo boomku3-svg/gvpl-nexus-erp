@@ -18,6 +18,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { REPORT_PERMISSION_MODULES } from '../data/userMasterCatalog';
 import { GVPL_DEFAULT_PROCESSES, GVPL_DEFAULT_REASONS } from '../data/productionCatalog';
 import { DEFAULT_IDLE_REASONS } from '../lib/maintenanceHelpers';
@@ -30,6 +31,8 @@ import {
   type ReportFilterState,
   type ReportTableRow,
 } from '../lib/reportEngine';
+import { generateReportInWorker } from '../lib/erpWorkerClient';
+import { sharedWebObservability } from '../lib/observability';
 import { openOfficialReportPrint } from '../lib/reportPrintTemplates';
 import { exportToCsv } from '../lib/csv';
 import { computePrcJobCosting, type PrcJobCostRow } from '../lib/enterpriseEngines';
@@ -174,6 +177,7 @@ export const ReportHubView: React.FC = () => {
   const [costingScopeByFy, setCostingScopeByFy] = useState(true);
 
   const [detailRow, setDetailRow] = useState<RowDetailState | null>(null);
+  const debouncedHubSearch = useDebouncedValue(hubSearch, 280);
 
   const prcCostRows = useMemo(
     () =>
@@ -186,7 +190,7 @@ export const ReportHubView: React.FC = () => {
         selectedFy: financialYear,
         scopeByFy: costingScopeByFy,
       }).filter((r) => {
-        const q = hubSearch.trim().toLowerCase();
+        const q = debouncedHubSearch.trim().toLowerCase();
         return !q || `${r.prcNo} ${r.productName} ${r.customerName} ${r.costBasis}`.toLowerCase().includes(q);
       }),
     [
@@ -203,7 +207,7 @@ export const ReportHubView: React.FC = () => {
       costingStatus,
       financialYear,
       costingScopeByFy,
-      hubSearch,
+      debouncedHubSearch,
     ]
   );
 
@@ -239,51 +243,94 @@ export const ReportHubView: React.FC = () => {
     setDetailRow(null);
   }, [selectedReportKey]);
 
-  const result = useMemo(
-    () =>
-      generateReport(
-        selectedReportKey,
-        {
-          companyInfo,
-          items,
-          parties,
-          purchaseDocs: allPurchaseDocs,
-          storeTxns: allStoreTxns,
-          prcs: allPrcOrders,
-          processLogs: allProcessLogs,
-          outsourceChallans: allOutsourceChallans,
-          qcRecords: allQcRecords,
-          dispatches: allDispatchRecords,
-          salesDocs: allSalesDocs,
-          machineDowntimes: allMachineDowntime,
-          configMasters,
-          financeVouchers: allFinanceVouchers,
-          bomDefinitions,
-          selectedFy: financialYear,
-        },
-        filters
-      ),
-    [
-      selectedReportKey,
-      companyInfo,
-      items,
-      bomDefinitions,
-      parties,
-      allPurchaseDocs,
-      allStoreTxns,
-      allPrcOrders,
-      allProcessLogs,
-      allOutsourceChallans,
-      allQcRecords,
-      allDispatchRecords,
-      allSalesDocs,
-      allMachineDowntime,
-      configMasters,
-      allFinanceVouchers,
-      financialYear,
-      filters,
-    ]
+  const debouncedReportSearch = useDebouncedValue(filters.search, 280);
+  const effectiveReportFilters = useMemo(
+    () => ({ ...filters, search: debouncedReportSearch }),
+    [filters, debouncedReportSearch]
   );
+
+  const [result, setResult] = useState(() =>
+    generateReport(
+      selectedReportKey,
+      {
+        companyInfo,
+        items,
+        parties,
+        purchaseDocs: allPurchaseDocs,
+        storeTxns: allStoreTxns,
+        prcs: allPrcOrders,
+        processLogs: allProcessLogs,
+        outsourceChallans: allOutsourceChallans,
+        qcRecords: allQcRecords,
+        dispatches: allDispatchRecords,
+        salesDocs: allSalesDocs,
+        machineDowntimes: allMachineDowntime,
+        configMasters,
+        financeVouchers: allFinanceVouchers,
+        bomDefinitions,
+        selectedFy: financialYear,
+      },
+      effectiveReportFilters
+    )
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const startedAt = Date.now();
+    void generateReportInWorker(
+      selectedReportKey,
+      {
+        companyInfo,
+        items,
+        parties,
+        purchaseDocs: allPurchaseDocs,
+        storeTxns: allStoreTxns,
+        prcs: allPrcOrders,
+        processLogs: allProcessLogs,
+        outsourceChallans: allOutsourceChallans,
+        qcRecords: allQcRecords,
+        dispatches: allDispatchRecords,
+        salesDocs: allSalesDocs,
+        machineDowntimes: allMachineDowntime,
+        configMasters,
+        financeVouchers: allFinanceVouchers,
+        bomDefinitions,
+        selectedFy: financialYear,
+      },
+      effectiveReportFilters
+    ).then((nextResult) => {
+      if (!cancelled) {
+        sharedWebObservability.recordOperation(
+          `report:${selectedReportKey.split(':').pop() || 'view'}`,
+          Date.now() - startedAt,
+          true
+        );
+        setResult(nextResult);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedReportKey,
+    companyInfo,
+    items,
+    bomDefinitions,
+    parties,
+    allPurchaseDocs,
+    allStoreTxns,
+    allPrcOrders,
+    allProcessLogs,
+    allOutsourceChallans,
+    allQcRecords,
+    allDispatchRecords,
+    allSalesDocs,
+    allMachineDowntime,
+    configMasters,
+    allFinanceVouchers,
+    financialYear,
+    effectiveReportFilters,
+  ]);
 
   const itemOptions: SearchableOption[] = useMemo(() => {
     const isBom = selectedReportKey === 'rpt:store:bill_of_material';

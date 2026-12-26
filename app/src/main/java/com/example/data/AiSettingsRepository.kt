@@ -178,9 +178,9 @@ class AiSettingsRepository(private val context: Context) {
         if (nextScope.isNotBlank()) {
             context.aiSettingsDataStore.edit { prefs ->
                 if (prefs[keyLegacyMigrated] != true) {
-                    val legacyKeyVal = prefs[keyApiKey].orEmpty().trim()
+                    val legacyKeyVal = SecureSecretCipher.decryptSecret(appContext, prefs[keyApiKey]).trim()
                     if (legacyKeyVal.isNotBlank() && prefs[scopedApiKey(nextScope)] == null) {
-                        prefs[scopedApiKey(nextScope)] = legacyKeyVal
+                        prefs[scopedApiKey(nextScope)] = SecureSecretCipher.encryptSecret(appContext, legacyKeyVal)
                         prefs[keyModel]?.let { prefs[scopedModel(nextScope)] = it }
                         prefs[keyPref]?.let { prefs[scopedPref(nextScope)] = it }
                     }
@@ -204,7 +204,8 @@ class AiSettingsRepository(private val context: Context) {
         activeScopeFlow,
         context.aiSettingsDataStore.data
     ) { scope, prefs ->
-        val apiKeyVal = if (scope.isBlank()) "" else prefs[scopedApiKey(scope)] ?: ""
+        val rawStoredKey = if (scope.isBlank()) "" else prefs[scopedApiKey(scope)] ?: ""
+        val apiKeyVal = if (rawStoredKey.isBlank()) "" else SecureSecretCipher.decryptSecret(appContext, rawStoredKey)
         val savedModel = (if (scope.isBlank()) null else prefs[scopedModel(scope)]) ?: ErpConstants.AI_MODELS.first()
         val savedPref = (if (scope.isBlank()) null else prefs[scopedPref(scope)])?.let { raw ->
             AiKeyPreference.entries.firstOrNull { it.name == raw }
@@ -264,7 +265,7 @@ class AiSettingsRepository(private val context: Context) {
         val scope = activeScopeFlow.value
         context.aiSettingsDataStore.edit { prefs ->
             if (scope.isNotBlank()) {
-                prefs[scopedApiKey(scope)] = apiKey.trim()
+                prefs[scopedApiKey(scope)] = SecureSecretCipher.encryptSecret(appContext, apiKey.trim())
                 prefs[scopedModel(scope)] = validModel
                 prefs[scopedPref(scope)] = keyPreference.name
             }

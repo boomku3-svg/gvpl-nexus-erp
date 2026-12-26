@@ -206,7 +206,7 @@ export const DriveAttachmentControl: React.FC<DriveAttachmentControlProps> = ({
       {!parsedAttachment && hasInlineImage && (
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)]">
           <div className="flex items-center gap-2">
-            <img src={value} alt="Attached scan" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
+            <img src={value} alt="Attached scan" width={40} height={40} decoding="async" className="h-10 w-10 rounded object-cover border border-[var(--gvpl-border)]" />
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
               <Check className="w-3.5 h-3.5" />
               Image Scan Attached

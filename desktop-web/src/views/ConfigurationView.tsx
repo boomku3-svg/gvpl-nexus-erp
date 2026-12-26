@@ -624,7 +624,7 @@ export const ConfigurationView: React.FC = () => {
                 />
                 {ci.signatureImageDataUrl && (
                   <div className="flex items-center gap-2 pt-1">
-                    <img src={ci.signatureImageDataUrl} alt="Authorized Signature" className="h-12 max-w-[140px] object-contain border rounded bg-white p-1" />
+                    <img src={ci.signatureImageDataUrl} alt="Authorized Signature" width={140} height={48} decoding="async" className="h-12 max-w-[140px] object-contain border rounded bg-white p-1" />
                     {isAdmin && (
                       <button
                         type="button"
@@ -659,7 +659,7 @@ export const ConfigurationView: React.FC = () => {
                 />
                 {ci.stampImageDataUrl && (
                   <div className="flex items-center gap-2 pt-1">
-                    <img src={ci.stampImageDataUrl} alt="Company Stamp" className="h-14 w-14 object-contain border rounded bg-white p-1" />
+                    <img src={ci.stampImageDataUrl} alt="Company Stamp" width={56} height={56} decoding="async" className="h-14 w-14 object-contain border rounded bg-white p-1" />
                     {isAdmin && (
                       <button
                         type="button"
