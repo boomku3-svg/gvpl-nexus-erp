@@ -8419,7 +8419,7 @@ class ErpViewModel(
                     val nvErr = nvRes.exceptionOrNull()
                     val isAborted = nvErr is NvidiaApiException && nvErr.code == NvidiaErrorCode.ABORTED
                     if (isAborted) {
-                        Result.failure(nvErr!!)
+                        Result.failure(nvErr)
                     } else if (activeConfig.autoFallbackToDefault) {
                         val notice = "$providerLabel fallback to Default AI: ${nvErr?.message ?: "Request failed"}"
                         _aiStreamingReasoning.value = null
@@ -8784,7 +8784,7 @@ class ErpViewModel(
                         val nvErr = nvRes.exceptionOrNull()
                         val isAborted = nvErr is NvidiaApiException && nvErr.code == NvidiaErrorCode.ABORTED
                         if (isAborted) {
-                            Result.failure(nvErr!!)
+                            Result.failure(nvErr)
                         } else if (activeConfig.autoFallbackToDefault) {
                             val notice = "$providerLabel fallback to Default AI: ${nvErr?.message ?: "Request failed"}"
                             _screenCopilotStreamingReasoning.value = null
