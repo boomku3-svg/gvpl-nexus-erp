@@ -645,9 +645,9 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 (g.remark || '').toLowerCase().includes(reportTag))
           )
       );
-      const canScrapWrite = canWriteModule('Store') || canWriteModule('Quality & NDT');
+      const canScrapWrite = canWriteModule('Store') || canWriteModule('Quality & NDT') || canWriteModule('Production');
       if (!canScrapWrite) {
-        throw new Error('Store or Quality write access required to log Scrap Register.');
+        throw new Error('Store, Quality, or Production write access required to log Scrap Register.');
       }
       if (itemName && !hasExistingScrap) {
         const scrapDocNo = nextFyScopedDocNo(

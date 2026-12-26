@@ -5649,17 +5649,21 @@ class ErpViewModel(
             decisionNorm.contains("scrap") -> {
                 val canScrap = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'W') ||
                     GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Packing & Dispatch", 'W') ||
-                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'W')
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'W') ||
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'W') ||
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Quality & NDT", 'W') ||
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Quality & NDT", 'M')
                 val refCheck = qc.refDocNo.ifBlank { qc.reportNo }
                 val hasExistingScrap = qc.reportNo.isNotBlank() && gateAndAuditRecords.value.any {
                     it.recordType == "SCRAP_REGISTER" &&
-                        it.remark.contains(qc.reportNo, ignoreCase = true)
+                        (it.refDocNo.trim().equals(qc.reportNo.trim(), ignoreCase = true) ||
+                            it.remark.contains(qc.reportNo, ignoreCase = true))
                 }
                 if (hasExistingScrap) {
                     return "${qc.reportNo} saved (Scrap already logged for ${qc.reportNo})" to null
                 }
                 if (!canScrap) {
-                    return "FAILED:Store write permission required for Scrap Register" to null
+                    return "FAILED:Store, Quality, or Production write permission required for Scrap Register" to null
                 }
                 val scrDocNo = FinancialYearHelper.nextFyScopedDocNo("SCR", fy, gateAndAuditRecords.value.map { it.docNo }, 3)
                 val unitWt = matchedItem?.weightKg ?: 0.0
