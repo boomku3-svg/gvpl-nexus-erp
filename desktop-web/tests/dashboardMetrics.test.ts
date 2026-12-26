@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computeDashboardMetrics, resolveCloudSyncBadge } from '../src/lib/dashboardMetrics';
 import type {
+  BomDefinitionRecord,
   DispatchRecord,
   FinanceVoucherRecord,
   ItemRecord,
@@ -440,4 +441,90 @@ test('cloud sync badge maps PARTIAL, ERROR, CACHE (offline grace), PENDING, SYNC
   assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 2, syncStatus: 'LIVE', lastServerSyncAt: '10:00' }).level, 'LIVE');
   assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 0, syncStatus: 'SYNCING' }).level, 'SYNCING');
   assert.equal(resolveCloudSyncBadge({ syncErrorsCount: 0, pendingSyncCount: 0, fromCacheCount: 0, syncStatus: 'LIVE', lastServerSyncAt: '10:05' }).level, 'LIVE');
+});
+
+test('dashboard MRP shortages explode open Sales Order BOM definitions to match MRP screen', () => {
+  const parentFg = makeItem({
+    id: 'fg_bom',
+    itemType: 'FINISH_GOODS',
+    itemName: 'Gate Valve 40MM BOM',
+    stockQty: 0,
+    minStockQty: 0,
+    bomSummary: '',
+  });
+  const childRm = makeItem({
+    id: 'rm_bom',
+    itemType: 'RAW_MATERIAL',
+    itemName: 'WCB Casting 40MM',
+    stockQty: 10,
+    minStockQty: 0,
+    bomSummary: '',
+  });
+  const bomDefs: BomDefinitionRecord[] = [
+    {
+      id: 'bom_1',
+      parentItemId: 'fg_bom',
+      parentItemCode: 'FG-40',
+      parentItemName: 'Gate Valve 40MM BOM',
+      drawingNo: 'DRG-40',
+      drawingRev: 'R0',
+      revisionDate: '2026-06-01',
+      bomLinesJson: JSON.stringify([{ partName: 'WCB Casting 40MM', qtyPerValve: 2, uom: 'NOS' }]),
+      workbenchJson: JSON.stringify({
+        bomMaterials: [{ componentName: 'WCB Casting 40MM', requiredQty: 2, uom: 'NOS' }],
+      }),
+      status: 'ACTIVE',
+      memberUids: [],
+      createdBy: 'u1',
+    } as BomDefinitionRecord,
+  ];
+  const salesDocs: SalesDocRecord[] = [
+    makeSo({
+      id: 'so_bom',
+      docNo: 'SO/26-27/77',
+      docDate: '2026-08-12',
+      status: 'APPROVED',
+      itemsJson: JSON.stringify([{ itemName: 'Gate Valve 40MM BOM', qty: 10 }]),
+    }),
+  ];
+
+  const withoutBom = computeDashboardMetrics({
+    financialYear: '2026-27',
+    items: [parentFg, childRm],
+    prcs: [],
+    purchaseDocs: [],
+    storeTxns: [],
+    qcRecords: [],
+    dispatches: [],
+    allDispatches: [],
+    salesDocs,
+    allSalesDocs: salesDocs,
+    outsourceChallans: [],
+    financeVouchers: [],
+    shiftAttendance: [],
+    machineDowntime: [],
+    todayIso: TODAY,
+  });
+  assert.equal(withoutBom.mrpShortageCount, 1);
+
+  const withBom = computeDashboardMetrics({
+    financialYear: '2026-27',
+    items: [parentFg, childRm],
+    prcs: [],
+    purchaseDocs: [],
+    storeTxns: [],
+    qcRecords: [],
+    dispatches: [],
+    allDispatches: [],
+    salesDocs,
+    allSalesDocs: salesDocs,
+    outsourceChallans: [],
+    financeVouchers: [],
+    shiftAttendance: [],
+    machineDowntime: [],
+    bomDefinitions: bomDefs,
+    todayIso: TODAY,
+  });
+  // Both Gate Valve 40MM BOM (demand 10, stock 0) and WCB Casting 40MM (BOM demand 20, stock 10) are short
+  assert.equal(withBom.mrpShortageCount, 2);
 });

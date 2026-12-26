@@ -1,4 +1,5 @@
 import type { BomDefinitionRecord, ConfigMasterRecord, ItemRecord, PrcRecord, StoreTxnRecord } from '../types/erp';
+import { parsePrcRequiredMaterials } from '../data/productionCatalog';
 import { parseBomLines as parseKitBomLines } from './imageThumb';
 import { explodeBomForPrc, parseBomLines as parseValveBomLines, type BomExplosionRow, type BomLine } from './phase3Engines';
 
@@ -482,18 +483,18 @@ export function evaluateBomPrcIssue(params: {
       exploded: [],
     };
   }
-  const exploded = explodeBomForPrc(bom, prc.qty, items);
+  const fullExploded = explodeBomForPrc(bom, prc.qty, items);
   if (bom.status === 'OBSOLETE') {
     return {
       canIssue: false,
       hardError: `Cannot auto-issue from an OBSOLETE BOM (${bom.drawingNo} ${bom.drawingRev}).`,
       warnings: [],
       alreadyIssuedCount: 0,
-      shortageLineCount: exploded.filter((r) => r.shortageQty > 0).length,
-      exploded,
+      shortageLineCount: fullExploded.filter((r) => r.shortageQty > 0).length,
+      exploded: fullExploded,
     };
   }
-  if (exploded.length === 0) {
+  if (fullExploded.length === 0) {
     return {
       canIssue: false,
       hardError: `No BOM components found for ${bom.drawingNo}.`,
@@ -504,21 +505,49 @@ export function evaluateBomPrcIssue(params: {
     };
   }
 
+  const prcNoLower = prc.prcNo.trim().toLowerCase();
+  const prcMatIssuedMap = new Map<string, number>();
+  for (const m of parsePrcRequiredMaterials(prc.requiredMaterialsJson)) {
+    const k = m.itemName.trim().toLowerCase();
+    if (k) {
+      prcMatIssuedMap.set(k, (prcMatIssuedMap.get(k) || 0) + Math.max(0, Number(m.issuedQty || 0)));
+    }
+  }
+  const txnIssuedMap = new Map<string, number>();
+  for (const t of storeTxns) {
+    if (
+      String(t.txnType || '').toUpperCase() === 'RM_ISSUE' &&
+      String(t.prcNo || '').trim().toLowerCase() === prcNoLower
+    ) {
+      const k = String(t.itemName || '').trim().toLowerCase();
+      if (k) {
+        const netIssued = Math.max(0, Number(t.qty || 0) - Number(t.returnQty || 0));
+        txnIssuedMap.set(k, (txnIssuedMap.get(k) || 0) + netIssued);
+      }
+    }
+  }
+
+  const exploded = fullExploded.map((row) => {
+    const k = row.line.partName.trim().toLowerCase();
+    const alreadyIssued = Math.max(prcMatIssuedMap.get(k) || 0, txnIssuedMap.get(k) || 0);
+    const remainingReq = Math.round(Math.max(0, row.requiredQty - alreadyIssued) * 1000) / 1000;
+    const shortageQty = Math.round(Math.max(0, remainingReq - row.availableStock) * 1000) / 1000;
+    return {
+      ...row,
+      requiredQty: remainingReq,
+      shortageQty,
+    };
+  });
+
   const warnings: string[] = [];
   const alreadyIssuedCount = storeTxns.filter(
     (t) =>
       String(t.txnType || '').toUpperCase() === 'RM_ISSUE' &&
-      String(t.prcNo || '').trim().toLowerCase() === prc.prcNo.trim().toLowerCase() &&
+      String(t.prcNo || '').trim().toLowerCase() === prcNoLower &&
       String(t.remark || '').toLowerCase().includes(bom.drawingNo.trim().toLowerCase())
   ).length;
-  if (alreadyIssuedCount > 0) {
-    warnings.push(
-      `${alreadyIssuedCount} RM_ISSUE entry/entries already recorded for ${prc.prcNo} using ${bom.drawingNo}.`
-    );
-  }
-  const shortageLineCount = exploded.filter((r) => r.shortageQty > 0).length;
-  if (shortageLineCount > 0) {
-    warnings.push(`${shortageLineCount} component(s) are short of available Store stock.`);
+  if (alreadyIssuedCount > 0 || Array.from(prcMatIssuedMap.values()).some((v) => v > 0.001)) {
+    warnings.push(`Previous RM_ISSUE qty for ${prc.prcNo} was subtracted; showing remaining balance only.`);
   }
   if (bom.status === 'DRAFT') {
     warnings.push('This BOM is still marked DRAFT — confirm before issuing material.');
@@ -526,12 +555,41 @@ export function evaluateBomPrcIssue(params: {
   if (parseValveBomLines(bom.bomLinesJson).some((l) => l.qtyPerValve <= 0)) {
     warnings.push('One or more BOM lines have invalid qty.');
   }
+
+  const totalRemaining = exploded.reduce((s, r) => s + r.requiredQty, 0);
+  if (totalRemaining <= 0.001) {
+    return {
+      canIssue: false,
+      hardError: `All BOM components are already fully issued for ${prc.prcNo}.`,
+      warnings,
+      alreadyIssuedCount: Math.max(alreadyIssuedCount, 1),
+      shortageLineCount: 0,
+      exploded,
+    };
+  }
+
+  const shortRows = exploded.filter((r) => r.requiredQty > 0.001 && r.shortageQty > 0.001);
+  if (shortRows.length > 0) {
+    const preview = shortRows
+      .slice(0, 3)
+      .map((r) => `${r.line.partName} (short ${r.shortageQty} ${r.line.uom})`)
+      .join(', ');
+    return {
+      canIssue: false,
+      hardError: `Insufficient Store stock for ${preview}. Add GRN or Opening Stock before BOM issue.`,
+      warnings,
+      alreadyIssuedCount,
+      shortageLineCount: shortRows.length,
+      exploded,
+    };
+  }
+
   return {
     canIssue: true,
     hardError: null,
     warnings,
     alreadyIssuedCount,
-    shortageLineCount,
+    shortageLineCount: 0,
     exploded,
   };
 }

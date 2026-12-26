@@ -280,4 +280,33 @@ class ReportEngineTest {
         assertEquals(1, rep.rows.size)
         assertEquals("BOM_ESTIMATE", rep.rows[0].cells["costBasis"])
     }
+
+    @Test
+    fun inventoryMonitoringReportUsesBomDefinitionsInMrp() {
+        val fg = ItemRecord(id = "fg-bom", itemType = "FINISH_GOODS", itemCode = "FG-40", itemName = "Gate Valve 40MM BOM", stockQty = 0.0)
+        val rm = ItemRecord(id = "rm-bom", itemType = "RAW_MATERIAL", itemCode = "RM-40", itemName = "WCB Casting 40MM", stockQty = 5.0)
+        val bom = com.example.data.BomDefinitionRecord(
+            id = "bom-1",
+            parentItemId = "fg-bom",
+            parentItemName = "Gate Valve 40MM BOM",
+            drawingNo = "DRG-40",
+            bomLinesJson = """[{"partName":"WCB Casting 40MM","qtyPerValve":3,"uom":"NOS"}]""",
+            workbenchJson = """{"bomMaterials":[{"componentName":"WCB Casting 40MM","requiredQty":3,"uom":"NOS"}]}""",
+            status = "ACTIVE"
+        )
+        val so = SalesDocRecord(
+            id = "so-bom",
+            docType = "SALES_ORDER",
+            docNo = "SO/26-27/88",
+            docDate = "2026-06-01",
+            status = "APPROVED",
+            itemsJson = """[{"itemName":"Gate Valve 40MM BOM","qty":10}]"""
+        )
+        val ds = baseDataset(items = listOf(fg, rm), salesDocs = listOf(so)).copy(bomDefinitions = listOf(bom))
+        val invRep = GvplReportEngine.generate("rpt:store:inventory_monitoring", ds, ReportFilterState())
+        val rmRow = invRep.rows.firstOrNull { it.cells["itemName"] == "WCB Casting 40MM" }
+        assertTrue(rmRow != null)
+        assertEquals("30.00", rmRow!!.cells["demand"])
+        assertEquals("25.00", rmRow.cells["netShortage"])
+    }
 }

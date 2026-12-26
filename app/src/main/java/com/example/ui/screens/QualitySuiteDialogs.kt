@@ -530,16 +530,11 @@ fun SarIprInspectionDialog(
     val workbenchData = remember(refProduct, itemsList, bomDefinitions) {
         ItemWorkbenchCatalog.resolveWorkbench(refProduct, itemsList, bomDefinitions)
     }
+    val hasWorkbenchParams = workbenchData?.inspectionParams?.isNotEmpty() == true
     var paramRows by remember(editing?.id, refProduct, processName, itemsList, bomDefinitions) {
         val existingParams = initDet?.parameters.orEmpty()
         val wbRows = ItemWorkbenchCatalog.toQcParameterRows(workbenchData?.inspectionParams.orEmpty(), processName)
-        mutableStateOf(
-            existingParams.ifEmpty {
-                wbRows.ifEmpty {
-                    listOf(QcParameterRow(parameter = "OD / Bore", specification = "As per Drg", tolMin = "-0.10", tolMax = "+0.10", result = "OK"))
-                }
-            }
-        )
+        mutableStateOf(existingParams.ifEmpty { wbRows })
     }
 
     val empOptions = remember(employees) { employees.map { SearchableOption(it.name, it.name, "${it.empCode} • ${it.department}") } }
@@ -567,6 +562,14 @@ fun SarIprInspectionDialog(
             )
             if (!check.valid) {
                 errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            if (!hasWorkbenchParams && paramRows.none { it.parameter.isNotBlank() && it.result.isNotBlank() }) {
+                errorText = "Inspection parameters are Not defined in Item Workbench — enter at least 1 manual parameter with Result."
+                return@ErpFormDialog
+            }
+            if (paramRows.any { it.parameter.isNotBlank() && it.result.isBlank() }) {
+                errorText = "Select Result (OK / NOT OK / DEV) for every parameter row."
                 return@ErpFormDialog
             }
             val cleanRows = paramRows.filter { it.parameter.isNotBlank() || it.specification.isNotBlank() || it.reading.isNotBlank() }
@@ -615,10 +618,10 @@ fun SarIprInspectionDialog(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             ErpTextField(processName, { processName = it; errorText = null }, "Process Stage *", modifier = Modifier.weight(1f))
-            if (workbenchData?.inspectionParams?.isNotEmpty() == true) {
+            if (hasWorkbenchParams) {
                 OutlinedButton(
                     onClick = {
-                        val refreshed = ItemWorkbenchCatalog.toQcParameterRows(workbenchData.inspectionParams, processName)
+                        val refreshed = ItemWorkbenchCatalog.toQcParameterRows(workbenchData?.inspectionParams.orEmpty(), processName)
                         if (refreshed.isNotEmpty()) paramRows = refreshed
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
@@ -631,11 +634,22 @@ fun SarIprInspectionDialog(
             ErpSearchableDropdownField("Operator", operatorName, empOptions, { operatorName = it }, allowCustom = true, modifier = Modifier.weight(1f))
             ErpSearchableDropdownField("Machine", machineName, machineOptions, { machineName = it }, allowCustom = true, modifier = Modifier.weight(1f))
         }
+        if (!hasWorkbenchParams) {
+            Surface(shape = RoundedCornerShape(6.dp), color = t.warningBg, border = BorderStroke(1.dp, t.warningBorder), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Inspection Parameters: Not defined in Item Workbench — add parameter row(s) manually with Result.",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = t.warningInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
         QualityParameterRowsEditor(
             rows = paramRows,
             gaugeOptions = gaugeOptions,
             multiSample = false,
-            onChange = { paramRows = it }
+            blankDefaultResult = !hasWorkbenchParams,
+            onChange = { paramRows = it; errorText = null }
         )
         ErpDropdownField("Overall Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it })
         ErpTextField(remarks, { remarks = it }, "Remark", singleLine = false, minLines = 2)
@@ -681,17 +695,14 @@ fun VendorInspectionDialog(
     var result by remember(editing?.id) { mutableStateOf(editing?.result?.ifBlank { "PASS" } ?: "PASS") }
     var remarks by remember(editing?.id) { mutableStateOf(editing?.remarks.orEmpty()) }
     var errorText by remember(editing?.id) { mutableStateOf<String?>(null) }
+    val workbenchData = remember(refProduct, itemsList, bomDefinitions) {
+        ItemWorkbenchCatalog.resolveWorkbench(refProduct, itemsList, bomDefinitions)
+    }
+    val hasWorkbenchParams = workbenchData?.inspectionParams?.isNotEmpty() == true
     var paramRows by remember(editing?.id, refProduct, refProcess, itemsList, bomDefinitions) {
         val existingParams = initDet?.parameters.orEmpty()
-        val wb = ItemWorkbenchCatalog.resolveWorkbench(refProduct, itemsList, bomDefinitions)
-        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(wb?.inspectionParams.orEmpty(), refProcess)
-        mutableStateOf(
-            existingParams.ifEmpty {
-                wbRows.ifEmpty {
-                    listOf(QcParameterRow(parameter = "Dimension Check", specification = "As per Drg", result = "OK"))
-                }
-            }
-        )
+        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(workbenchData?.inspectionParams.orEmpty(), refProcess)
+        mutableStateOf(existingParams.ifEmpty { wbRows })
     }
     val gaugeOptions = remember(gauges) { gauges.map { SearchableOption(it.name, it.name, it.code) } }
 
@@ -716,6 +727,14 @@ fun VendorInspectionDialog(
             )
             if (!check.valid) {
                 errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            if (!hasWorkbenchParams && paramRows.none { it.parameter.isNotBlank() && it.result.isNotBlank() }) {
+                errorText = "Inspection parameters are Not defined in Item Workbench — enter at least 1 manual parameter with Result."
+                return@ErpFormDialog
+            }
+            if (paramRows.any { it.parameter.isNotBlank() && it.result.isBlank() }) {
+                errorText = "Select Result (OK / NOT OK / DEV) for every parameter row."
                 return@ErpFormDialog
             }
             val det = (initDet ?: QualityDetails()).copy(
@@ -769,7 +788,17 @@ fun VendorInspectionDialog(
             ErpTextField(acceptedQtyText, { acceptedQtyText = it; errorText = null }, "Accepted Qty *", modifier = Modifier.weight(1f))
             ErpTextField(rejectedQtyText, { rejectedQtyText = it; errorText = null }, "Rejected Qty", modifier = Modifier.weight(1f))
         }
-        QualityParameterRowsEditor(rows = paramRows, gaugeOptions = gaugeOptions, multiSample = true, onChange = { paramRows = it })
+        if (!hasWorkbenchParams) {
+            Surface(shape = RoundedCornerShape(6.dp), color = t.warningBg, border = BorderStroke(1.dp, t.warningBorder), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Inspection Parameters: Not defined in Item Workbench — add parameter row(s) manually with Result.",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = t.warningInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+        QualityParameterRowsEditor(rows = paramRows, gaugeOptions = gaugeOptions, multiSample = true, blankDefaultResult = !hasWorkbenchParams, onChange = { paramRows = it; errorText = null })
         ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it })
         ErpTextField(remarks, { remarks = it }, "Remark", singleLine = false, minLines = 2)
     }
@@ -811,17 +840,14 @@ fun PdiInspectionDialog(
     var rejectedQtyText by remember(editing?.id) { mutableStateOf(editing?.rejectedQty?.toString() ?: "0") }
     var result by remember(editing?.id) { mutableStateOf(editing?.result?.ifBlank { "PASS" } ?: "PASS") }
     var remarks by remember(editing?.id) { mutableStateOf(editing?.remarks.orEmpty()) }
+    val workbenchData = remember(itemName, itemsList, bomDefinitions) {
+        ItemWorkbenchCatalog.resolveWorkbench(itemName, itemsList, bomDefinitions)
+    }
+    val hasWorkbenchParams = workbenchData?.inspectionParams?.isNotEmpty() == true
     var paramRows by remember(editing?.id, itemName, itemsList, bomDefinitions) {
         val existingParams = initDet?.parameters.orEmpty()
-        val wb = ItemWorkbenchCatalog.resolveWorkbench(itemName, itemsList, bomDefinitions)
-        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(wb?.inspectionParams.orEmpty())
-        mutableStateOf(
-            existingParams.ifEmpty {
-                wbRows.ifEmpty {
-                    listOf(QcParameterRow(parameter = "End-to-End / Visual", specification = "ASME B16.10", result = "OK"))
-                }
-            }
-        )
+        val wbRows = ItemWorkbenchCatalog.toQcParameterRows(workbenchData?.inspectionParams.orEmpty())
+        mutableStateOf(existingParams.ifEmpty { wbRows })
     }
     var errorText by remember(editing?.id) { mutableStateOf<String?>(null) }
 
@@ -866,6 +892,14 @@ fun PdiInspectionDialog(
             )
             if (!check.valid) {
                 errorText = check.errors.first()
+                return@ErpFormDialog
+            }
+            if (!hasWorkbenchParams && paramRows.none { it.parameter.isNotBlank() && it.result.isNotBlank() }) {
+                errorText = "Inspection parameters are Not defined in Item Workbench — enter at least 1 manual parameter with Result."
+                return@ErpFormDialog
+            }
+            if (paramRows.any { it.parameter.isNotBlank() && it.result.isBlank() }) {
+                errorText = "Select Result (OK / NOT OK / DEV) for every parameter row."
                 return@ErpFormDialog
             }
             val det = (initDet ?: QualityDetails()).copy(
@@ -928,7 +962,17 @@ fun PdiInspectionDialog(
             ErpTextField(clearedQtyText, { clearedQtyText = it; errorText = null }, "Cleared Qty *", modifier = Modifier.weight(1f))
             ErpTextField(rejectedQtyText, { rejectedQtyText = it; errorText = null }, "Rejected Qty", modifier = Modifier.weight(1f))
         }
-        QualityParameterRowsEditor(rows = paramRows, gaugeOptions = gaugeOptions, multiSample = true, onChange = { paramRows = it })
+        if (!hasWorkbenchParams) {
+            Surface(shape = RoundedCornerShape(6.dp), color = t.warningBg, border = BorderStroke(1.dp, t.warningBorder), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Inspection Parameters: Not defined in Item Workbench — add parameter row(s) manually with Result.",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = t.warningInk,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+        QualityParameterRowsEditor(rows = paramRows, gaugeOptions = gaugeOptions, multiSample = true, blankDefaultResult = !hasWorkbenchParams, onChange = { paramRows = it; errorText = null })
         ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it })
         ErpTextField(remarks, { remarks = it }, "Remark", singleLine = false, minLines = 2)
     }
@@ -1328,6 +1372,7 @@ private fun QualityParameterRowsEditor(
     rows: List<QcParameterRow>,
     gaugeOptions: List<SearchableOption>,
     multiSample: Boolean,
+    blankDefaultResult: Boolean = false,
     onChange: (List<QcParameterRow>) -> Unit
 ) {
     val t = LocalGvplTheme.current
@@ -1339,12 +1384,19 @@ private fun QualityParameterRowsEditor(
         ) {
             Text("Dimensional Parameters (${rows.size})", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
             OutlinedButton(
-                onClick = { onChange(rows + QcParameterRow(result = "OK")) }
+                onClick = { onChange(rows + QcParameterRow(result = if (blankDefaultResult) "" else "OK")) }
             ) {
                 Icon(GvplIcons.Plus, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(4.dp))
                 Text("Add Row")
             }
+        }
+        if (rows.isEmpty()) {
+            Text(
+                "Tap \"Add Row\" to log bore, OD, length, thread gauge, or pressure checks.",
+                style = MaterialTheme.typography.bodySmall,
+                color = t.textSecondary
+            )
         }
         rows.forEachIndexed { idx, row ->
             Surface(
@@ -1360,7 +1412,7 @@ private fun QualityParameterRowsEditor(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Param #${idx + 1}", style = MonoCodeStyle, color = t.accentPrimary)
-                        if (rows.size > 1) {
+                        if (rows.size > 1 || blankDefaultResult) {
                             IconButton(onClick = { onChange(rows.filterIndexed { i, _ -> i != idx }) }) {
                                 Icon(GvplIcons.TrashDelete, contentDescription = "Remove row", tint = t.dangerInk, modifier = Modifier.size(16.dp))
                             }
@@ -1373,7 +1425,7 @@ private fun QualityParameterRowsEditor(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ErpTextField(row.tolMin, { v -> onChange(rows.mapIndexed { i, r -> if (i == idx) r.copy(tolMin = v) else r }) }, "Tol Min", modifier = Modifier.weight(1f))
                         ErpTextField(row.tolMax, { v -> onChange(rows.mapIndexed { i, r -> if (i == idx) r.copy(tolMax = v) else r }) }, "Tol Max", modifier = Modifier.weight(1f))
-                        ErpDropdownField("Result", row.result, listOf("OK", "NOT OK"), { v -> onChange(rows.mapIndexed { i, r -> if (i == idx) r.copy(result = v) else r }) }, modifier = Modifier.weight(1f))
+                        ErpDropdownField("Result", row.result, listOf("OK", "NOT OK", "DEV"), { v -> onChange(rows.mapIndexed { i, r -> if (i == idx) r.copy(result = v) else r }) }, modifier = Modifier.weight(1f))
                     }
                     ErpSearchableDropdownField(
                         label = "Instrument / Gauge",

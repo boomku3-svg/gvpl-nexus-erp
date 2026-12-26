@@ -534,11 +534,13 @@ export function collectionToModuleKey(collectionName: string): string {
     case 'purchase_orders':
       return 'Purchase';
     case 'store_transactions':
+    case 'gate_and_audit_records':
       return 'Store';
     case 'prcs':
     case 'process_logs':
     case 'outsource_challans':
     case 'shift_attendance':
+    case 'tooling_assets':
       return 'Production';
     case 'machine_downtime':
       return 'Maintenance';

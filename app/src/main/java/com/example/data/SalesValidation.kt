@@ -223,14 +223,22 @@ object SalesValidation {
 
         // Block duplicate conversions from the same source enquiry / quotation
         val srcId = doc.sourceDocId.trim()
-        if (!isEdit && srcId.isNotBlank() && (docType == "QUOTATION" || docType == "SALES_ORDER")) {
+        val srcNo = doc.sourceDocNo.trim()
+        val normSrcNo = normKey(srcNo)
+        if (!isEdit && ((docType == "QUOTATION" && srcId.isNotBlank()) ||
+                (docType == "SALES_ORDER" && (srcId.isNotBlank() || normSrcNo.isNotBlank())))
+        ) {
             val existingDownstream = existingDocs.firstOrNull { ex ->
+                val sameId = srcId.isNotBlank() && ex.sourceDocId.trim() == srcId
+                val sameSourceQuotationNo = docType == "SALES_ORDER" &&
+                    normSrcNo.isNotBlank() &&
+                    normKey(ex.sourceDocNo) == normSrcNo
                 ex.id != doc.id &&
                     ex.docType.equals(docType, true) &&
-                    ex.sourceDocId.trim() == srcId &&
                     !ex.status.equals("CANCELLED", true) &&
                     !ex.status.equals("REGRETTED", true) &&
-                    !(docType == "QUOTATION" && docNo.isNotBlank() && normKey(ex.docNo) == normKey(docNo))
+                    !(docType == "QUOTATION" && docNo.isNotBlank() && normKey(ex.docNo) == normKey(docNo)) &&
+                    (sameId || sameSourceQuotationNo)
             }
             if (existingDownstream != null) {
                 val srcLabel = if (docType == "QUOTATION") "Enquiry" else "Quotation"
@@ -275,12 +283,16 @@ object SalesValidation {
         if (target == "QUOTATION" && sourceDoc.feasibleStatus.equals("NOT_FEASIBLE", true)) {
             errors += "Cannot convert Enquiry ${sourceDoc.docNo}: feasibility is marked NOT FEASIBLE."
         }
+        val normSourceNo = normKey(sourceDoc.docNo)
         val dup = existingDocs.firstOrNull { ex ->
+            val sameId = sourceDoc.id.isNotBlank() && ex.sourceDocId.trim() == sourceDoc.id.trim()
+            val sameSourceQuotationNo = target == "SALES_ORDER" &&
+                normSourceNo.isNotBlank() &&
+                normKey(ex.sourceDocNo) == normSourceNo
             ex.docType.equals(target, true) &&
-                ex.sourceDocId.trim() == sourceDoc.id.trim() &&
-                sourceDoc.id.isNotBlank() &&
                 !ex.status.equals("CANCELLED", true) &&
-                !ex.status.equals("REGRETTED", true)
+                !ex.status.equals("REGRETTED", true) &&
+                (sameId || sameSourceQuotationNo)
         }
         if (dup != null) {
             errors += "${sourceDoc.docNo} was already converted to ${dup.docNo}."

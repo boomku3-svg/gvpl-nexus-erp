@@ -305,22 +305,34 @@ object StoreValidation {
         return null
     }
 
-    fun validateIssueItemType(txnType: String, item: ItemRecord?): String? {
+    fun validateIssueItemType(
+        txnType: String,
+        item: ItemRecord?,
+        prcRequiredMaterialNames: Set<String> = emptySet()
+    ): String? {
         if (item == null) return null
         val normalizedType = txnType.trim().uppercase()
         if (normalizedType !in setOf("RM_ISSUE", "TOOL_ISSUE")) return null
         if (item.itemType == "FINISH_GOODS") {
             return "Cannot issue Finished Goods via RM/Tool Issue."
         }
-        val allowedTypes = if (normalizedType == "TOOL_ISSUE") setOf("CONSUMABLE") else setOf("RAW_MATERIAL", "SEMI_FINISH")
-        if (item.itemType !in allowedTypes) {
-            return if (normalizedType == "TOOL_ISSUE") {
-                "Tool Issue allows only Consumable items (\"${item.itemName}\" is ${item.itemType.replace('_', ' ')})."
-            } else {
-                "RM/SF Issue allows only Raw Material and Semi-Finish items (\"${item.itemName}\" is ${item.itemType.replace('_', ' ')})."
+        if (normalizedType == "TOOL_ISSUE") {
+            if (item.itemType != "CONSUMABLE") {
+                return "Tool Issue allows only Consumable items (\"${item.itemName}\" is ${item.itemType.replace('_', ' ')})."
             }
+            return null
         }
-        return null
+        val itemKey = norm(item.itemName)
+        val inPrcBom = itemKey.isNotBlank() && prcRequiredMaterialNames.any { norm(it) == itemKey }
+        if (item.itemType in setOf("RAW_MATERIAL", "SEMI_FINISH", "PACKING_MATERIAL") ||
+            (item.itemType == "CONSUMABLE" && inPrcBom)
+        ) {
+            return null
+        }
+        if (item.itemType == "CONSUMABLE") {
+            return "Consumable \"${item.itemName}\" can be issued via RM Issue only when it is in the selected PRC's Required Materials (otherwise use Tool Issue)."
+        }
+        return "RM/SF Issue allows Raw Material, Semi-Finish, Packing Material, or PRC BOM Consumable items (\"${item.itemName}\" is ${item.itemType.replace('_', ' ')})."
     }
 
     fun validateStoreStockIssue(

@@ -8,6 +8,7 @@ import {
   validateGateAuditScrapInput,
   validateGrnAgainstPoStrict,
   validateOpeningStockInput,
+  validateIssueItemType,
   validateStockVerificationInput,
   validateStoreGrnInput,
   validateStoreLocationInput,
@@ -480,4 +481,37 @@ test('validates Store locations, returns, PRs, Opening Stock, verifications, Gat
   assert.equal(nonAdminCaps.canApproveStockAdjustment, false);
   assert.equal(nonAdminCaps.canOverrideCompletedInspection, false);
   assert.equal(nonAdminCaps.canLoadStoreDefaults, false);
+});
+
+test('validateIssueItemType allows PACKING_MATERIAL and PRC BOM CONSUMABLE for RM_ISSUE while blocking FINISH_GOODS', () => {
+  const rm = makeItem({ id: 'i_rm', itemType: 'RAW_MATERIAL', itemName: 'SS 316 Bar' });
+  const sf = makeItem({ id: 'i_sf', itemType: 'SEMI_FINISH', itemName: 'Machined Bonnet' });
+  const pkg = makeItem({ id: 'i_pk', itemType: 'PACKING_MATERIAL', itemName: 'Export Plywood Box' });
+  const cons = makeItem({ id: 'i_cn', itemType: 'CONSUMABLE', itemName: 'Carbide Insert' });
+  const bomCons = makeItem({ id: 'i_bc', itemType: 'CONSUMABLE', itemName: 'PTFE Gland Packing' });
+  const fg = makeItem({ id: 'i_fg', itemType: 'FINISH_GOODS', itemName: '15MM Gate Valve' });
+  const prcRequiredMaterialNames = new Set(['ss 316 bar', 'ptfe gland packing']);
+
+  assert.equal(validateIssueItemType({ txnType: 'RM_ISSUE', item: rm, prcRequiredMaterialNames }), null);
+  assert.equal(validateIssueItemType({ txnType: 'RM_ISSUE', item: sf, prcRequiredMaterialNames }), null);
+  assert.equal(validateIssueItemType({ txnType: 'RM_ISSUE', item: pkg, prcRequiredMaterialNames }), null);
+  assert.equal(validateIssueItemType({ txnType: 'RM_ISSUE', item: bomCons, prcRequiredMaterialNames }), null);
+  assert.match(
+    validateIssueItemType({ txnType: 'RM_ISSUE', item: cons, prcRequiredMaterialNames }) || '',
+    /Required Materials/
+  );
+  assert.match(
+    validateIssueItemType({ txnType: 'RM_ISSUE', item: fg, prcRequiredMaterialNames }) || '',
+    /Finished Goods/
+  );
+
+  assert.equal(validateIssueItemType({ txnType: 'TOOL_ISSUE', item: cons, prcRequiredMaterialNames }), null);
+  assert.match(
+    validateIssueItemType({ txnType: 'TOOL_ISSUE', item: rm, prcRequiredMaterialNames }) || '',
+    /Consumable/
+  );
+  assert.match(
+    validateIssueItemType({ txnType: 'TOOL_ISSUE', item: pkg, prcRequiredMaterialNames }) || '',
+    /Consumable/
+  );
 });

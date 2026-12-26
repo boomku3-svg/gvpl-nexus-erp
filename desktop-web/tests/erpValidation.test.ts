@@ -10,9 +10,11 @@ import {
   validateBreakdownWithinLimit,
   validateDeliveryChallanAgainstSo,
   validateGrnAgainstPo,
+  validatePayloadFieldSizes,
   validateSingleQtyWithinCap,
 } from '../src/lib/erpValidation';
 import { computeMrpRows, computeOrderDemandRows } from '../src/data/productionCatalog';
+import { serializePurchaseLineItems } from '../src/data/purchaseCatalog';
 import { computeExpectedItemCounters, computeExpectedStockByItem } from '../src/lib/itemCountersSync';
 import { scanErpHealth } from '../src/lib/erpDiagnostics';
 import { effectiveQcModule } from '../src/lib/qualityHelpers';
@@ -766,6 +768,39 @@ test('MRP sums direct Open SO demand and exploded BOM child demand additively wi
 
   // Canonical Sales Order total recomputes 200 * 8 = 1600 + 18% GST (288) = 1888.00 (never stale 2000.00)
   assert.equal(computeSalesDocTotals(salesDocs[0]).netAmount, 1888);
+});
+
+test('JSON serializers preserve valid JSON and validatePayloadFieldSizes rejects oversized JSON or images cleanly', () => {
+  const hugeLines = Array.from({ length: 250 }, (_, idx) => ({
+    id: `ln_${idx + 1}`,
+    itemCode: `RM-${idx + 1}`,
+    itemType: 'Raw Material',
+    itemName: `Custom Stainless Steel Valve Body Component Number ${idx + 1}`,
+    hsnCode: '8481',
+    materialGrade: 'CF8M',
+    uom: 'NOS',
+    qty: 10,
+    receiveQty: 0,
+    rate: 250,
+    discountPercent: 0,
+    gstPercent: 18,
+    deliveryDate: '2026-07-01',
+    remark: 'Material heat certification required per EN 10204 3.1 batch',
+  }));
+  const fullJson = serializePurchaseLineItems(hugeLines);
+  assert.ok(fullJson.length > 16000);
+  assert.doesNotThrow(() => JSON.parse(fullJson));
+
+  const poErr = validatePayloadFieldSizes('purchase_orders', { lineItemsText: fullJson });
+  assert.ok(poErr && /too large/i.test(poErr));
+
+  const prcErr = validatePayloadFieldSizes('prcs', { requiredMaterialsJson: 'x'.repeat(24001) });
+  assert.ok(prcErr && /too large/i.test(prcErr));
+
+  const qaErr = validatePayloadFieldSizes('qa_compliance_records', {
+    photoProofDataUrl: 'data:image/jpeg;base64,' + 'A'.repeat(150000),
+  });
+  assert.ok(qaErr && /too large/i.test(qaErr));
 });
 
 

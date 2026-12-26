@@ -296,6 +296,9 @@ object QualityValidation {
                 }
             }
         }
+        if (rec.photoProofDataUrl.length > 150000) {
+            errors += "Attached photo/proof is too large (${rec.photoProofDataUrl.length} chars, max 150000). Compress or upload to Drive instead; record was not saved."
+        }
         return QualityValidationResult(valid = errors.isEmpty(), errors = errors)
     }
 

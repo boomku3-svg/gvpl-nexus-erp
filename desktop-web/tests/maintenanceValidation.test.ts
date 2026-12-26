@@ -23,6 +23,7 @@ import {
   type MaintenanceSpareItem,
 } from '../src/lib/maintenanceHelpers';
 import { collectionToModuleKey } from '../src/data/userMasterCatalog';
+import { findMatchingOpenGaugePlan } from '../src/lib/gaugeMaintenanceSync';
 import type {
   ConfigMasterRecord,
   ItemRecord,
@@ -470,4 +471,38 @@ test('Spares batch & Quick Issue enforce Store/Purchase RBAC, positive stock, du
     [bearing]
   );
   assert.equal(cost, 1260);
+});
+
+test('gauge maintenance plan matching uses exact gauge code equality (G1 never matches G10)', () => {
+  const g10Activity = makeDowntime({
+    id: 'pm_g10',
+    logNo: 'PM/26-27/010',
+    recordType: 'PM_PLAN',
+    workflowStage: 'PLANNED',
+    status: 'OPEN',
+    activityName: 'Gauge Calibration: G10',
+    linkedGaugeCode: '',
+  });
+  const g10Linked = makeDowntime({
+    id: 'pm_g10_f',
+    logNo: 'PM/26-27/011',
+    recordType: 'PM_PLAN',
+    workflowStage: 'PLANNED',
+    status: 'OPEN',
+    activityName: 'Routine Calibration',
+    linkedGaugeCode: 'G10',
+  });
+  const g1Activity = makeDowntime({
+    id: 'pm_g1',
+    logNo: 'PM/26-27/001',
+    recordType: 'PM_PLAN',
+    workflowStage: 'PLANNED',
+    status: 'OPEN',
+    activityName: 'Gauge Calibration: G1',
+    linkedGaugeCode: '',
+  });
+
+  assert.equal(findMatchingOpenGaugePlan([g10Activity, g10Linked], 'G1'), undefined);
+  assert.equal(findMatchingOpenGaugePlan([g10Activity], 'g10')?.id, 'pm_g10');
+  assert.equal(findMatchingOpenGaugePlan([g10Activity, g1Activity], 'G1')?.id, 'pm_g1');
 });

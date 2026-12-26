@@ -2266,6 +2266,9 @@ class ErpRepository(
             if (docId.isNullOrBlank()) {
                 val docRef = col.document()
                 val payload = createPayload(uid, members)
+                ErpValidation.validatePayloadFieldSizes(collectionName, payload)?.let { sizeErr ->
+                    return Result.failure(IllegalArgumentException(sizeErr))
+                }
                 docRef.set(payload).await()
                 scheduleGlobalRollupCounter(uid, members, collectionName, 1L)
                 if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
@@ -2282,11 +2285,18 @@ class ErpRepository(
                         put("memberUids", members)
                         put("updatedAt", FieldValue.serverTimestamp())
                     }
+                    ErpValidation.validatePayloadFieldSizes(collectionName, safeUpdate)?.let { sizeErr ->
+                        return Result.failure(IllegalArgumentException(sizeErr))
+                    }
                     try {
                         docRef.update(safeUpdate).await()
                     } catch (e: FirebaseFirestoreException) {
                         if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
-                            docRef.set(createPayload(uid, members)).await()
+                            val fallbackPayload = createPayload(uid, members)
+                            ErpValidation.validatePayloadFieldSizes(collectionName, fallbackPayload)?.let { sizeErr ->
+                                return Result.failure(IllegalArgumentException(sizeErr))
+                            }
+                            docRef.set(fallbackPayload).await()
                             scheduleGlobalRollupCounter(uid, members, collectionName, 1L)
                         } else {
                             throw e
@@ -2309,12 +2319,18 @@ class ErpRepository(
                             put("memberUids", members)
                             put("updatedAt", FieldValue.serverTimestamp())
                         }
+                        ErpValidation.validatePayloadFieldSizes(collectionName, patch)?.let { sizeErr ->
+                            return Result.failure(IllegalArgumentException(sizeErr))
+                        }
                         docRef.update(patch).await()
                         if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
                             _savedDocumentEvents.tryEmit(Triple(collectionName, docId, patch))
                         }
                     } else {
                         val createdPayload = createPayload(uid, members)
+                        ErpValidation.validatePayloadFieldSizes(collectionName, createdPayload)?.let { sizeErr ->
+                            return Result.failure(IllegalArgumentException(sizeErr))
+                        }
                         docRef.set(createdPayload).await()
                         scheduleGlobalRollupCounter(uid, members, collectionName, 1L)
                         if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {
@@ -2347,6 +2363,9 @@ class ErpRepository(
                 remove("createdBy")
                 put("memberUids", members)
                 put("updatedAt", FieldValue.serverTimestamp())
+            }
+            ErpValidation.validatePayloadFieldSizes(collectionName, safeUpdate)?.let { sizeErr ->
+                return Result.failure(IllegalArgumentException(sizeErr))
             }
             workspaceRef.collection(collectionName).document(docId).update(safeUpdate).await()
             if (collectionName != UniversalStorageEngine.COLLECTION_STORAGE_CONFIG && collectionName != "audit_logs") {

@@ -1200,25 +1200,31 @@ export function compressImageFileToDataUrl(file: File, maxDimensionPx = 560, qua
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image format.'));
       img.onload = () => {
-        const scale = Math.min(1, maxDimensionPx / Math.max(img.width, img.height, 1));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return reject(new Error('Canvas unavailable.'));
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        let url = canvas.toDataURL('image/jpeg', quality);
-        if (url.length > 145000) {
-          url = canvas.toDataURL('image/jpeg', 0.5);
+        let dim = maxDimensionPx;
+        for (let pass = 0; pass < 3; pass++) {
+          const scale = Math.min(1, dim / Math.max(img.width, img.height, 1));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return reject(new Error('Canvas unavailable.'));
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          let q = pass === 0 ? quality : Math.max(0.35, quality - pass * 0.18);
+          let url = canvas.toDataURL('image/jpeg', q);
+          while (url.length > 145000 && q > 0.3) {
+            q -= 0.12;
+            url = canvas.toDataURL('image/jpeg', q);
+          }
+          if (url.length <= 148000) {
+            return resolve(url);
+          }
+          dim = Math.max(200, Math.round(dim * 0.65));
         }
-        if (url.length > 148000) {
-          return reject(new Error('Image too large even after compression. Please pick a smaller photo.'));
-        }
-        resolve(url);
+        return reject(new Error('Image too large even after compression. Please pick a smaller photo.'));
       };
       img.src = String(reader.result || '');
     };

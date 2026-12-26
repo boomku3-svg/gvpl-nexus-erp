@@ -72,8 +72,8 @@ fun ValveBomSectionContent(
     val extras = LocalGvplTheme.current
     val boms by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
-    val prcs by viewModel.prcs.collectAsStateWithLifecycle()
-    val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
+    val prcs by viewModel.allPrcs.collectAsStateWithLifecycle()
+    val storeTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
 
     var editingBom by remember { mutableStateOf<BomDefinitionRecord?>(null) }
     var showCreateBom by remember { mutableStateOf(false) }
@@ -504,7 +504,7 @@ private fun BomPrcExplosionDialog(
                 enabled = eval.canIssue && selectedPrc != null,
                 onClick = { selectedPrc?.let(onIssueStoreRm) }
             ) {
-                Text(if (eval.alreadyIssuedCount > 0) "Re-Issue RM Anyway" else "Confirm & Issue RM")
+                Text(if (eval.alreadyIssuedCount > 0) "Issue Remaining RM" else "Confirm & Issue RM")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }

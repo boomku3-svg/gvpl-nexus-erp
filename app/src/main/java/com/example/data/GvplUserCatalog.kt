@@ -619,7 +619,7 @@ object GvplUserCatalog {
         "parties" -> "Account Master"
         "items", "bom_definitions" -> "Item Master"
         "purchase_orders", "vendor_rates" -> "Purchase"
-        "store_transactions" -> "Store"
+        "store_transactions", "gate_and_audit_records" -> "Store"
         "prcs", "process_logs", "outsource_challans", "shift_attendance", "tooling_assets" -> "Production"
         "machine_downtime" -> "Maintenance"
         "qc_records", "qa_compliance_records", "valve_serials", "capa_records", "ibr_mtcs", "ibr_logs", "ibr_moves", "ibr_orders" -> "Quality & NDT"

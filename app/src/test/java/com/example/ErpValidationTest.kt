@@ -19,7 +19,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class ErpValidationTest {
 
     @Test
@@ -215,5 +220,33 @@ class ErpValidationTest {
         assertNotNull(drift)
         assertTrue(drift!!.autoFixable)
         assertEquals(0.0, drift.patches.first().fields["stockQty"] as Double, 0.001)
+    }
+
+    @Test
+    fun payloadSizeGuardRejectsOversizedJsonAndImagesWithoutTruncating() {
+        val hugeLines = (1..250).map { idx ->
+            PurchaseLineItem(
+                id = "ln_$idx",
+                itemName = "Custom Stainless Steel Valve Body Component Number $idx",
+                qty = 10.0,
+                rate = 250.0,
+                remark = "Material heat certification required per EN 10204 3.1 batch"
+            )
+        }
+        val fullJson = com.example.data.GvplPurchaseCatalog.serializePurchaseLineItems(hugeLines)
+        assertTrue(fullJson.length > 16000)
+        assertTrue(fullJson.endsWith("]"))
+
+        val poErr = ErpValidation.validatePayloadFieldSizes("purchase_orders", mapOf("lineItemsText" to fullJson))
+        assertNotNull(poErr)
+        assertTrue(poErr!!.contains("too large", ignoreCase = true))
+
+        val prcErr = ErpValidation.validatePayloadFieldSizes("prcs", mapOf("requiredMaterialsJson" to "a".repeat(24001)))
+        assertNotNull(prcErr)
+        assertTrue(prcErr!!.contains("too large", ignoreCase = true))
+
+        val qaErr = ErpValidation.validatePayloadFieldSizes("qa_compliance_records", mapOf("photoProofDataUrl" to "data:image/jpeg;base64," + "A".repeat(150000)))
+        assertNotNull(qaErr)
+        assertTrue(qaErr!!.contains("too large", ignoreCase = true))
     }
 }

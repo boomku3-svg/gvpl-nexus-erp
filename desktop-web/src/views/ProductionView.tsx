@@ -597,7 +597,8 @@ export const ProductionView: React.FC = () => {
         nextStage: qrNextStage,
       });
       const nextStageValue = counters.currentStage;
-      const isMovingToFir = qrTab === 'MOVEMENT' && safeLower(nextStageValue) === 'final inspection' && acc > 0;
+      const movedTargetStage = qrTab === 'MOVEMENT' && qrNextStage.trim() ? qrNextStage.trim() : nextStageValue;
+      const isMovingToFir = qrTab === 'MOVEMENT' && safeLower(movedTargetStage) === 'final inspection' && acc > 0;
 
       await saveRecord(
         FIRESTORE_COLLECTIONS.PROCESS_LOGS,
@@ -609,7 +610,7 @@ export const ProductionView: React.FC = () => {
           batchNo: activeQrPrc.batchNo || '',
           stageName: qrStage,
           processFrom: activeQrPrc.currentStage,
-          nextStage: nextStageValue,
+          nextStage: movedTargetStage,
           actionType: qrTab,
           logDate: qrLogDate || todayIsoDate(),
           acceptedQty: acc,

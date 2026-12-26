@@ -433,4 +433,38 @@ class MaintenanceValidationTest {
         val linkedPlan = blankPlan.copy(linkedGaugeCode = "  PG-104  ")
         assertEquals("PG-104", linkedPlan.toCreateMap("u1", emptyList())["linkedGaugeCode"])
     }
+
+    @Test
+    fun gaugeSyncExactMatchNeverMatchesG1ToG10() {
+        val g10ByActivity = makeDowntime(
+            id = "pm_g10",
+            logNo = "PM/26-27/010",
+            recordType = "PM_PLAN",
+            workflowStage = "PLANNED",
+            status = "OPEN",
+            activityName = "Gauge Calibration: G10"
+        )
+        val g10ByField = makeDowntime(
+            id = "pm_g10_f",
+            logNo = "PM/26-27/011",
+            recordType = "PM_PLAN",
+            workflowStage = "PLANNED",
+            status = "OPEN",
+            activityName = "Routine Gauge Calibration"
+        ).copy(linkedGaugeCode = "G10")
+        val g1ByActivity = makeDowntime(
+            id = "pm_g1",
+            logNo = "PM/26-27/001",
+            recordType = "PM_PLAN",
+            workflowStage = "PLANNED",
+            status = "OPEN",
+            activityName = "Gauge Calibration: G1"
+        )
+
+        assertNull(GvplMaintenanceCatalog.findMatchingOpenGaugePlan(listOf(g10ByActivity, g10ByField), "G1"))
+        val matchedG10 = GvplMaintenanceCatalog.findMatchingOpenGaugePlan(listOf(g10ByActivity), "g10")
+        assertEquals("pm_g10", matchedG10?.id)
+        val matchedG1 = GvplMaintenanceCatalog.findMatchingOpenGaugePlan(listOf(g10ByActivity, g1ByActivity), "G1")
+        assertEquals("pm_g1", matchedG1?.id)
+    }
 }

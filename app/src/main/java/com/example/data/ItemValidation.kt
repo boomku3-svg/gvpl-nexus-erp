@@ -412,18 +412,18 @@ object ItemValidation {
                 exploded = emptyList()
             )
         }
-        val exploded = Phase3Engines.explodeBomForPrc(bom, prc.qty, items)
+        val fullExploded = Phase3Engines.explodeBomForPrc(bom, prc.qty, items)
         if (bom.status.equals("OBSOLETE", ignoreCase = true)) {
             return BomIssueEvaluation(
                 canIssue = false,
                 hardError = "Cannot auto-issue from an OBSOLETE BOM (${bom.drawingNo} ${bom.drawingRev}).",
                 warnings = emptyList(),
                 alreadyIssuedCount = 0,
-                shortageLineCount = exploded.count { it.shortageQty > 0.0 },
-                exploded = exploded
+                shortageLineCount = fullExploded.count { it.shortageQty > 0.0 },
+                exploded = fullExploded
             )
         }
-        if (exploded.isEmpty()) {
+        if (fullExploded.isEmpty()) {
             return BomIssueEvaluation(
                 canIssue = false,
                 hardError = "No BOM components found for ${bom.drawingNo}.",
@@ -434,28 +434,82 @@ object ItemValidation {
             )
         }
 
+        val prcNoClean = prc.prcNo.trim()
+        val prcMatIssuedMap = mutableMapOf<String, Double>()
+        ProductionCatalog.parsePrcRequiredMaterials(prc.requiredMaterialsJson).forEach { m ->
+            val k = m.itemName.trim().lowercase()
+            if (k.isNotBlank()) {
+                prcMatIssuedMap[k] = (prcMatIssuedMap[k] ?: 0.0) + max(0.0, m.issuedQty)
+            }
+        }
+        val txnIssuedMap = mutableMapOf<String, Double>()
+        storeTxns.filter {
+            it.txnType.equals("RM_ISSUE", ignoreCase = true) &&
+                it.prcNo.trim().equals(prcNoClean, ignoreCase = true)
+        }.forEach { t ->
+            val k = t.itemName.trim().lowercase()
+            if (k.isNotBlank()) {
+                val netIssued = max(0.0, t.qty - t.returnQty)
+                txnIssuedMap[k] = (txnIssuedMap[k] ?: 0.0) + netIssued
+            }
+        }
+
+        val exploded = fullExploded.map { row ->
+            val key = row.line.partName.trim().lowercase()
+            val alreadyIssued = max(prcMatIssuedMap[key] ?: 0.0, txnIssuedMap[key] ?: 0.0)
+            val remainingReq = kotlin.math.round(max(0.0, row.requiredQty - alreadyIssued) * 1000.0) / 1000.0
+            val shortage = kotlin.math.round(max(0.0, remainingReq - row.availableStock) * 1000.0) / 1000.0
+            row.copy(
+                requiredQty = remainingReq,
+                shortageQty = shortage
+            )
+        }
+
         val warnings = mutableListOf<String>()
         val alreadyIssuedCount = storeTxns.count {
             it.txnType.equals("RM_ISSUE", ignoreCase = true) &&
-                it.prcNo.trim().equals(prc.prcNo.trim(), ignoreCase = true) &&
+                it.prcNo.trim().equals(prcNoClean, ignoreCase = true) &&
                 it.remark.contains(bom.drawingNo.trim(), ignoreCase = true)
         }
-        if (alreadyIssuedCount > 0) {
-            warnings += "$alreadyIssuedCount RM_ISSUE entry/entries already recorded for ${prc.prcNo} using ${bom.drawingNo}."
-        }
-        val shortageLineCount = exploded.count { it.shortageQty > 0.0 }
-        if (shortageLineCount > 0) {
-            warnings += "$shortageLineCount component(s) are short of available Store stock."
+        if (alreadyIssuedCount > 0 || prcMatIssuedMap.values.any { it > 0.001 }) {
+            warnings += "Previous RM_ISSUE qty for ${prc.prcNo} was subtracted; showing remaining balance only."
         }
         if (bom.status.equals("DRAFT", ignoreCase = true)) {
             warnings += "This BOM is still marked DRAFT — confirm before issuing material."
         }
+
+        val totalRemaining = exploded.sumOf { it.requiredQty }
+        if (totalRemaining <= 0.001) {
+            return BomIssueEvaluation(
+                canIssue = false,
+                hardError = "All BOM components are already fully issued for ${prc.prcNo}.",
+                warnings = warnings,
+                alreadyIssuedCount = max(alreadyIssuedCount, 1),
+                shortageLineCount = 0,
+                exploded = exploded
+            )
+        }
+
+        val shortRows = exploded.filter { it.requiredQty > 0.001 && it.shortageQty > 0.001 }
+        val shortageLineCount = shortRows.size
+        if (shortageLineCount > 0) {
+            val preview = shortRows.take(3).joinToString(", ") { "${it.line.partName} (short ${it.shortageQty} ${it.line.uom})" }
+            return BomIssueEvaluation(
+                canIssue = false,
+                hardError = "Insufficient Store stock for $preview. Add GRN or Opening Stock before BOM issue.",
+                warnings = warnings,
+                alreadyIssuedCount = alreadyIssuedCount,
+                shortageLineCount = shortageLineCount,
+                exploded = exploded
+            )
+        }
+
         return BomIssueEvaluation(
             canIssue = true,
             hardError = null,
             warnings = warnings,
             alreadyIssuedCount = alreadyIssuedCount,
-            shortageLineCount = shortageLineCount,
+            shortageLineCount = 0,
             exploded = exploded
         )
     }

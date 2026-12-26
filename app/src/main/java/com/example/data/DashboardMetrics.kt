@@ -212,7 +212,8 @@ object DashboardMetrics {
         financeVouchers: List<FinanceVoucherRecord>,
         shiftAttendance: List<ShiftAttendanceRecord>,
         machineDowntime: List<MachineDowntimeRecord>,
-        todayIso: String = todayIso()
+        todayIso: String = todayIso(),
+        bomDefinitions: List<BomDefinitionRecord> = emptyList()
     ): DashboardMetricsSnapshot {
         val totalPrcs = prcs.size
         val activePrcs = prcs.count { it.status.uppercase() in ACTIVE_PRC_STATUSES }
@@ -252,7 +253,8 @@ object DashboardMetrics {
             purchaseDocs = purchaseDocs,
             storeTxns = storeTxns,
             salesDocs = allSalesDocs,
-            dispatches = allDispatches
+            dispatches = allDispatches,
+            bomDefinitions = bomDefinitions
         )
         val mrpShortageCount = mrpRows.count { it.netShortage > 0.0 }
 

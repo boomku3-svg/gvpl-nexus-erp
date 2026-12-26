@@ -31,6 +31,7 @@ import {
   getPendingStoreReturnQty,
   isPoEligibleForGrn,
   parseStrictStoreDateMillis,
+  validateIssueItemType,
   validateStoreGrnInput,
   validateStoreReturnInput,
   validateStoreStockIssue,
@@ -749,9 +750,9 @@ export const StoreIssueFormModal: React.FC<{
     const firstPending =
       initialMats.find((m) => m.requiredQty - m.issuedQty > 0.001) || initialMats[0] || null;
     const initQtyNum = firstPending
-      ? Math.max(1, Number((firstPending.requiredQty - firstPending.issuedQty).toFixed(3)))
+      ? Math.max(0, Number((firstPending.requiredQty - firstPending.issuedQty).toFixed(3)))
       : 0;
-    const initBatchMap = firstPending ? allocateFifoForItem(firstPending.itemName, initQtyNum) : {};
+    const initBatchMap = firstPending && initQtyNum > 0 ? allocateFifoForItem(firstPending.itemName, initQtyNum) : {};
     return {
       docNo: nextStoreDocNo(allStoreTxns, mode, financialYear),
       txnDate: todayIsoDate(),
@@ -852,14 +853,24 @@ export const StoreIssueFormModal: React.FC<{
     return Array.from(names.values()).sort((a, b) => a.label.localeCompare(b.label));
   }, [employees, members]);
 
+  const prcRequiredMaterialNames = useMemo(
+    () => new Set(prcBomLines.map((m) => m.itemName.trim().toLowerCase()).filter(Boolean)),
+    [prcBomLines]
+  );
+
   const eligibleItems = useMemo(
     () =>
-      items.filter((it) =>
-        mode === 'TOOL_ISSUE'
-          ? it.itemType === 'CONSUMABLE'
-          : it.itemType === 'RAW_MATERIAL' || it.itemType === 'SEMI_FINISH'
-      ),
-    [items, mode]
+      items.filter((it) => {
+        if (mode === 'TOOL_ISSUE') return it.itemType === 'CONSUMABLE';
+        if (it.itemType === 'RAW_MATERIAL' || it.itemType === 'SEMI_FINISH' || it.itemType === 'PACKING_MATERIAL') {
+          return true;
+        }
+        return (
+          it.itemType === 'CONSUMABLE' &&
+          prcRequiredMaterialNames.has(it.itemName.trim().toLowerCase())
+        );
+      }),
+    [items, mode, prcRequiredMaterialNames]
   );
 
   const batches = useMemo(
@@ -885,23 +896,15 @@ export const StoreIssueFormModal: React.FC<{
     const resolvedItem = matchedGrn?.itemName || matchedItemObj?.itemName || parsed.itemName;
     if (resolvedItem) {
       const resolvedMaster = items.find((it) => it.itemName.toLowerCase() === resolvedItem.trim().toLowerCase());
-      if (resolvedMaster) {
-        if (resolvedMaster.itemType === 'FINISH_GOODS') {
-          const msg = 'Cannot issue Finished Goods via RM/Tool Issue.';
-          setError(msg);
-          notify(msg, 'error');
-          return;
-        }
-        const allowed = mode === 'TOOL_ISSUE' ? ['CONSUMABLE'] : ['RAW_MATERIAL', 'SEMI_FINISH'];
-        if (!allowed.includes(resolvedMaster.itemType)) {
-          const msg =
-            mode === 'TOOL_ISSUE'
-              ? `Tool Issue allows only Consumable items ("${resolvedMaster.itemName}" is ${resolvedMaster.itemType.replace(/_/g, ' ')}).`
-              : `RM/SF Issue allows only Raw Material and Semi-Finish items ("${resolvedMaster.itemName}" is ${resolvedMaster.itemType.replace(/_/g, ' ')}).`;
-          setError(msg);
-          notify(msg, 'error');
-          return;
-        }
+      const typeErr = validateIssueItemType({
+        txnType: mode,
+        item: resolvedMaster,
+        prcRequiredMaterialNames,
+      });
+      if (typeErr) {
+        setError(typeErr);
+        notify(typeErr, 'error');
+        return;
       }
       setError(null);
       setItemName(resolvedItem);
@@ -949,41 +952,25 @@ export const StoreIssueFormModal: React.FC<{
         }
       }
     }
-    if (entries.length === 0 && manualQty.trim() !== '') {
+    if (batches.length === 0 && entries.length === 0 && manualQty.trim() !== '') {
       const mq = Number(manualQty);
       if (!Number.isFinite(mq) || mq < 0) {
         setError('Issue Qty cannot be negative.');
         return;
       }
       if (mq > 0) {
-        if (batches.length > 0) {
-          let rem = mq;
-          for (const b of batches) {
-            if (rem <= 0.0001) break;
-            const avail = Math.max(0, Number(b.stockQty) || 0);
-            if (avail <= 0.0001) continue;
-            const take = Math.min(avail, rem);
-            entries.push({ location: b.location, rack: b.rack, heatBatchNo: b.heatBatchNo, qty: Number(take.toFixed(3)) });
-            rem = Number((rem - take).toFixed(3));
-          }
-          if (rem > 0.001) {
-            const firstB = batches[0];
-            entries.push({
-              location: firstB.location || 'Main Store',
-              rack: firstB.rack || 'RM A-1',
-              heatBatchNo: manualBatch.trim() || firstB.heatBatchNo || 'GENERAL',
-              qty: rem,
-            });
-          }
-        } else {
-          entries.push({
-            location: 'Main Store',
-            rack: 'RM A-1',
-            heatBatchNo: manualBatch.trim() || 'GENERAL',
-            qty: mq,
-          });
-        }
+        entries.push({
+          location: 'Main Store',
+          rack: 'RM A-1',
+          heatBatchNo: manualBatch.trim() || 'GENERAL',
+          qty: mq,
+        });
       }
+    }
+    const totalIssueQty = entries.reduce((sum, e) => sum + e.qty, 0);
+    if (entries.length === 0 || totalIssueQty <= 0.0001) {
+      setError('Enter Issue Qty greater than 0.');
+      return;
     }
     const stockErr = validateStoreStockIssue({
       txnType: mode,
@@ -1009,20 +996,14 @@ export const StoreIssueFormModal: React.FC<{
       }
     }
     const matchItemCheck = items.find((i) => i.itemName.toLowerCase() === itemName.trim().toLowerCase());
-    if (matchItemCheck) {
-      if (matchItemCheck.itemType === 'FINISH_GOODS') {
-        setError('Cannot issue Finished Goods via RM/Tool Issue.');
-        return;
-      }
-      const allowedTypes = mode === 'TOOL_ISSUE' ? ['CONSUMABLE'] : ['RAW_MATERIAL', 'SEMI_FINISH'];
-      if (!allowedTypes.includes(matchItemCheck.itemType)) {
-        setError(
-          mode === 'TOOL_ISSUE'
-            ? `Tool Issue allows only Consumable items ("${matchItemCheck.itemName}" is ${matchItemCheck.itemType.replace(/_/g, ' ')}).`
-            : `RM/SF Issue allows only Raw Material and Semi-Finish items ("${matchItemCheck.itemName}" is ${matchItemCheck.itemType.replace(/_/g, ' ')}).`
-        );
-        return;
-      }
+    const typeErr = validateIssueItemType({
+      txnType: mode,
+      item: matchItemCheck,
+      prcRequiredMaterialNames,
+    });
+    if (typeErr) {
+      setError(typeErr);
+      return;
     }
 
     setSaving(true);
@@ -1111,8 +1092,7 @@ export const StoreIssueFormModal: React.FC<{
           FIRESTORE_COLLECTIONS.PRCS,
           selectedPrc.id,
           {
-            ...selectedPrc,
-            requiredMaterialsJson: serializePrcRequiredMaterials(baseMats).slice(0, 24000),
+            requiredMaterialsJson: serializePrcRequiredMaterials(baseMats),
             issuedQty: totalPrcIssued,
           },
           'Production',
@@ -1212,10 +1192,10 @@ export const StoreIssueFormModal: React.FC<{
                 const mats = buildDefaultPrcMaterials(rec, items, bomDefinitions);
                 const firstPend = mats.find((m) => m.requiredQty - m.issuedQty > 0.001) || mats[0];
                 if (firstPend) {
-                  const targetQ = Math.max(1, Number((firstPend.requiredQty - firstPend.issuedQty).toFixed(3)));
+                  const targetQ = Math.max(0, Number((firstPend.requiredQty - firstPend.issuedQty).toFixed(3)));
                   setItemName(firstPend.itemName);
-                  setManualQty(String(targetQ));
-                  setBatchQtyMap(allocateFifoForItem(firstPend.itemName, targetQ));
+                  setManualQty(targetQ > 0 ? String(targetQ) : '');
+                  setBatchQtyMap(targetQ > 0 ? allocateFifoForItem(firstPend.itemName, targetQ) : {});
                 }
                 if (!remark.trim()) setRemark(`Issued for ${rec.prcNo}`);
               }
@@ -1276,10 +1256,10 @@ export const StoreIssueFormModal: React.FC<{
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const targetQ = pend > 0 ? pend : ln.requiredQty;
+                                  const targetQ = Math.max(0, pend);
                                   setItemName(ln.itemName);
-                                  setManualQty(String(targetQ));
-                                  setBatchQtyMap(allocateFifoForItem(ln.itemName, targetQ));
+                                  setManualQty(targetQ > 0 ? String(targetQ) : '');
+                                  setBatchQtyMap(targetQ > 0 ? allocateFifoForItem(ln.itemName, targetQ) : {});
                                 }}
                                 className="px-2 py-0.5 rounded bg-[var(--gvpl-accent)] text-white text-[10px] font-semibold"
                               >

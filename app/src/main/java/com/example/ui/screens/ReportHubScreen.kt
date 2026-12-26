@@ -168,6 +168,7 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
     val session by viewModel.session.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
+    val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val purchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
     val storeTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
@@ -304,7 +305,7 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
     }
 
     val result = remember(
-        selectedReportKey, company, items, parties, purchaseDocs, storeTxns, prcs,
+        selectedReportKey, company, items, bomDefinitions, parties, purchaseDocs, storeTxns, prcs,
         processLogs, outsourceChallans, qcRecords, dispatches, salesDocs,
         machineDowntimes, financeVouchers, configMasters, selectedFy, filters
     ) {
@@ -325,7 +326,8 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                 machineDowntimes = machineDowntimes,
                 configMasters = configMasters,
                 financeVouchers = financeVouchers,
-                selectedFy = selectedFy
+                selectedFy = selectedFy,
+                bomDefinitions = bomDefinitions
             ),
             filters = filters
         )

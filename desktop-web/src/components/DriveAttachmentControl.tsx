@@ -95,8 +95,8 @@ export const DriveAttachmentControl: React.FC<DriveAttachmentControlProps> = ({
       const dataUrl = await compressImageFileToDataUrl(file, 520, 0.72);
       onChange(dataUrl);
       notify('Compressed photo attached.', 'success');
-    } catch {
-      notify('Unable to compress photo. Try uploading to active file storage instead.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Photo is too large to attach. Please pick a smaller photo.', 'error');
     }
   };
 

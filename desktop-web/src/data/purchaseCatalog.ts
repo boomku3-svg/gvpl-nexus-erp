@@ -277,7 +277,7 @@ export function serializePurchaseLineItems(lines: PurchaseLineItem[]): string {
     remark: l.remark.trim(),
     ...(l.shortClosed ? { shortClosed: true } : {}),
   }));
-  return JSON.stringify(compact).slice(0, 15800);
+  return JSON.stringify(compact);
 }
 
 export function summarizeLineItemName(lines: PurchaseLineItem[]): string {

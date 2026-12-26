@@ -1336,8 +1336,8 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                     val reqMats = ProductionCatalog.buildDefaultPrcMaterials(basePrc, allItems, allBoms)
                     val routeSteps = ProductionCatalog.buildDefaultPrcRoute(basePrc, allItems, allBoms, allConfigs)
                     val prc = basePrc.copy(
-                        requiredMaterialsJson = ProductionCatalog.serializePrcRequiredMaterials(reqMats).take(24000),
-                        processRouteJson = ProductionCatalog.serializePrcProcessRoute(routeSteps).take(12000),
+                        requiredMaterialsJson = ProductionCatalog.serializePrcRequiredMaterials(reqMats),
+                        processRouteJson = ProductionCatalog.serializePrcProcessRoute(routeSteps),
                         issuedQty = 0.0
                     )
                     existingPrcs.add(prc)

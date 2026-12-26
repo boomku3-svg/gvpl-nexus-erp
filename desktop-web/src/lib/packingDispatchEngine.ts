@@ -1,5 +1,6 @@
 import type {
   BomDefinitionRecord,
+  ConfigMasterRecord,
   DispatchRecord,
   FinanceVoucherRecord,
   ItemRecord,
@@ -428,12 +429,11 @@ export function buildChallanPrefillFromSoRemaining(params: {
     const matchedItem = items.find((i) => normSalesKey(i.itemName) === k);
     const wb = resolveWorkbenchForProduct(l.itemName, items, bomDefinitions);
     const std = wb?.packingStandards?.[0];
-    const qpb = Number(std?.qtyPerBox || 0) > 0 ? Number(std!.qtyPerBox) : 10;
-    const lineBoxes = Math.max(1, Math.ceil(rem / Math.max(1, qpb)));
-    const unitWt =
-      std && Number(std.netWeightKg) > 0 && Number(std.qtyPerBox) > 0
-        ? Number(std.netWeightKg) / Number(std.qtyPerBox)
-        : Number(matchedItem?.weightKg || l.fgWeightKg || 0);
+    const qpb = Number(std?.qtyPerBox || 0) > 0 ? Number(std!.qtyPerBox) : 0;
+    const lineBoxes = qpb > 0 ? Math.max(1, Math.ceil(rem / qpb)) : 1;
+    const itemWt = Number(matchedItem?.weightKg || 0);
+    const soWt = Number(l.fgWeightKg || 0);
+    const unitWt = itemWt > 0 ? itemWt : soWt > 0 ? soWt : 0;
     const tarePerBox =
       std && Number(std.grossWeightKg) > Number(std.netWeightKg) && Number(std.netWeightKg) > 0
         ? Number(std.grossWeightKg) - Number(std.netWeightKg)
@@ -634,12 +634,11 @@ export function buildPackingPrefillFromQueueRow(
   const matchedItem = items.find((i) => normSalesKey(i.itemName) === normSalesKey(row.line.itemName));
   const wb = resolveWorkbenchForProduct(row.line.itemName, items, bomDefinitions);
   const std = wb?.packingStandards?.[0];
-  const qtyPerBox = std && Number(std.qtyPerBox) > 0 ? Number(std.qtyPerBox) : 10;
-  const boxCount = Math.max(1, Math.ceil(totalPack / Math.max(1, qtyPerBox)));
-  const unitWt =
-    std && Number(std.netWeightKg) > 0 && Number(std.qtyPerBox) > 0
-      ? Number(std.netWeightKg) / Number(std.qtyPerBox)
-      : Number(matchedItem?.weightKg || row.line.fgWeightKg || 0);
+  const qtyPerBox = std && Number(std.qtyPerBox) > 0 ? Number(std.qtyPerBox) : 0;
+  const boxCount = qtyPerBox > 0 ? Math.max(1, Math.ceil(totalPack / qtyPerBox)) : 1;
+  const itemWt = Number(matchedItem?.weightKg || 0);
+  const soWt = Number(row.line.fgWeightKg || 0);
+  const unitWt = itemWt > 0 ? itemWt : soWt > 0 ? soWt : 0;
   const tarePerBox =
     std && Number(std.grossWeightKg) > Number(std.netWeightKg) && Number(std.netWeightKg) > 0
       ? Number(std.grossWeightKg) - Number(std.netWeightKg)
@@ -647,10 +646,10 @@ export function buildPackingPrefillFromQueueRow(
   const netWt = roundSalesQty(totalPack * unitWt);
   const packingStandard =
     (std?.packingType && std.packingType.trim()) ||
-    (matchedItem?.packingType && matchedItem.packingType !== 'No' ? matchedItem.packingType : 'Standard Box');
+    (matchedItem?.packingType && matchedItem.packingType !== 'No' ? matchedItem.packingType : '');
   const packingMaterial = std?.boxDimensions
     ? `${std.packingType || 'Box'} (${std.boxDimensions})`
-    : '18*11*12 inch Box';
+    : '';
 
   return {
     recordType: 'PACKING',
@@ -692,4 +691,238 @@ export function findLinkedInvoiceForChallan(
       return false;
     }) || null
   );
+}
+
+export interface ChallanLineDeltaResult {
+  boxCount: number;
+  netWeightKg: number;
+  grossWeightKg: number;
+  packingStandard: string;
+  packingMaterial: string;
+  qtyPerBox: number;
+  batches: ChallanBatchRow[];
+}
+
+export function recomputeChallanDeltaForLineChange(params: {
+  previousLines: SalesLineItem[];
+  nextLines: SalesLineItem[];
+  oldLine: SalesLineItem | null;
+  newLine: SalesLineItem | null;
+  currentBoxCount: number;
+  currentNetWeightKg: number;
+  currentGrossWeightKg: number;
+  currentPackingStandard: string;
+  currentPackingMaterial: string;
+  currentQtyPerBox: number;
+  currentBatches: ChallanBatchRow[];
+  manualBoxes?: boolean;
+  manualNetWeight?: boolean;
+  manualGrossWeight?: boolean;
+  manualBatchKeys?: Set<string>;
+  items: ItemRecord[];
+  prcs: PrcRecord[];
+  dispatches: DispatchRecord[];
+  bomDefinitions?: BomDefinitionRecord[];
+  configMasters?: ConfigMasterRecord[];
+  excludeDispatchId?: string;
+}): ChallanLineDeltaResult {
+  const {
+    previousLines,
+    nextLines,
+    oldLine,
+    newLine,
+    currentBoxCount,
+    currentNetWeightKg,
+    currentGrossWeightKg,
+    currentPackingStandard,
+    currentPackingMaterial,
+    currentQtyPerBox,
+    currentBatches,
+    manualBoxes = false,
+    manualNetWeight = false,
+    manualGrossWeight = false,
+    manualBatchKeys = new Set<string>(),
+    items,
+    prcs,
+    dispatches,
+    bomDefinitions = [],
+    configMasters = [],
+    excludeDispatchId = '',
+  } = params;
+
+  const computeLineMetrics = (ln: SalesLineItem | null) => {
+    if (!ln) {
+      return {
+        boxes: 0,
+        net: 0,
+        gross: 0,
+        packingStandard: '',
+        packingMaterial: '',
+        qtyPerBox: 0,
+      };
+    }
+    const k = normSalesKey(ln.itemName);
+    const matchedItem = items.find((i) => normSalesKey(i.itemName) === k);
+    const wb = resolveWorkbenchForProduct(ln.itemName, items, bomDefinitions, configMasters);
+    const std = wb?.packingStandards?.[0];
+    const qpb = Number(std?.qtyPerBox || 0) > 0 ? Number(std!.qtyPerBox) : currentQtyPerBox > 0 ? currentQtyPerBox : 0;
+    const boxes = qpb > 0 ? Math.max(1, Math.ceil(Math.max(0, Number(ln.qty) || 0) / qpb)) : 1;
+    const itemWt = Number(matchedItem?.weightKg || 0);
+    const soWt = Number(ln.fgWeightKg || 0);
+    const unitWt = itemWt > 0 ? itemWt : soWt > 0 ? soWt : 0;
+    const tare =
+      std && Number(std.grossWeightKg) > Number(std.netWeightKg) && Number(std.netWeightKg) > 0
+        ? Number(std.grossWeightKg) - Number(std.netWeightKg)
+        : 0.8;
+    const qty = Math.max(0, Number(ln.qty) || 0);
+    const net = roundSalesQty(qty * unitWt);
+    const gross = net > 0 ? roundSalesQty(net + boxes * tare) : 0;
+    return {
+      boxes,
+      net,
+      gross,
+      packingStandard: std?.packingType || '',
+      packingMaterial: std?.boxDimensions ? `${std.packingType || 'Box'} (${std.boxDimensions})` : '',
+      qtyPerBox: Number(std?.qtyPerBox || 0) > 0 ? Number(std!.qtyPerBox) : 0,
+    };
+  };
+
+  const oldM = computeLineMetrics(oldLine);
+  const newM = computeLineMetrics(newLine);
+  const hadLines = previousLines.length > 0;
+  const hasNext = nextLines.length > 0;
+
+  let nextBoxCount = Math.max(1, Math.round(Number(currentBoxCount) || 1));
+  if (!manualBoxes) {
+    if (!hasNext) {
+      nextBoxCount = 1;
+    } else if (!hadLines) {
+      nextBoxCount = Math.max(1, newM.boxes);
+    } else {
+      nextBoxCount = Math.max(1, nextBoxCount + newM.boxes - oldM.boxes);
+    }
+  }
+
+  let nextNet = roundSalesQty(Math.max(0, Number(currentNetWeightKg) || 0));
+  if (!manualNetWeight) {
+    if (!hasNext) {
+      nextNet = 0;
+    } else if (!hadLines) {
+      nextNet = newM.net;
+    } else {
+      nextNet = roundSalesQty(Math.max(0, nextNet + newM.net - oldM.net));
+    }
+  }
+
+  let nextGross = roundSalesQty(Math.max(0, Number(currentGrossWeightKg) || 0));
+  if (!manualGrossWeight) {
+    if (!hasNext) {
+      nextGross = 0;
+    } else if (!hadLines) {
+      nextGross = newM.gross;
+    } else {
+      nextGross = roundSalesQty(Math.max(0, nextGross + newM.gross - oldM.gross));
+    }
+  }
+
+  const nextPackingStandard = currentPackingStandard || newM.packingStandard;
+  const nextPackingMaterial = currentPackingMaterial || newM.packingMaterial;
+  const nextQtyPerBox = currentQtyPerBox > 0 ? currentQtyPerBox : newM.qtyPerBox;
+
+  const oldKey = normSalesKey(oldLine?.itemName);
+  const newKey = normSalesKey(newLine?.itemName);
+  const qtyChanged = Math.abs((Number(oldLine?.qty) || 0) - (Number(newLine?.qty) || 0)) > SALES_EPS;
+  const itemChanged = oldKey !== newKey;
+
+  let nextBatches = currentBatches;
+  if (itemChanged || qtyChanged) {
+    const affectedItemKeys = new Set<string>();
+    if (oldKey) affectedItemKeys.add(oldKey);
+    if (newKey) affectedItemKeys.add(newKey);
+
+    const affectedBatchKeys = new Set<string>();
+    for (const itemKey of affectedItemKeys) {
+      const sampleName =
+        (oldKey === itemKey ? oldLine?.itemName : undefined) ||
+        (newKey === itemKey ? newLine?.itemName : undefined) ||
+        '';
+      if (!sampleName) continue;
+      for (const cand of computeChallanBatchesForItem({
+        itemName: sampleName,
+        targetQty: 0,
+        items,
+        prcs,
+        dispatches,
+        excludeDispatchId,
+      })) {
+        const bk = normSalesKey(cand.batchNo);
+        if (bk) affectedBatchKeys.add(bk);
+      }
+    }
+
+    const existingByBatchKey = new Map<string, ChallanBatchRow>();
+    for (const b of currentBatches) {
+      const bk = normSalesKey(b.batchNo);
+      if (bk) existingByBatchKey.set(bk, b);
+    }
+
+    const untouchedBatches = currentBatches.filter((b) => {
+      const bk = normSalesKey(b.batchNo);
+      return !bk || !affectedBatchKeys.has(bk);
+    });
+
+    const usedBatchKeys = new Set<string>(untouchedBatches.map((b) => normSalesKey(b.batchNo)).filter(Boolean));
+    const refreshedAffectedBatches: ChallanBatchRow[] = [];
+
+    for (const itemKey of affectedItemKeys) {
+      const matchingNext = nextLines.filter((l) => normSalesKey(l.itemName) === itemKey);
+      if (matchingNext.length === 0) continue;
+      const itemTargetQty = roundSalesQty(
+        matchingNext.reduce((sum, l) => sum + Math.max(0, Number(l.qty) || 0), 0)
+      );
+      const itemName = matchingNext[0].itemName;
+      const candidates = computeChallanBatchesForItem({
+        itemName,
+        targetQty: itemTargetQty,
+        items,
+        prcs,
+        dispatches,
+        excludeDispatchId,
+      });
+      const manualPreservedSum = candidates.reduce((sum, c) => {
+        const bk = normSalesKey(c.batchNo);
+        if (bk && manualBatchKeys.has(bk)) {
+          const prevRow = existingByBatchKey.get(bk);
+          if (prevRow) return roundSalesQty(sum + Math.max(0, Number(prevRow.boxQty) || 0));
+        }
+        return sum;
+      }, 0);
+      let autoRemaining = roundSalesQty(Math.max(0, itemTargetQty - manualPreservedSum));
+
+      for (const cand of candidates) {
+        const bk = normSalesKey(cand.batchNo);
+        if (!bk || usedBatchKeys.has(bk)) continue;
+        usedBatchKeys.add(bk);
+        if (manualBatchKeys.has(bk) && existingByBatchKey.has(bk)) {
+          refreshedAffectedBatches.push(existingByBatchKey.get(bk)!);
+        } else {
+          const take = roundSalesQty(Math.min(autoRemaining, Math.max(0, Number(cand.stock) || 0)));
+          autoRemaining = roundSalesQty(Math.max(0, autoRemaining - take));
+          refreshedAffectedBatches.push({ ...cand, boxQty: take });
+        }
+      }
+    }
+
+    nextBatches = [...untouchedBatches, ...refreshedAffectedBatches];
+  }
+
+  return {
+    boxCount: nextBoxCount,
+    netWeightKg: nextNet,
+    grossWeightKg: nextGross,
+    packingStandard: nextPackingStandard,
+    packingMaterial: nextPackingMaterial,
+    qtyPerBox: nextQtyPerBox,
+    batches: nextBatches,
+  };
 }

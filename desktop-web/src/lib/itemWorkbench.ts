@@ -79,7 +79,7 @@ export function buildDefaultWorkbench(
   item: ItemRecord | null,
   bom: BomDefinitionRecord | null,
   allItems: ItemRecord[] = [],
-  processStages: string[] = []
+  _processStages: string[] = []
 ): ItemWorkbenchData {
   const existingLines = parseBomLines(bom?.bomLinesJson);
   const directLines = item?.bomSummary
@@ -105,29 +105,6 @@ export function buildDefaultWorkbench(
         .filter((r) => r.componentName)
     : [];
 
-  const defaultStageNames =
-    processStages.length > 0
-      ? processStages.slice(0, 6)
-      : ['Cutting', 'Forging', 'CNC Machining', 'Drilling & Tapping', 'Assembly', 'Hydro Testing'];
-
-  const processes: WorkbenchProcessRow[] = defaultStageNames.map((name, i) => ({
-    seq: i + 1,
-    processNo: `P${String(i + 1).padStart(2, '0')}`,
-    processName: name,
-  }));
-
-  const processDetails: WorkbenchProcessDetailRow[] = processes.map((p) => ({
-    processNo: p.processNo,
-    processName: p.processName,
-    cycleTimeSec: 60,
-    finishWeightKg: Number(item?.weightKg || 0),
-    processCost: 0,
-    costPerUnit: 0,
-    outputQty: 1,
-    wpsNo: '',
-    drawingAttachment: '',
-  }));
-
   const bomMaterials: WorkbenchMaterialRow[] =
     existingLines.length > 0
       ? existingLines.map((l) => ({
@@ -136,61 +113,31 @@ export function buildDefaultWorkbench(
           requiredQty: l.qtyPerValve,
           uom: l.uom,
           unitCost: l.unitCost,
-          requiredInProcess: l.stageUsed || processes[0]?.processName || 'Cutting',
+          requiredInProcess: l.stageUsed || 'Cutting',
           alternativeOf: '',
           remark: l.remark,
         }))
       : directLines;
 
-  const packingStandards: WorkbenchPackingRow[] = [
-    {
-      packingType: item?.packingType && item.packingType !== 'No' ? item.packingType : 'Corrugated Box',
-      qtyPerBox: 10,
-      boxDimensions: '18 x 11 x 12 inch',
-      netWeightKg: Number(((item?.weightKg || 1) * 10).toFixed(2)),
-      grossWeightKg: Number(((item?.weightKg || 1) * 10 + 1.2).toFixed(2)),
-      remark: 'VCI poly bag + bubble protection',
-    },
-  ];
-
-  const revisions: WorkbenchRevisionRow[] = [
-    {
-      revNo: bom?.drawingRev || 'Rev 00',
-      revDate: bom?.revisionDate || todayDmy(),
-      changeRemark: bom?.remark || 'Initial production standard release',
-      customerDrgFile: '',
-      companyDrgFile: '',
-    },
-  ];
-
-  const inspectionParams: WorkbenchInspectionParamRow[] = [
-    {
-      paramName: 'Hydrostatic Shell Test Pressure',
-      specification: '207 Bar (API 598)',
-      tolerance: 'Zero Visible Leakage',
-      checkMethod: 'Hydro Test Bench',
-      sampleFreq: '100%',
-      stageName: 'Hydro Testing',
-      remark: '',
-    },
-    {
-      paramName: 'Thread / End Connection Go-NoGo',
-      specification: 'ASME B1.20.1 / B16.11',
-      tolerance: 'Gauge Fit',
-      checkMethod: 'Thread Plug & Ring Gauge',
-      sampleFreq: '5 Pcs / Lot',
-      stageName: 'CNC Machining',
-      remark: '',
-    },
-  ];
+  const revisions: WorkbenchRevisionRow[] = bom
+    ? [
+        {
+          revNo: bom.drawingRev || 'Rev 00',
+          revDate: bom.revisionDate || todayDmy(),
+          changeRemark: bom.remark || '',
+          customerDrgFile: '',
+          companyDrgFile: '',
+        },
+      ]
+    : [];
 
   return {
-    processes,
-    processDetails,
+    processes: [],
+    processDetails: [],
     bomMaterials,
-    packingStandards,
+    packingStandards: [],
     revisions,
-    inspectionParams,
+    inspectionParams: [],
   };
 }
 
@@ -206,7 +153,7 @@ export function parseItemWorkbench(
   try {
     const parsed = JSON.parse(rawJson) as Partial<ItemWorkbenchData>;
     return {
-      processes: Array.isArray(parsed.processes) && parsed.processes.length > 0 ? parsed.processes : fallback.processes,
+      processes: Array.isArray(parsed.processes) ? parsed.processes : fallback.processes,
       processDetails: Array.isArray(parsed.processDetails) ? parsed.processDetails : fallback.processDetails,
       bomMaterials: Array.isArray(parsed.bomMaterials) ? parsed.bomMaterials : fallback.bomMaterials,
       packingStandards: Array.isArray(parsed.packingStandards) ? parsed.packingStandards : fallback.packingStandards,

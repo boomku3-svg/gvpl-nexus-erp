@@ -16,6 +16,7 @@ import {
 } from '../src/lib/userValidation';
 import {
   buildRolePermissionPreset,
+  collectionToModuleKey,
   countGrantedPermissions,
   effectiveAccessMode,
   GENERAL_PERMISSION_MODULES,
@@ -294,3 +295,9 @@ test('permission catalog parity matches Android (77 General, 30 Reports, aligned
   assert.equal(operator['gen:maintenance:machine_breakdown'], 'RW');
   assert.equal(operator['gen:npd:npd_enquiry'], undefined);
 });
+
+test('collectionToModuleKey maps gate_and_audit_records to Store and tooling_assets to Production', () => {
+  assert.equal(collectionToModuleKey('gate_and_audit_records'), 'Store');
+  assert.equal(collectionToModuleKey('tooling_assets'), 'Production');
+});
+

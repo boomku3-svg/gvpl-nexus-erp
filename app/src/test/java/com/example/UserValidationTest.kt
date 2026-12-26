@@ -253,4 +253,11 @@ class UserValidationTest {
         assertEquals("RW", operator["gen:maintenance:machine_breakdown"])
         assertFalse(operator.containsKey("gen:npd:npd_enquiry"))
     }
+
+    @Test
+    fun `collectionToModuleKey maps gate_and_audit_records to Store and tooling_assets to Production`() {
+        assertEquals("Store", GvplUserCatalog.collectionToModuleKey("gate_and_audit_records"))
+        assertEquals("Production", GvplUserCatalog.collectionToModuleKey("tooling_assets"))
+    }
 }
+

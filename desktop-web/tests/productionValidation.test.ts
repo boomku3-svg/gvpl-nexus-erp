@@ -6,6 +6,7 @@ import {
   computeOpenChallanCapacityForPrcProcess,
   computeQrLogDeletionReversal,
   evaluatePrcStartGateBom,
+  evaluatePrcStartGateRequirements,
   resolveVendorContractRate,
   sortScheduledPrcsChronologically,
   validateJobWorkBillEligibility,
@@ -696,4 +697,147 @@ test('Process/Reason/Tooling validation, MRP guards, and chronological schedule 
 
   // Reference serializePrcRequiredMaterials to keep unused import clean
   assert.ok(serializePrcRequiredMaterials([]).length >= 2);
+});
+
+test('Start PRC Gate enforces saved process route and issued material unless Admin supplies override reason', () => {
+  const unready = makePrc({ status: 'PLANNING', processRouteJson: '', issuedQty: 0 });
+  const emptyMats: PrcRequiredMaterialLine[] = [];
+
+  const blocked = evaluatePrcStartGateRequirements({
+    prc: unready,
+    materials: emptyMats,
+    isAdmin: false,
+    adminOverride: true,
+    overrideReason: 'Operator trying to bypass',
+  });
+  assert.equal(blocked.hasSavedRoute, false);
+  assert.equal(blocked.hasIssuedMaterial, false);
+  assert.equal(blocked.requiresOverride, true);
+  assert.equal(blocked.canStart, false);
+  assert.equal(blocked.missingReasons.length, 2);
+
+  const shortReason = evaluatePrcStartGateRequirements({
+    prc: unready,
+    materials: emptyMats,
+    isAdmin: true,
+    adminOverride: true,
+    overrideReason: 'ok',
+  });
+  assert.equal(shortReason.canStart, false);
+
+  const adminOverrideOk = evaluatePrcStartGateRequirements({
+    prc: unready,
+    materials: emptyMats,
+    isAdmin: true,
+    adminOverride: true,
+    overrideReason: 'Urgent sample batch approved',
+  });
+  assert.equal(adminOverrideOk.canStart, true);
+
+  const readyPrc = makePrc({
+    status: 'PLANNING',
+    processRouteJson: serializePrcProcessRoute([{ seq: 1, processName: 'Cutting', isInitial: true, isOutsource: false }]),
+    issuedQty: 12,
+  });
+  const readyEval = evaluatePrcStartGateRequirements({
+    prc: readyPrc,
+    materials: [
+      {
+        itemName: 'A105 Bar',
+        itemCode: 'RM-1',
+        itemType: 'RAW_MATERIAL',
+        uom: 'NOS',
+        qtyPerPc: 1,
+        requiredQty: 12,
+        issuedQty: 12,
+        heatBatchNo: 'H1',
+        requiredInProcess: 'Cutting',
+        remark: '',
+      },
+    ],
+    isAdmin: false,
+    adminOverride: false,
+    overrideReason: '',
+  });
+  assert.equal(readyEval.hasSavedRoute, true);
+  assert.equal(readyEval.hasIssuedMaterial, true);
+  assert.equal(readyEval.requiresOverride, false);
+  assert.equal(readyEval.canStart, true);
+});
+
+test('partial stage MOVEMENT preserves currentStage and deleting ACCEPT log reverses stageStockQty', () => {
+  const prc = makePrc({ qty: 100, currentStage: 'Cutting', stageStockQty: 100 });
+  const partialMove = computeNextPrcCountersAfterStageLog({
+    prc,
+    actionType: 'MOVEMENT',
+    acceptedQty: 10,
+    rejectedQty: 0,
+    nextStage: 'Forging',
+  });
+  assert.equal(partialMove.currentStage, 'Cutting');
+  assert.equal(partialMove.stageStockQty, 90);
+
+  const acceptPrc = makePrc({ qty: 100, currentStage: 'Cutting', stageStockQty: 20 });
+  const acceptCounters = computeNextPrcCountersAfterStageLog({
+    prc: acceptPrc,
+    actionType: 'ACCEPT',
+    acceptedQty: 15,
+    rejectedQty: 0,
+    nextStage: '',
+  });
+  assert.equal(acceptCounters.stageStockQty, 35);
+
+  const acceptReversed = computeQrLogDeletionReversal(
+    { ...acceptPrc, stageStockQty: acceptCounters.stageStockQty },
+    {
+      id: 'log_acc',
+      prcId: acceptPrc.id,
+      prcNo: acceptPrc.prcNo,
+      productName: acceptPrc.productName,
+      batchNo: acceptPrc.batchNo,
+      stageName: 'Cutting',
+      processFrom: 'Cutting',
+      nextStage: '',
+      actionType: 'ACCEPT',
+      logDate: '15-06-2026',
+      acceptedQty: 15,
+      rejectedQty: 0,
+      pendingQty: 100,
+      operatorName: 'Op',
+      machineName: '',
+      shiftName: 'DAY',
+      reasonCode: '',
+      reasonText: '',
+      remark: '',
+      memberUids: [],
+      createdBy: 'u1',
+    }
+  );
+  assert.equal(acceptReversed.stageStockQty, 20);
+
+  const movedFull = makePrc({ qty: 50, currentStage: 'Forging', stageStockQty: 50 });
+  const fullMoveReversed = computeQrLogDeletionReversal(movedFull, {
+    id: 'log_mv',
+    prcId: movedFull.id,
+    prcNo: movedFull.prcNo,
+    productName: movedFull.productName,
+    batchNo: movedFull.batchNo,
+    stageName: 'Cutting',
+    processFrom: 'Cutting',
+    nextStage: 'Forging',
+    actionType: 'MOVEMENT',
+    logDate: '15-06-2026',
+    acceptedQty: 50,
+    rejectedQty: 0,
+    pendingQty: 50,
+    operatorName: 'Op',
+    machineName: '',
+    shiftName: 'DAY',
+    reasonCode: '',
+    reasonText: '',
+    remark: '',
+    memberUids: [],
+    createdBy: 'u1',
+  });
+  assert.equal(fullMoveReversed.currentStage, 'Cutting');
 });

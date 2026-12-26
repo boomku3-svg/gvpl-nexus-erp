@@ -521,4 +521,98 @@ class PackingDispatchEngineTest {
             PackingDispatchEngine.findLinkedInvoiceForChallan(dc, listOf(cancelledInv, activeInv))?.voucherNo
         )
     }
+
+    @Test
+    fun challanPrefillUsesItemWeightThenSoFgWeightThenZeroWithoutFabricatingBoxQty() {
+        val zeroWtItem = fgItem1.copy(
+            id = "fg_zero_wt",
+            itemCode = "ZV-1",
+            itemName = "Zero Item Wt Valve",
+            packingType = "",
+            weightKg = 0.0
+        )
+        val soFromSoWt = makeSo(listOf(makeLine(qty = 10.0).copy(itemName = "Zero Item Wt Valve", itemCode = "ZV-1", fgWeightKg = 4.2)))
+            .copy(docNo = "SO/26-27/999")
+        val planFromSoWt = PackingDispatchEngine.buildChallanPrefillFromSoRemaining(
+            so = soFromSoWt,
+            dispatches = emptyList(),
+            items = listOf(zeroWtItem),
+            prcs = emptyList()
+        )
+        assertEquals(42.0, planFromSoWt.netWeightKg, 0.001)
+        assertEquals(0.0, planFromSoWt.qtyPerBox, 0.001)
+        assertEquals("", planFromSoWt.packingStandard)
+
+        val soZeroBoth = makeSo(listOf(makeLine(qty = 10.0).copy(itemName = "Zero Both Valve", itemCode = "ZBV-1", fgWeightKg = 0.0)))
+            .copy(docNo = "SO/26-27/998")
+        val planZeroBoth = PackingDispatchEngine.buildChallanPrefillFromSoRemaining(
+            so = soZeroBoth,
+            dispatches = emptyList(),
+            items = listOf(zeroWtItem.copy(id = "fg_zero_both", itemCode = "ZBV-1", itemName = "Zero Both Valve", weightKg = 0.0)),
+            prcs = emptyList()
+        )
+        assertEquals(0.0, planZeroBoth.netWeightKg, 0.001)
+    }
+
+    @Test
+    fun recomputeChallanDeltaPreservesManualBoxesWeightsAndUntouchedOrEditedBatches() {
+        val line1Old = makeLine(itemName = "Gate Valve 25MM", qty = 10.0).copy(fgWeightKg = 2.5)
+        val line2 = makeLine(itemId = "fg_2", itemCode = "FG-BV-15", itemName = "Ball Valve 15MM", qty = 5.0).copy(fgWeightKg = 1.5)
+        val line1New = line1Old.copy(qty = 14.0)
+        val currentBatches = listOf(
+            com.example.data.ChallanBatchRow(location = "FG Store", batchNo = "B-2651", stock = 20.0, boxQty = 9.0),
+            com.example.data.ChallanBatchRow(location = "FG Store", batchNo = "B-2652", stock = 20.0, boxQty = 3.0)
+        )
+
+        val preservedAllManual = PackingDispatchEngine.recomputeChallanDeltaForLineChange(
+            previousLines = listOf(line1Old, line2),
+            nextLines = listOf(line1New, line2),
+            oldLine = line1Old,
+            newLine = line1New,
+            currentBoxCount = 9,
+            currentNetWeightKg = 88.5,
+            currentGrossWeightKg = 99.0,
+            currentPackingStandard = "BOX",
+            currentPackingMaterial = "Box",
+            currentQtyPerBox = 5.0,
+            currentBatches = currentBatches,
+            manualBoxes = true,
+            manualNetWeight = true,
+            manualGrossWeight = true,
+            manualBatchKeys = setOf("b-2651"),
+            items = listOf(fgItem1, fgItem2),
+            prcs = listOf(prc1, prc2),
+            dispatches = emptyList()
+        )
+        assertEquals(9, preservedAllManual.boxCount)
+        assertEquals(88.5, preservedAllManual.netWeightKg, 0.001)
+        assertEquals(99.0, preservedAllManual.grossWeightKg, 0.001)
+        assertEquals(9.0, preservedAllManual.batches.first { it.batchNo == "B-2651" }.boxQty, 0.001)
+        assertEquals(3.0, preservedAllManual.batches.first { it.batchNo == "B-2652" }.boxQty, 0.001)
+
+        val autoDelta = PackingDispatchEngine.recomputeChallanDeltaForLineChange(
+            previousLines = listOf(line1Old, line2),
+            nextLines = listOf(line1New, line2),
+            oldLine = line1Old,
+            newLine = line1New,
+            currentBoxCount = 4,
+            currentNetWeightKg = 32.5,
+            currentGrossWeightKg = 35.7,
+            currentPackingStandard = "BOX",
+            currentPackingMaterial = "Box",
+            currentQtyPerBox = 5.0,
+            currentBatches = currentBatches,
+            manualBoxes = false,
+            manualNetWeight = false,
+            manualGrossWeight = false,
+            manualBatchKeys = emptySet(),
+            items = listOf(fgItem1, fgItem2),
+            prcs = listOf(prc1, prc2),
+            dispatches = emptyList()
+        )
+        assertEquals(42.5, autoDelta.netWeightKg, 0.001)
+        assertEquals(14.0, autoDelta.batches.first { it.batchNo == "B-2651" }.boxQty, 0.001)
+        assertEquals(3.0, autoDelta.batches.first { it.batchNo == "B-2652" }.boxQty, 0.001)
+    }
 }
+

@@ -92,7 +92,8 @@ data class ReportDataset(
     val machineDowntimes: List<MachineDowntimeRecord>,
     val configMasters: List<ConfigMasterRecord>,
     val financeVouchers: List<FinanceVoucherRecord> = emptyList(),
-    val selectedFy: String
+    val selectedFy: String,
+    val bomDefinitions: List<BomDefinitionRecord> = emptyList()
 )
 
 object GvplReportEngine {
@@ -966,7 +967,8 @@ object GvplReportEngine {
                     purchaseDocs = purchaseDocs,
                     storeTxns = storeTxns,
                     salesDocs = salesDocs,
-                    dispatches = dispatches
+                    dispatches = dispatches,
+                    bomDefinitions = ds.bomDefinitions
                 )
                 val rows = mutableListOf<ReportTableRow>()
                 var shortCnt = 0

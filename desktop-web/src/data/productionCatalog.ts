@@ -1091,49 +1091,119 @@ export function computeStageBoardCards(
 
   const stageSet = new Set<string>(['Final Inspection', ...GVPL_STAGE_ORDER.slice(1), ...customStages]);
   const stages = Array.from(stageSet);
+  const roundQty = (v: number) => Math.round((Number(v) || 0) * 1000) / 1000;
+
+  const prcByKey = new Map<string, PrcRecord>();
+  const activePrcs: PrcRecord[] = [];
+  for (const p of prcs) {
+    const idK = String(p.id || '').trim().toLowerCase();
+    const noK = String(p.prcNo || '').trim().toLowerCase();
+    if (idK) prcByKey.set(idK, p);
+    if (noK) prcByKey.set(noK, p);
+    if (p.status === 'IN_PROGRESS' || p.status === 'PLANNING') {
+      activePrcs.push(p);
+    }
+  }
+  const canonicalPrcKey = (p: PrcRecord): string =>
+    (p.id || p.prcNo || '').trim().toLowerCase();
 
   return stages.map((stage) => {
-    const stageLower = stage.toLowerCase();
-    const stagePrcs = prcs.filter(
-      (p) => p.currentStage.trim().toLowerCase() === stageLower && (p.status === 'IN_PROGRESS' || p.status === 'PLANNING')
+    const stageLower = stage.trim().toLowerCase();
+
+    let totalIn = 0;
+    let totalOk = 0;
+    const perPrcFlow = new Map<string, { entered: number; out: number; rej: number; matchedPrc?: PrcRecord }>();
+    const ensureFlow = (key: string, matched?: PrcRecord) => {
+      let cur = perPrcFlow.get(key);
+      if (!cur) {
+        cur = { entered: 0, out: 0, rej: 0, matchedPrc: matched };
+        perPrcFlow.set(key, cur);
+      } else if (!cur.matchedPrc && matched) {
+        cur.matchedPrc = matched;
+      }
+      return cur;
+    };
+
+    for (const l of processLogs) {
+      const action = String(l.actionType || '').trim().toUpperCase();
+      const sName = String(l.stageName || '').trim().toLowerCase();
+      const nStage = String(l.nextStage || '').trim().toLowerCase();
+      const matched =
+        (l.prcId ? prcByKey.get(l.prcId.trim().toLowerCase()) : undefined) ||
+        (l.prcNo ? prcByKey.get(l.prcNo.trim().toLowerCase()) : undefined);
+      const pKey = matched
+        ? canonicalPrcKey(matched)
+        : (l.prcId || l.prcNo || '__orphan__').trim().toLowerCase();
+      const flow = ensureFlow(pKey, matched);
+
+      // IN: cumulative qty entering this stage from start/LOG or MOVEMENT into this stage
+      if ((action === 'MOVEMENT' && nStage === stageLower) || ((action === 'LOG' || action === 'ADD_LOG') && sName === stageLower)) {
+        const q = Math.max(0, Number(l.acceptedQty || 0));
+        totalIn += q;
+        flow.entered += q;
+      }
+
+      // OK: cumulative ACCEPT logs ONLY (no double-counting with MOVEMENT)
+      if (action === 'ACCEPT' && sName === stageLower) {
+        totalOk += Math.max(0, Number(l.acceptedQty || 0));
+      }
+
+      // Moved OUT from this stage
+      if (action === 'MOVEMENT' && sName === stageLower && nStage && nStage !== stageLower) {
+        flow.out += Math.max(0, Number(l.acceptedQty || 0));
+      }
+
+      // Rejected AT this stage
+      if (sName === stageLower && Number(l.rejectedQty || 0) > 0) {
+        flow.rej += Math.max(0, Number(l.rejectedQty || 0));
+      }
+    }
+
+    // Legacy fallback: active PRCs currently sitting at this stage with 0 incoming logs anywhere for that stage
+    const stageCurrentPrcs = activePrcs.filter(
+      (p) => p.currentStage.trim().toLowerCase() === stageLower
     );
-    const pending = stagePrcs.reduce((acc, p) => acc + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)), 0);
-    const stock = stagePrcs.reduce((acc, p) => acc + Number(p.stageStockQty || 0), 0);
-    const inLogs = processLogs
-      .filter(
-        (l) =>
-          (l.actionType === 'MOVEMENT' && (l.nextStage || '').trim().toLowerCase() === stageLower) ||
-          ((l.actionType === 'LOG' || l.actionType === 'ADD_LOG') && (l.stageName || '').trim().toLowerCase() === stageLower)
-      )
-      .reduce((acc, l) => acc + Number(l.acceptedQty || 0), 0);
-    const startAcceptLogs =
-      inLogs <= 0
-        ? processLogs
-            .filter((l) => l.actionType === 'ACCEPT' && (l.stageName || '').trim().toLowerCase() === stageLower)
-            .reduce((acc, l) => acc + Number(l.acceptedQty || 0), 0)
-        : 0;
-    const okLogs = processLogs
-      .filter(
-        (l) =>
-          (l.stageName || '').trim().toLowerCase() === stageLower &&
-          (l.actionType === 'ACCEPT' || l.actionType === 'MOVEMENT')
-      )
-      .reduce((acc, l) => acc + Number(l.acceptedQty || 0), 0);
-    let pendingQc = stagePrcs.reduce((acc, p) => acc + Number(p.pendingQcQty || 0), 0);
+    for (const p of stageCurrentPrcs) {
+      const pKey = canonicalPrcKey(p);
+      const flow = ensureFlow(pKey, p);
+      if (flow.entered <= 0.0001 && Number(p.stageStockQty || 0) > 0) {
+        const legacyIn = Math.max(0, Number(p.stageStockQty || 0));
+        flow.entered += legacyIn;
+        totalIn += legacyIn;
+      }
+    }
+
+    let stock = 0;
+    const activeAtStageSet = new Set<string>(stageCurrentPrcs.map(canonicalPrcKey));
+    perPrcFlow.forEach((flow, pKey) => {
+      const linked = flow.matchedPrc;
+      const isClosed = linked && (linked.status === 'COMPLETED' || linked.status === 'SHORT_CLOSED');
+      if (isClosed) return;
+      const firDone = stageLower === 'final inspection' && linked ? Number(linked.completedQty || 0) : 0;
+      const wip = Math.max(0, roundQty(flow.entered - flow.out - flow.rej - firDone));
+      stock += wip;
+      if (linked && wip > 0.001) {
+        activeAtStageSet.add(pKey);
+      }
+    });
+
+    const pending = stageCurrentPrcs.reduce((acc, p) => acc + Math.max(0, Number(p.qty || 0) - Number(p.completedQty || 0)), 0);
+    let pendingQc = stageCurrentPrcs.reduce((acc, p) => acc + Number(p.pendingQcQty || 0), 0);
     if (stageLower === 'final inspection') {
       const qcPending = qcRecords
         .filter((q) => effectiveQcModule(q) === 'FINAL_INSPECTION' && String(q.subStatus || '').toUpperCase() !== 'COMPLETED')
         .reduce((acc, q) => acc + Math.max(0, Number(q.inspectedQty || 0) - Number(q.acceptedQty || 0)), 0);
       pendingQc = Math.max(pendingQc, qcPending);
     }
+
     return {
       stageName: stage,
-      inQty: Math.max(inLogs, startAcceptLogs, stock),
-      okQty: okLogs,
-      pendingQc,
-      pending,
-      stock,
-      activePrcCount: stagePrcs.length,
+      inQty: roundQty(totalIn),
+      okQty: roundQty(totalOk),
+      pendingQc: roundQty(pendingQc),
+      pending: roundQty(pending),
+      stock: roundQty(stock),
+      activePrcCount: activeAtStageSet.size,
     };
   });
 }

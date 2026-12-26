@@ -17,7 +17,8 @@ import {
   validateValveSerialRecord,
   validateVendorInspectionRecord,
 } from '../src/lib/qualityValidation';
-import { serializeQualityDetails } from '../src/lib/qualityHelpers';
+import { computeNextDueDate, serializeQualityDetails } from '../src/lib/qualityHelpers';
+import { todayIsoDate } from '../src/lib/csv';
 import { collectionToModuleKey } from '../src/data/userMasterCatalog';
 import type { CapaRecord, QaComplianceRecord, QcRecord } from '../src/types/erp';
 
@@ -523,4 +524,14 @@ test('buildQualityRbacCapabilities and collectionToModuleKey map Quality & NDT p
   assert.equal(collectionToModuleKey('capa_records'), 'Quality & NDT');
   assert.equal(collectionToModuleKey('valve_serials'), 'Quality & NDT');
   assert.equal(collectionToModuleKey('qc_records'), 'Quality & NDT');
+});
+
+test('computeNextDueDate and todayIsoDate use local calendar dates without UTC off-by-one shift', () => {
+  assert.equal(computeNextDueDate('2026-06-15', 6), '2026-12-15');
+  assert.equal(computeNextDueDate('2026-01-31', 1), '2026-03-03');
+  assert.equal(computeNextDueDate('15-06-2026', 12), '2027-06-15');
+
+  const now = new Date();
+  const expectedLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  assert.equal(todayIsoDate(), expectedLocal);
 });

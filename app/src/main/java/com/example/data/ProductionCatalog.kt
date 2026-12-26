@@ -649,31 +649,82 @@ object ProductionCatalog {
             addAll(STAGE_ORDER)
             addAll(custom)
         }.toList()
+        fun roundQty(v: Double): Double = kotlin.math.round(v * 1000.0) / 1000.0
+
+        val prcByKey = mutableMapOf<String, PrcRecord>()
+        val activePrcs = mutableListOf<PrcRecord>()
+        prcs.forEach { p ->
+            val idK = p.id.trim().lowercase()
+            val noK = p.prcNo.trim().lowercase()
+            if (idK.isNotBlank()) prcByKey[idK] = p
+            if (noK.isNotBlank()) prcByKey[noK] = p
+            if (p.status in listOf("IN_PROGRESS", "PLANNING")) activePrcs += p
+        }
+        fun canonicalKey(p: PrcRecord): String = p.id.ifBlank { p.prcNo }.trim().lowercase()
+
+        data class FlowAcc(var entered: Double = 0.0, var out: Double = 0.0, var rej: Double = 0.0, var matched: PrcRecord? = null)
 
         return stages.map { stage ->
-            val stagePrcs = prcs.filter {
-                it.currentStage.trim().equals(stage, ignoreCase = true) && it.status in listOf("IN_PROGRESS", "PLANNING")
+            val stageLower = stage.trim().lowercase()
+            var totalIn = 0.0
+            var totalOk = 0.0
+            val perPrcFlow = linkedMapOf<String, FlowAcc>()
+
+            for (l in processLogs) {
+                val action = l.actionType.trim().uppercase()
+                val sName = l.stageName.trim().lowercase()
+                val nStage = l.nextStage.trim().lowercase()
+                val matched = l.prcId.trim().lowercase().takeIf { it.isNotBlank() }?.let { prcByKey[it] }
+                    ?: l.prcNo.trim().lowercase().takeIf { it.isNotBlank() }?.let { prcByKey[it] }
+                val pKey = matched?.let { canonicalKey(it) }
+                    ?: l.prcId.ifBlank { l.prcNo }.ifBlank { "__orphan__" }.trim().lowercase()
+                val flow = perPrcFlow.getOrPut(pKey) { FlowAcc(matched = matched) }.also {
+                    if (it.matched == null && matched != null) it.matched = matched
+                }
+
+                if ((action == "MOVEMENT" && nStage == stageLower) || (action in listOf("LOG", "ADD_LOG") && sName == stageLower)) {
+                    val q = l.acceptedQty.coerceAtLeast(0.0)
+                    totalIn += q
+                    flow.entered += q
+                }
+                if (action == "ACCEPT" && sName == stageLower) {
+                    totalOk += l.acceptedQty.coerceAtLeast(0.0)
+                }
+                if (action == "MOVEMENT" && sName == stageLower && nStage.isNotBlank() && nStage != stageLower) {
+                    flow.out += l.acceptedQty.coerceAtLeast(0.0)
+                }
+                if (sName == stageLower && l.rejectedQty > 0.0) {
+                    flow.rej += l.rejectedQty.coerceAtLeast(0.0)
+                }
             }
-            val pending = stagePrcs.sumOf { (it.qty - it.completedQty).coerceAtLeast(0.0) }
-            val stock = stagePrcs.sumOf { it.stageStockQty }
-            val inLogs = processLogs
-                .filter {
-                    (it.actionType == "MOVEMENT" && it.nextStage.trim().equals(stage, ignoreCase = true)) ||
-                        (it.actionType in listOf("LOG", "ADD_LOG") && it.stageName.trim().equals(stage, ignoreCase = true))
+
+            val stageCurrentPrcs = activePrcs.filter { it.currentStage.trim().equals(stage, ignoreCase = true) }
+            stageCurrentPrcs.forEach { p ->
+                val pKey = canonicalKey(p)
+                val flow = perPrcFlow.getOrPut(pKey) { FlowAcc(matched = p) }
+                if (flow.entered <= 0.0001 && p.stageStockQty > 0.0) {
+                    val legacyIn = p.stageStockQty.coerceAtLeast(0.0)
+                    flow.entered += legacyIn
+                    totalIn += legacyIn
                 }
-                .sumOf { it.acceptedQty }
-            val startAcceptLogs = if (inLogs <= 0.0) {
-                processLogs
-                    .filter { it.actionType == "ACCEPT" && it.stageName.trim().equals(stage, ignoreCase = true) }
-                    .sumOf { it.acceptedQty }
-            } else 0.0
-            val okLogs = processLogs
-                .filter {
-                    it.stageName.trim().equals(stage, ignoreCase = true) &&
-                        it.actionType in listOf("ACCEPT", "MOVEMENT")
+            }
+
+            var stock = 0.0
+            val activeAtStage = stageCurrentPrcs.map { canonicalKey(it) }.toMutableSet()
+            perPrcFlow.forEach { (pKey, flow) ->
+                val linked = flow.matched
+                val isClosed = linked != null && linked.status in listOf("COMPLETED", "SHORT_CLOSED")
+                if (isClosed) return@forEach
+                val firDone = if (stageLower == "final inspection" && linked != null) linked.completedQty.coerceAtLeast(0.0) else 0.0
+                val wip = roundQty((flow.entered - flow.out - flow.rej - firDone).coerceAtLeast(0.0))
+                stock += wip
+                if (linked != null && wip > 0.001) {
+                    activeAtStage += pKey
                 }
-                .sumOf { it.acceptedQty }
-            var pendingQc = stagePrcs.sumOf { it.pendingQcQty }
+            }
+
+            val pending = stageCurrentPrcs.sumOf { (it.qty - it.completedQty).coerceAtLeast(0.0) }
+            var pendingQc = stageCurrentPrcs.sumOf { it.pendingQcQty }
             if (stage.equals("Final Inspection", ignoreCase = true)) {
                 val qcPending = qcRecords
                     .filter {
@@ -685,12 +736,12 @@ object ProductionCatalog {
             }
             StageBoardCard(
                 stageName = stage,
-                inQty = maxOf(inLogs, startAcceptLogs, stock),
-                okQty = okLogs,
-                pendingQc = pendingQc,
-                pending = pending,
-                stock = stock,
-                activePrcCount = stagePrcs.size
+                inQty = roundQty(totalIn),
+                okQty = roundQty(totalOk),
+                pendingQc = roundQty(pendingQc),
+                pending = roundQty(pending),
+                stock = roundQty(stock),
+                activePrcCount = activeAtStage.size
             )
         }
     }

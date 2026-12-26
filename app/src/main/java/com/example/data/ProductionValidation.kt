@@ -36,6 +36,14 @@ data class BomStartGateSummary(
     val warnings: List<String>
 )
 
+data class PrcStartGateEvaluation(
+    val hasSavedRoute: Boolean,
+    val hasIssuedMaterial: Boolean,
+    val requiresOverride: Boolean,
+    val canStart: Boolean,
+    val missingReasons: List<String>
+)
+
 data class QrStageLogCheck(
     val valid: Boolean,
     val error: String? = null,
@@ -250,6 +258,34 @@ object ProductionValidation {
         )
     }
 
+    fun evaluatePrcStartGateRequirements(
+        prc: PrcRecord,
+        materials: List<ProductionCatalog.PrcRequiredMaterialLine>,
+        isAdmin: Boolean,
+        adminOverride: Boolean,
+        overrideReason: String
+    ): PrcStartGateEvaluation {
+        val savedRoute = ProductionCatalog.parsePrcProcessRoute(prc.processRouteJson)
+        val hasSavedRoute = savedRoute.isNotEmpty()
+        val hasIssuedMaterial = prc.issuedQty > EPS || materials.any { it.issuedQty > EPS }
+        val missingReasons = mutableListOf<String>()
+        if (!hasSavedRoute) {
+            missingReasons += "Save a Process Route on this PRC first (Set Processes)."
+        }
+        if (!hasIssuedMaterial) {
+            missingReasons += "Issue at least one Required Material from Store (RM_ISSUE) first."
+        }
+        val requiresOverride = missingReasons.isNotEmpty()
+        val overrideValid = isAdmin && adminOverride && overrideReason.trim().length >= 5
+        return PrcStartGateEvaluation(
+            hasSavedRoute = hasSavedRoute,
+            hasIssuedMaterial = hasIssuedMaterial,
+            requiresOverride = requiresOverride,
+            canStart = !requiresOverride || overrideValid,
+            missingReasons = missingReasons
+        )
+    }
+
     fun validateQrStageLog(
         prc: PrcRecord,
         actionType: String,
@@ -337,9 +373,14 @@ object ProductionValidation {
         nextStage: String
     ): PrcCountersUpdate {
         val isMovement = actionType == "MOVEMENT" && nextStage.isNotBlank()
-        val effectiveNext = if (isMovement) nextStage.trim() else prc.currentStage
-        val movedToFir = isMovement && norm(effectiveNext) == "final inspection"
+        val stageChanged = isMovement && norm(nextStage) != norm(prc.currentStage)
         val newCompleted = max(0.0, roundQty(prc.completedQty))
+        val openBefore = max(0.0, roundQty(prc.qty - newCompleted - prc.rejectedQty))
+        val baseStageQty = if (prc.stageStockQty > EPS) prc.stageStockQty else openBefore
+        val remainingAtSource = max(0.0, roundQty(baseStageQty - acceptedQty - rejectedQty))
+        val fullMove = stageChanged && remainingAtSource <= EPS
+        val effectiveNext = if (fullMove) nextStage.trim() else prc.currentStage
+        val movedToFir = isMovement && norm(nextStage) == "final inspection"
         val newRejected = min(max(0.0, prc.qty - newCompleted), roundQty(prc.rejectedQty + rejectedQty))
         val openAfter = max(0.0, roundQty(prc.qty - newCompleted - newRejected))
         val nextPendingQc = if (movedToFir) {
@@ -347,9 +388,9 @@ object ProductionValidation {
         } else {
             min(openAfter, max(0.0, roundQty(prc.pendingQcQty)))
         }
-        val stageChanged = isMovement && norm(effectiveNext) != norm(prc.currentStage)
         val nextStageStock = when {
-            stageChanged -> min(openAfter, max(0.0, roundQty(acceptedQty)))
+            fullMove -> min(openAfter, max(0.0, roundQty(acceptedQty)))
+            stageChanged -> min(openAfter, remainingAtSource)
             actionType == "ACCEPT" || isMovement -> min(
                 openAfter,
                 roundQty(max(0.0, prc.stageStockQty) + max(0.0, acceptedQty))
@@ -367,18 +408,41 @@ object ProductionValidation {
     }
 
     fun computeQrLogDeletionReversal(prc: PrcRecord, deletedLog: ProcessLogRecord): PrcRecord {
-        val nextRej = max(0.0, roundQty(prc.rejectedQty - deletedLog.rejectedQty))
+        val acc = max(0.0, deletedLog.acceptedQty)
+        val rej = max(0.0, deletedLog.rejectedQty)
+        val nextRej = max(0.0, roundQty(prc.rejectedQty - rej))
         val wasMoveToFir = deletedLog.actionType == "MOVEMENT" && norm(deletedLog.nextStage) == "final inspection"
         val nextPendingQc = if (wasMoveToFir) {
-            max(0.0, roundQty(prc.pendingQcQty - deletedLog.acceptedQty))
+            max(0.0, roundQty(prc.pendingQcQty - acc))
         } else {
             prc.pendingQcQty
         }
         val openCap = max(0.0, roundQty(prc.qty - prc.completedQty - nextRej))
+        var nextCurrentStage = prc.currentStage
+        var nextStageStock = max(0.0, prc.stageStockQty)
+        val stageDiff = deletedLog.nextStage.isNotBlank() && norm(deletedLog.stageName) != norm(deletedLog.nextStage)
+
+        if (deletedLog.actionType == "ACCEPT") {
+            nextStageStock = max(0.0, roundQty(nextStageStock - acc))
+        } else if (deletedLog.actionType == "MOVEMENT") {
+            nextStageStock = when {
+                stageDiff && norm(prc.currentStage) == norm(deletedLog.nextStage) -> {
+                    val fallbackStage = deletedLog.stageName.ifBlank { deletedLog.processFrom }.ifBlank { prc.currentStage }.trim()
+                    nextCurrentStage = fallbackStage
+                    openCap
+                }
+                stageDiff && norm(prc.currentStage) == norm(deletedLog.stageName) -> {
+                    roundQty(nextStageStock + acc + rej)
+                }
+                else -> max(0.0, roundQty(nextStageStock - acc))
+            }
+        }
+
         return prc.copy(
+            currentStage = nextCurrentStage,
             rejectedQty = nextRej,
             pendingQcQty = min(openCap, nextPendingQc),
-            stageStockQty = min(openCap, max(0.0, prc.stageStockQty))
+            stageStockQty = min(openCap, max(0.0, nextStageStock))
         )
     }
 

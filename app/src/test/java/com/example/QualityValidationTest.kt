@@ -458,4 +458,22 @@ class QualityValidationTest {
         )
         assertTrue(allowedOverride.valid)
     }
+
+    @Test
+    fun qaComplianceRejectsOversizedPhotoProofWithoutTruncating() {
+        val rec = QaComplianceRecord(
+            docNo = "CAL/26-27/001",
+            recordType = "CALIBRATION",
+            title = "Pressure Gauge 0-100 Bar",
+            gaugeCode = "PG-01",
+            nablCertNo = "NABL-991",
+            lastDate = "2026-06-01",
+            dueDate = "2027-06-01",
+            status = "VALID",
+            photoProofDataUrl = "data:image/jpeg;base64," + "A".repeat(150000)
+        )
+        val res = QualityValidation.validateQaComplianceRecord(rec, emptyList(), LocalDate.of(2026, 6, 15))
+        assertFalse(res.valid)
+        assertTrue(res.errors.any { it.contains("too large", ignoreCase = true) })
+    }
 }

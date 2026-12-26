@@ -15,6 +15,7 @@ import { roundQty, validateSingleQtyWithinCap } from '../lib/erpValidation';
 import { resolveWorkbenchForProduct, workbenchParamsToQcRows } from '../lib/itemWorkbench';
 import {
   computeNextDueDate,
+  emptyManualQcParameterRow,
   emptyQcParameterRow,
   parseQualityDetails,
   QC_CHALLAN_TYPES,
@@ -47,7 +48,7 @@ import type {
   StoreTxnRecord,
 } from '../types/erp';
 
-// Helper to compress an uploaded inspection report image under 85KB for Firestore rules
+// Helper to compress an uploaded inspection report image under 85KB for Firestore rules without truncating
 async function compressImageFileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -56,26 +57,35 @@ async function compressImageFileToDataUrl(file: File): Promise<string> {
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file'));
       img.onload = () => {
-        const maxDim = 900;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return reject(new Error('Canvas unavailable'));
-        ctx.drawImage(img, 0, 0, width, height);
-        let quality = 0.72;
-        let out = canvas.toDataURL('image/jpeg', quality);
-        while (out.length > 85000 && quality > 0.25) {
-          quality -= 0.12;
+        let maxDim = 900;
+        let out = '';
+        for (let pass = 0; pass < 3; pass++) {
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.max(1, Math.round(width * ratio));
+            height = Math.max(1, Math.round(height * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return reject(new Error('Canvas unavailable'));
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          let quality = 0.72;
           out = canvas.toDataURL('image/jpeg', quality);
+          while (out.length > 85000 && quality > 0.25) {
+            quality -= 0.12;
+            out = canvas.toDataURL('image/jpeg', quality);
+          }
+          if (out.length <= 85000) {
+            return resolve(out);
+          }
+          maxDim = Math.round(maxDim * 0.65);
         }
-        resolve(out.length <= 88000 ? out : out.slice(0, 88000));
+        return reject(new Error('Image is too large even after compression. Please select a smaller photo.'));
       };
       img.src = String(reader.result || '');
     };
@@ -89,10 +99,14 @@ const ParameterRowsEditor: React.FC<{
   onChange: (rows: QcParameterRow[]) => void;
   gaugeOptions: SearchableOption[];
   multiSample?: boolean;
-}> = ({ rows, onChange, gaugeOptions, multiSample = false }) => {
+  requireExplicitResult?: boolean;
+}> = ({ rows, onChange, gaugeOptions, multiSample = false, requireExplicitResult = false }) => {
   const updateRow = (idx: number, patch: Partial<QcParameterRow>) => {
     onChange(rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
   };
+  const resultOptions = requireExplicitResult
+    ? [{ value: '', label: '-- Select --' }, 'OK', 'NOT OK', 'DEV']
+    : ['OK', 'NOT OK', 'DEV'];
   return (
     <div className="space-y-2 border border-[var(--gvpl-border)] rounded-lg p-3 bg-[var(--gvpl-header)]/50">
       <div className="flex items-center justify-between">
@@ -101,7 +115,7 @@ const ParameterRowsEditor: React.FC<{
         </span>
         <button
           type="button"
-          onClick={() => onChange([...rows, emptyQcParameterRow()])}
+          onClick={() => onChange([...rows, requireExplicitResult ? emptyManualQcParameterRow() : emptyQcParameterRow()])}
           className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded bg-[var(--gvpl-accent)] text-white"
         >
           <Plus className="w-3.5 h-3.5" /> Add Parameter
@@ -145,14 +159,14 @@ const ParameterRowsEditor: React.FC<{
                   <Field label="Sample 3" value={r.s3} onChange={(v) => updateRow(idx, { s3: v })} mono />
                   <Field label="Sample 4" value={r.s4} onChange={(v) => updateRow(idx, { s4: v })} mono />
                   <Field label="Sample 5" value={r.s5} onChange={(v) => updateRow(idx, { s5: v })} mono />
-                  <SelectField label="Result" value={r.result || 'OK'} options={['OK', 'NOT OK', 'DEV']} onChange={(v) => updateRow(idx, { result: v })} />
+                  <SelectField label="Result" value={requireExplicitResult ? r.result : (r.result || 'OK')} options={resultOptions} onChange={(v) => updateRow(idx, { result: v })} />
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <Field label="Min / LSL" value={r.tolMin} onChange={(v) => updateRow(idx, { tolMin: v })} mono />
                   <Field label="Max / USL" value={r.tolMax} onChange={(v) => updateRow(idx, { tolMax: v })} mono />
                   <Field label="Observed Reading" value={r.reading} onChange={(v) => updateRow(idx, { reading: v })} mono />
-                  <SelectField label="Result" value={r.result || 'OK'} options={['OK', 'NOT OK', 'DEV']} onChange={(v) => updateRow(idx, { result: v })} />
+                  <SelectField label="Result" value={requireExplicitResult ? r.result : (r.result || 'OK')} options={resultOptions} onChange={(v) => updateRow(idx, { result: v })} />
                 </div>
               )}
             </div>
@@ -776,6 +790,7 @@ export const SarIprInspectionModal: React.FC<{
     () => (prc ? resolveWorkbenchForProduct(prc.productName, items, bomDefinitions, configMasters) : null),
     [prc, items, bomDefinitions, configMasters]
   );
+  const hasWorkbenchParams = Boolean(workbenchData && workbenchData.inspectionParams.length > 0);
 
   useEffect(() => {
     if (!open || (!prc && !editing)) {
@@ -796,13 +811,13 @@ export const SarIprInspectionModal: React.FC<{
     setResult(editing?.result || 'PASS');
     const wbRows = det?.parameters && det.parameters.length > 0
       ? det.parameters
-      : workbenchData
+      : hasWorkbenchParams && workbenchData
       ? workbenchParamsToQcRows(workbenchData.inspectionParams, stage)
       : [];
-    setParams(wbRows.length > 0 ? wbRows : [emptyQcParameterRow()]);
+    setParams(wbRows);
     setRemarks(editing?.remarks || '');
     setErr(null);
-  }, [open, mode, prc, editing, workbenchData]);
+  }, [open, mode, prc, editing, workbenchData, hasWorkbenchParams]);
 
   const machineOptions = useMemo(
     () => configMasters.filter((c) => c.masterType === 'MACHINE').map((m) => ({ value: m.name, label: m.name, sublabel: m.code })),
@@ -853,12 +868,20 @@ export const SarIprInspectionModal: React.FC<{
                 setErr(check.errors[0]);
                 return;
               }
+              if (!hasWorkbenchParams && !params.some((p) => p.parameter.trim() && p.result.trim())) {
+                setErr('Inspection parameters are Not defined in Item Workbench — enter at least 1 manual parameter with Result.');
+                return;
+              }
+              if (params.some((p) => (p.parameter.trim() || p.specification.trim() || p.reading.trim()) && !p.result.trim())) {
+                setErr('Select Result (OK / NOT OK / DEV) for every parameter row.');
+                return;
+              }
               setErr(null);
               setSaving(true);
               try {
                 const details: QualityDetails = {
                   ...(editing ? parseQualityDetails(editing.detailsJson) : {}),
-                  parameters: params.filter((p) => p.parameter.trim() || p.reading.trim()),
+                  parameters: params.filter((p) => p.parameter.trim() || p.specification.trim() || p.reading.trim()),
                 };
                 await onSave(
                   {
@@ -934,7 +957,12 @@ export const SarIprInspectionModal: React.FC<{
         <Field label="Sampling Qty" value={samplingQty} onChange={setSamplingQty} type="number" />
         <SelectField label="Inspection Result" value={result} options={['PASS', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
       </div>
-      <ParameterRowsEditor rows={params} onChange={setParams} gaugeOptions={gaugeOptions} />
+      {!hasWorkbenchParams && (
+        <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs font-medium text-amber-700 dark:text-amber-300">
+          Inspection Parameters: Not defined in Item Workbench — add parameter row(s) manually with Result.
+        </div>
+      )}
+      <ParameterRowsEditor rows={params} onChange={setParams} gaugeOptions={gaugeOptions} requireExplicitResult={!hasWorkbenchParams} />
       <TextAreaField label="Remarks" value={remarks} onChange={setRemarks} rows={2} />
     </Modal>
   );
@@ -957,12 +985,18 @@ export const VendorInspectionModal: React.FC<{
   const [acceptedQty, setAcceptedQty] = useState(String(editing?.acceptedQty ?? challan?.challanQty ?? 0));
   const [rejectedQty, setRejectedQty] = useState(String(editing?.rejectedQty ?? 0));
   const [result, setResult] = useState<QcRecord['result']>('PASS');
-  const [params, setParams] = useState<QcParameterRow[]>([emptyQcParameterRow()]);
+  const [params, setParams] = useState<QcParameterRow[]>([]);
   const [thumb, setThumb] = useState('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
+
+  const vendorWorkbench = useMemo(() => {
+    const prod = editing?.productName || challan?.productName || '';
+    return prod ? resolveWorkbenchForProduct(prod, items, bomDefinitions) : null;
+  }, [editing, challan, items, bomDefinitions]);
+  const hasWorkbenchParams = Boolean(vendorWorkbench && vendorWorkbench.inspectionParams.length > 0);
 
   useEffect(() => {
     if (!challan && !editing) {
@@ -979,19 +1013,17 @@ export const VendorInspectionModal: React.FC<{
     setAcceptedQty(String(editing?.acceptedQty ?? chQty));
     setRejectedQty(String(editing?.rejectedQty ?? 0));
     setResult(editing?.result || 'PASS');
-    const prod = editing?.productName || challan?.productName || '';
     const proc = editing?.processName || challan?.processName || '';
-    const wb = resolveWorkbenchForProduct(prod, items, bomDefinitions);
     const wbRows = det?.parameters && det.parameters.length > 0
       ? det.parameters
-      : wb
-      ? workbenchParamsToQcRows(wb.inspectionParams, proc)
+      : hasWorkbenchParams && vendorWorkbench
+      ? workbenchParamsToQcRows(vendorWorkbench.inspectionParams, proc)
       : [];
-    setParams(wbRows.length > 0 ? wbRows : [emptyQcParameterRow()]);
+    setParams(wbRows);
     setThumb(editing?.reportImageThumb || '');
     setRemarks(editing?.remarks || '');
     setErr(null);
-  }, [challan, editing, items, bomDefinitions]);
+  }, [challan, editing, vendorWorkbench, hasWorkbenchParams]);
 
   if (!challan && !editing) return null;
   const activeReportNo = editing?.reportNo || reportNo;
@@ -1031,6 +1063,14 @@ export const VendorInspectionModal: React.FC<{
                 setErr(check.errors[0]);
                 return;
               }
+              if (!hasWorkbenchParams && !params.some((p) => p.parameter.trim() && p.result.trim())) {
+                setErr('Inspection parameters are Not defined in Item Workbench — enter at least 1 manual parameter with Result.');
+                return;
+              }
+              if (params.some((p) => (p.parameter.trim() || p.specification.trim() || p.s1.trim()) && !p.result.trim())) {
+                setErr('Select Result (OK / NOT OK / DEV) for every parameter row.');
+                return;
+              }
               setErr(null);
               setSaving(true);
               try {
@@ -1038,7 +1078,7 @@ export const VendorInspectionModal: React.FC<{
                   ...(editing ? parseQualityDetails(editing.detailsJson) : {}),
                   challanNo: activeChallanNo,
                   challanDate: challan?.challanDate || parseQualityDetails(editing?.detailsJson).challanDate,
-                  parameters: params.filter((p) => p.parameter.trim() || p.s1.trim()),
+                  parameters: params.filter((p) => p.parameter.trim() || p.specification.trim() || p.s1.trim()),
                 };
                 await onSave(
                   {
@@ -1091,7 +1131,12 @@ export const VendorInspectionModal: React.FC<{
         <Field label="Rejected Qty" value={rejectedQty} onChange={setRejectedQty} type="number" mono />
       </div>
       <SelectField label="Result" value={result} options={['PASS', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
-      <ParameterRowsEditor rows={params} onChange={setParams} gaugeOptions={gaugeOptions} multiSample />
+      {!hasWorkbenchParams && (
+        <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs font-medium text-amber-700 dark:text-amber-300">
+          Inspection Parameters: Not defined in Item Workbench — add parameter row(s) manually with Result.
+        </div>
+      )}
+      <ParameterRowsEditor rows={params} onChange={setParams} gaugeOptions={gaugeOptions} multiSample requireExplicitResult={!hasWorkbenchParams} />
       <div className="flex items-center gap-3">
         <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-[var(--gvpl-border)] cursor-pointer">
           <Upload className="w-3.5 h-3.5" />
@@ -1132,11 +1177,17 @@ export const PdiInspectionModal: React.FC<{
   const [acceptedQty, setAcceptedQty] = useState(String(editing?.acceptedQty ?? prc?.qty ?? 0));
   const [rejectedQty, setRejectedQty] = useState(String(editing?.rejectedQty ?? 0));
   const [result, setResult] = useState<QcRecord['result']>('PASS');
-  const [params, setParams] = useState<QcParameterRow[]>([emptyQcParameterRow()]);
+  const [params, setParams] = useState<QcParameterRow[]>([]);
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
+
+  const pdiWorkbench = useMemo(() => {
+    const prod = editing?.productName || prc?.productName || '';
+    return prod ? resolveWorkbenchForProduct(prod, items, bomDefinitions) : null;
+  }, [editing, prc, items, bomDefinitions]);
+  const hasWorkbenchParams = Boolean(pdiWorkbench && pdiWorkbench.inspectionParams.length > 0);
 
   useEffect(() => {
     if (!prc && !editing) {
@@ -1154,17 +1205,15 @@ export const PdiInspectionModal: React.FC<{
     setAcceptedQty(String(editing?.acceptedQty ?? baseQty));
     setRejectedQty(String(editing?.rejectedQty ?? 0));
     setResult(editing?.result || 'PASS');
-    const prod = editing?.productName || prc?.productName || '';
-    const wb = resolveWorkbenchForProduct(prod, items, bomDefinitions);
     const wbRows = det?.parameters && det.parameters.length > 0
       ? det.parameters
-      : wb
-      ? workbenchParamsToQcRows(wb.inspectionParams)
+      : hasWorkbenchParams && pdiWorkbench
+      ? workbenchParamsToQcRows(pdiWorkbench.inspectionParams)
       : [];
-    setParams(wbRows.length > 0 ? wbRows : [emptyQcParameterRow()]);
+    setParams(wbRows);
     setRemarks(editing?.remarks || '');
     setErr(null);
-  }, [prc, editing, items, bomDefinitions]);
+  }, [prc, editing, pdiWorkbench, hasWorkbenchParams]);
 
   if (!prc && !editing) return null;
   const activeReportNo = editing?.reportNo || reportNo;
@@ -1209,6 +1258,14 @@ export const PdiInspectionModal: React.FC<{
                 setErr(check.errors[0]);
                 return;
               }
+              if (!hasWorkbenchParams && !params.some((p) => p.parameter.trim() && p.result.trim())) {
+                setErr('Inspection parameters are Not defined in Item Workbench — enter at least 1 manual parameter with Result.');
+                return;
+              }
+              if (params.some((p) => (p.parameter.trim() || p.specification.trim() || p.s1.trim()) && !p.result.trim())) {
+                setErr('Select Result (OK / NOT OK / DEV) for every parameter row.');
+                return;
+              }
               setErr(null);
               setSaving(true);
               try {
@@ -1217,7 +1274,7 @@ export const PdiInspectionModal: React.FC<{
                   soNo: activeSoNo,
                   soDate: prc?.soDate || parseQualityDetails(editing?.detailsJson).soDate,
                   revNo: revNo.trim(),
-                  parameters: params.filter((p) => p.parameter.trim() || p.s1.trim()),
+                  parameters: params.filter((p) => p.parameter.trim() || p.specification.trim() || p.s1.trim()),
                 };
                 await onSave(
                   {
@@ -1271,7 +1328,12 @@ export const PdiInspectionModal: React.FC<{
         <Field label="Rejected Qty" value={rejectedQty} onChange={setRejectedQty} type="number" mono />
       </div>
       <SelectField label="PDI Result" value={result} options={['PASS', 'HOLD', 'FAIL']} onChange={(v) => setResult(v as QcRecord['result'])} />
-      <ParameterRowsEditor rows={params} onChange={setParams} gaugeOptions={gaugeOptions} multiSample />
+      {!hasWorkbenchParams && (
+        <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs font-medium text-amber-700 dark:text-amber-300">
+          Inspection Parameters: Not defined in Item Workbench — add parameter row(s) manually with Result.
+        </div>
+      )}
+      <ParameterRowsEditor rows={params} onChange={setParams} gaugeOptions={gaugeOptions} multiSample requireExplicitResult={!hasWorkbenchParams} />
       <TextAreaField label="PDI Notes / Packing Verification" value={remarks} onChange={setRemarks} rows={2} />
     </Modal>
   );

@@ -212,3 +212,77 @@ test('tryBuildLocalNexusPlanOrClarify ignores ERP valve/directory queries and ha
   assert.equal(calcMatch?.plan?.steps[0]?.kind, 'OS_OPEN_APP');
   assert.equal(calcMatch?.plan?.steps[0]?.target?.toLowerCase(), 'calculator');
 });
+
+test('Electron nexusBridge enforces dialog confirmation with default Cancel, sanitized child env, and safeStorage encryption', async () => {
+  const sanitized = nexusBridge.buildSanitizedChildEnv({
+    PATH: '/usr/bin',
+    HOME: '/home/tester',
+    GITHUB_TOKEN: 'ghp_secret_must_never_leak',
+    FIREBASE_TOKEN: 'fb_secret',
+    NVIDIA_API_KEY: 'nvapi-secret',
+  });
+  assert.equal(sanitized.PATH, '/usr/bin');
+  assert.equal(sanitized.HOME, '/home/tester');
+  assert.equal(sanitized.CI, '1');
+  assert.equal(sanitized.GITHUB_TOKEN, undefined);
+  assert.equal(sanitized.FIREBASE_TOKEN, undefined);
+  assert.equal(sanitized.NVIDIA_API_KEY, undefined);
+
+  const seenOpts: Array<{ defaultId: number; cancelId: number; detail: string }> = [];
+  const fakeCancelDialog = {
+    showMessageBox: async (_w: unknown, opts?: { defaultId: number; cancelId: number; detail: string }) => {
+      const o = (opts || _w) as { defaultId: number; cancelId: number; detail: string };
+      seenOpts.push(o);
+      return { response: 0 };
+    },
+  };
+  assert.equal(
+    await nexusBridge.confirmCommandExecWithDialog({
+      dialog: fakeCancelDialog,
+      command: 'git status && echo hi',
+      cwd: '/tmp/work',
+    }),
+    false
+  );
+  assert.equal(seenOpts[0].defaultId, 0);
+  assert.equal(seenOpts[0].cancelId, 0);
+  assert.ok(seenOpts[0].detail.includes('git status && echo hi'));
+  assert.equal(
+    await nexusBridge.confirmFileWriteWithDialog({
+      dialog: {
+        showMessageBox: async (_w: unknown, opts?: { defaultId: number; cancelId: number; detail: string }) => {
+          const o = (opts || _w) as { defaultId: number; cancelId: number; detail: string };
+          seenOpts.push(o);
+          return { response: 1 };
+        },
+      },
+      filePath: '/tmp/work/out.txt',
+      byteLength: 12,
+    }),
+    true
+  );
+  assert.ok(seenOpts[1].detail.includes('/tmp/work/out.txt'));
+
+  const vaultFile = path.join('/tmp', `gvpl-sec-test-${Date.now()}.json`);
+  try {
+    const fakeSafeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (text: string) => Buffer.from(`ENC::${text}`, 'utf8'),
+      decryptString: (buf: Buffer) => {
+        const s = buf.toString('utf8');
+        return s.startsWith('ENC::') ? s.slice(5) : '';
+      },
+    };
+    const handlers = nexusBridge.createSafeStorageHandlers({ safeStorage: fakeSafeStorage, vaultFilePath: vaultFile });
+    assert.equal(handlers.isAvailable(), true);
+    assert.equal(handlers.setItem('gh_tok', 'ghp_1234567890abcdef1234'), true);
+    const rawDisk = fs.readFileSync(vaultFile, 'utf8');
+    assert.ok(!rawDisk.includes('ghp_1234567890abcdef1234'));
+    assert.equal(handlers.getItem('gh_tok'), 'ghp_1234567890abcdef1234');
+    assert.equal(handlers.removeItem('gh_tok'), true);
+    assert.equal(handlers.getItem('gh_tok'), '');
+  } finally {
+    if (fs.existsSync(vaultFile)) fs.unlinkSync(vaultFile);
+  }
+});
+

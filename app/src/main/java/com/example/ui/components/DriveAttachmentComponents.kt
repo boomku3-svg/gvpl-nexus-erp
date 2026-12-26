@@ -120,9 +120,12 @@ fun DriveAttachmentPickerField(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 520, 72)?.let {
-                onValueChange(it)
+            val compressed = Phase3Engines.compressImageUriToBase64DataUrl(context, uri, 520, 72)
+            if (compressed != null) {
+                onValueChange(compressed)
                 viewModel.showMessage("Photo proof attached.")
+            } else {
+                viewModel.showMessage("Image is too large even after compression. Select a smaller photo or upload to Drive.")
             }
         }
     }

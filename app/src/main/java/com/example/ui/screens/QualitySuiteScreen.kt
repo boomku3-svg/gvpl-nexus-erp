@@ -661,7 +661,9 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text("Date: ${r.inspectionDate} | Belongs To: ${det.rejBelongsTo} | Qty: ${ErpFormatters.qty(r.inspectedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                if (canModify && !r.consequenceApplied) {
+                                                val currentUid = session.member?.uid.orEmpty()
+                                                val canRetryOwn = canWrite && currentUid.isNotBlank() && r.createdBy == currentUid
+                                                if ((canModify || canRetryOwn) && !r.consequenceApplied) {
                                                     Button(
                                                         onClick = { viewModel.retryRejectionReviewConsequence(r) },
                                                         modifier = Modifier.heightIn(min = 48.dp),

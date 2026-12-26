@@ -572,3 +572,45 @@ export function evaluateDeliveryChallanGate(params: {
 
   return errors;
 }
+
+const PAYLOAD_FIELD_MAX_LENGTHS: Record<string, Record<string, number>> = {
+  items: { imageThumb: 85000, bomSummary: 8000 },
+  purchase_orders: { lineItemsText: 16000, termsText: 4000 },
+  store_transactions: { lineItemsText: 16000 },
+  prcs: { requiredMaterialsJson: 24000, processRouteJson: 12000 },
+  qc_records: { detailsJson: 16000, reportImageThumb: 150000, photoProofDataUrl: 150000 },
+  dispatches: { itemsJson: 24000, batchDetailsJson: 12000, photoProofDataUrl: 150000, boxDetailsText: 1500 },
+  sales_docs: { itemsJson: 32000, termsAndConditions: 8000 },
+  maintenance_downtime: { sparesJson: 8000 },
+  finance_vouchers: { itemsJson: 32000, packingCratesJson: 16000 },
+  bom_definitions: { bomLinesJson: 64000, workbenchJson: 64000 },
+  qa_compliance_records: { photoProofDataUrl: 150000 },
+  capa_records: { photoProofDataUrl: 150000 },
+  company_info: { signatureImageDataUrl: 150000, stampImageDataUrl: 150000 },
+};
+
+const IMAGE_SIZE_KEYS = new Set([
+  'photoProofDataUrl',
+  'reportImageThumb',
+  'imageThumb',
+  'signatureImageDataUrl',
+  'stampImageDataUrl',
+]);
+
+export function validatePayloadFieldSizes(
+  collectionName: string,
+  payload: Record<string, unknown>
+): string | null {
+  const limits = PAYLOAD_FIELD_MAX_LENGTHS[collectionName];
+  if (!limits) return null;
+  for (const [field, maxLen] of Object.entries(limits)) {
+    const val = payload[field];
+    if (typeof val === 'string' && val.length > maxLen) {
+      if (IMAGE_SIZE_KEYS.has(field)) {
+        return `Attached image (${field}) is too large (${val.length.toLocaleString()} chars, max ${maxLen.toLocaleString()}). Compress or upload a smaller image; record was not saved.`;
+      }
+      return `${field} data is too large (${val.length.toLocaleString()} chars, max ${maxLen.toLocaleString()}) and was not saved because truncating would corrupt records. Reduce items or split the document.`;
+    }
+  }
+  return null;
+}

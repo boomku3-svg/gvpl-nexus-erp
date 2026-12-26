@@ -172,10 +172,6 @@ export const ItemDetailWorkbenchModal: React.FC<ItemDetailWorkbenchModalProps> =
         if (nextPackType && nextPackType !== (item.packingType || '')) {
           itemPatch.packingType = nextPackType;
         }
-        const nextWt = Number(primaryPack.netWeightKg || 0);
-        if (nextWt > 0 && Math.abs(nextWt - Number(item.weightKg || 0)) > 0.0001) {
-          itemPatch.weightKg = nextWt;
-        }
         if (Object.keys(itemPatch).length > 0) {
           await saveRecord(
             FIRESTORE_COLLECTIONS.ITEMS,

@@ -29,23 +29,90 @@ function getStorageKey(scope?: string): string {
   return norm ? `${VAULT_PREFIX}::${norm}` : LEGACY_UNSCOPED_KEY;
 }
 
+function getSecureStorageBridge(): {
+  isAvailable: () => boolean;
+  getItem: (key: string) => string;
+  setItem: (key: string, value: string) => boolean;
+  removeItem: (key: string) => boolean;
+} | null {
+  if (typeof window === 'undefined') return null;
+  const sec = (window as unknown as {
+    gvplDesktop?: {
+      secureStorage?: {
+        isAvailable: () => boolean;
+        getItem: (key: string) => string;
+        setItem: (key: string, value: string) => boolean;
+        removeItem: (key: string) => boolean;
+      };
+    };
+  }).gvplDesktop?.secureStorage;
+  if (!sec || typeof sec.isAvailable !== 'function') return null;
+  try {
+    return sec.isAvailable() ? sec : null;
+  } catch {
+    return null;
+  }
+}
+
+function getSecureTokenKey(scope?: string): string {
+  const norm = normalizeScope(scope);
+  return norm ? `${VAULT_PREFIX}_token::${norm}` : `${VAULT_PREFIX}_token`;
+}
+
 export function loadNexusVault(scope?: string, storageOverride?: Storage): NexusAgentVault {
   const store = storageOverride || (typeof window !== 'undefined' ? window.localStorage : null);
-  if (!store) return { ...DEFAULT_VAULT };
-  try {
-    const raw = store.getItem(getStorageKey(scope));
-    if (!raw) return { ...DEFAULT_VAULT };
-    const parsed = JSON.parse(raw) as Partial<NexusAgentVault>;
-    return {
-      githubToken: typeof parsed.githubToken === 'string' ? parsed.githubToken.trim() : '',
-      githubUsername: typeof parsed.githubUsername === 'string' ? parsed.githubUsername.trim() : '',
-      preferredWorkspacePath: typeof parsed.preferredWorkspacePath === 'string' ? parsed.preferredWorkspacePath.trim() : '',
-      routerAdminUrl: typeof parsed.routerAdminUrl === 'string' ? parsed.routerAdminUrl.trim() : '',
-      autoHealOnError: typeof parsed.autoHealOnError === 'boolean' ? parsed.autoHealOnError : true,
-    };
-  } catch {
-    return { ...DEFAULT_VAULT };
+  const sec = storageOverride ? null : getSecureStorageBridge();
+  let parsedMeta: Partial<NexusAgentVault> = {};
+  let legacyPlainToken = '';
+  if (store) {
+    try {
+      const raw = store.getItem(getStorageKey(scope));
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<NexusAgentVault>;
+        parsedMeta = parsed || {};
+        legacyPlainToken = typeof parsed?.githubToken === 'string' ? parsed.githubToken.trim() : '';
+      }
+    } catch {
+      parsedMeta = {};
+    }
   }
+  let githubToken = legacyPlainToken;
+  if (sec) {
+    const secKey = getSecureTokenKey(scope);
+    const storedSecret = sec.getItem(secKey).trim();
+    if (storedSecret) {
+      githubToken = storedSecret;
+    } else if (legacyPlainToken) {
+      sec.setItem(secKey, legacyPlainToken);
+    }
+    // Scrub any legacy plaintext githubToken from localStorage once secureStorage is active
+    if (store && legacyPlainToken) {
+      try {
+        store.setItem(
+          getStorageKey(scope),
+          JSON.stringify({
+            githubToken: '',
+            githubUsername: typeof parsedMeta.githubUsername === 'string' ? parsedMeta.githubUsername.trim() : '',
+            preferredWorkspacePath:
+              typeof parsedMeta.preferredWorkspacePath === 'string' ? parsedMeta.preferredWorkspacePath.trim() : '',
+            routerAdminUrl: typeof parsedMeta.routerAdminUrl === 'string' ? parsedMeta.routerAdminUrl.trim() : '',
+            autoHealOnError: typeof parsedMeta.autoHealOnError === 'boolean' ? parsedMeta.autoHealOnError : true,
+          })
+        );
+      } catch {
+        // ignore quota errors
+      }
+    }
+  }
+  if (!store && !sec) return { ...DEFAULT_VAULT };
+  return {
+    githubToken,
+    githubUsername: typeof parsedMeta.githubUsername === 'string' ? parsedMeta.githubUsername.trim() : '',
+    preferredWorkspacePath:
+      typeof parsedMeta.preferredWorkspacePath === 'string' ? parsedMeta.preferredWorkspacePath.trim() : '',
+    routerAdminUrl: typeof parsedMeta.routerAdminUrl === 'string' ? parsedMeta.routerAdminUrl.trim() : '',
+    autoHealOnError: typeof parsedMeta.autoHealOnError === 'boolean' ? parsedMeta.autoHealOnError : true,
+  };
 }
 
 export function saveNexusVault(
@@ -62,10 +129,20 @@ export function saveNexusVault(
     routerAdminUrl: next.routerAdminUrl !== undefined ? next.routerAdminUrl.trim() : current.routerAdminUrl,
     autoHealOnError: next.autoHealOnError !== undefined ? next.autoHealOnError : current.autoHealOnError,
   };
+  const sec = storageOverride ? null : getSecureStorageBridge();
+  if (sec) {
+    const secKey = getSecureTokenKey(scope);
+    if (merged.githubToken) {
+      sec.setItem(secKey, merged.githubToken);
+    } else {
+      sec.removeItem(secKey);
+    }
+  }
   const store = storageOverride || (typeof window !== 'undefined' ? window.localStorage : null);
   if (store) {
     try {
-      store.setItem(getStorageKey(scope), JSON.stringify(merged));
+      const persisted = sec ? { ...merged, githubToken: '' } : merged;
+      store.setItem(getStorageKey(scope), JSON.stringify(persisted));
     } catch {
       // ignore quota errors
     }

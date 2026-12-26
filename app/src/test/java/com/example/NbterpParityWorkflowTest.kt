@@ -157,8 +157,46 @@ class NbterpParityWorkflowTest {
         assertEquals(30.0, finishCard!!.inQty, 0.001)
         assertEquals(12.0, finishCard.okQty, 0.001)
         assertEquals(5.0, finishCard.pendingQc, 0.001)
-        assertEquals(25.0, finishCard.stock, 0.001)
+        assertEquals(30.0, finishCard.stock, 0.001)
         assertEquals(1, finishCard.activePrcCount)
+
+        val partialPrc = PrcRecord(
+            id = "p_part",
+            prcNo = "PRC/26-27/2",
+            currentStage = "Cutting",
+            qty = 100.0,
+            stageStockQty = 90.0,
+            status = "IN_PROGRESS"
+        )
+        val partialLogs = listOf(
+            ProcessLogRecord(
+                id = "pl1",
+                prcId = "p_part",
+                prcNo = "PRC/26-27/2",
+                stageName = "Cutting",
+                nextStage = "Cutting",
+                actionType = "LOG",
+                acceptedQty = 100.0
+            ),
+            ProcessLogRecord(
+                id = "pl2",
+                prcId = "p_part",
+                prcNo = "PRC/26-27/2",
+                stageName = "Cutting",
+                nextStage = "Forging",
+                actionType = "MOVEMENT",
+                acceptedQty = 10.0
+            )
+        )
+        val splitCards = ProductionCatalog.computeStageBoardCards(emptyList(), listOf(partialPrc), emptyList(), partialLogs)
+        val cuttingCard = splitCards.firstOrNull { it.stageName == "Cutting" }
+        val forgingCard = splitCards.firstOrNull { it.stageName == "Forging" }
+        assertEquals(100.0, cuttingCard?.inQty ?: 0.0, 0.001)
+        assertEquals(0.0, cuttingCard?.okQty ?: -1.0, 0.001)
+        assertEquals(90.0, cuttingCard?.stock ?: 0.0, 0.001)
+        assertEquals(10.0, forgingCard?.inQty ?: 0.0, 0.001)
+        assertEquals(0.0, forgingCard?.okQty ?: -1.0, 0.001)
+        assertEquals(10.0, forgingCard?.stock ?: 0.0, 0.001)
     }
 
     @Test
@@ -243,4 +281,25 @@ class NbterpParityWorkflowTest {
         assertEquals(1, negBatches.size)
         assertEquals(-5.0, negBatches[0].availableQty, 0.001)
     }
+
+    @Test
+    fun `Unsaved ItemWorkbenchCatalog buildDefault leaves processes packing and inspection params empty`() {
+        val unsavedItem = ItemRecord(
+            id = "fg-unsaved",
+            itemType = "FINISH_GOODS",
+            itemCode = "GV-NEW-50",
+            itemName = "50mm Globe Valve",
+            uom = "NOS",
+            weightKg = 3.4,
+            bomSummary = "ASTM A216 WCB Body::1"
+        )
+        val wb = ItemWorkbenchCatalog.buildDefault(unsavedItem, null, listOf(unsavedItem), emptyList())
+        assertTrue(wb.processes.isEmpty())
+        assertTrue(wb.processDetails.isEmpty())
+        assertTrue(wb.packingStandards.isEmpty())
+        assertTrue(wb.inspectionParams.isEmpty())
+        assertEquals(1, wb.bomMaterials.size)
+        assertEquals("ASTM A216 WCB Body", wb.bomMaterials[0].componentName)
+    }
 }
+

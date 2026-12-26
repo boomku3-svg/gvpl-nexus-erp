@@ -20,7 +20,7 @@ function monthsToPmFrequency(months: number): string {
   return 'Yearly';
 }
 
-function extractGaugeCodeFromPlan(plan: MachineDowntimeRecord): string {
+export function extractGaugeCodeFromPlan(plan: MachineDowntimeRecord): string {
   const explicit = (plan.linkedGaugeCode || '').trim();
   if (explicit) return explicit;
   const act = (plan.activityName || '').trim();
@@ -28,6 +28,21 @@ function extractGaugeCodeFromPlan(plan: MachineDowntimeRecord): string {
     return act.slice('gauge calibration:'.length).trim();
   }
   return '';
+}
+
+export function findMatchingOpenGaugePlan(
+  machineDowntime: MachineDowntimeRecord[],
+  gaugeCode: string
+): MachineDowntimeRecord | undefined {
+  const codeLower = gaugeCode.trim().toLowerCase();
+  if (!codeLower) return undefined;
+  return machineDowntime.find((m) => {
+    if (effectiveRecordType(m) !== 'PM_PLAN') return false;
+    const stage = effectiveWorkflowStage(m);
+    if (stage === 'COMPLETED' || m.status === 'RESOLVED') return false;
+    const linked = extractGaugeCodeFromPlan(m).toLowerCase();
+    return Boolean(linked) && linked === codeLower;
+  });
 }
 
 export async function syncGaugeMaintenancePlan(params: {
@@ -71,14 +86,7 @@ export async function syncGaugeMaintenancePlan(params: {
     }
 
     const codeLower = gaugeCode.toLowerCase();
-    const openPlan = machineDowntime.find((m) => {
-      if (effectiveRecordType(m) !== 'PM_PLAN') return false;
-      const stage = effectiveWorkflowStage(m);
-      if (stage === 'COMPLETED' || m.status === 'RESOLVED') return false;
-      const linked = extractGaugeCodeFromPlan(m).toLowerCase();
-      if (linked && linked === codeLower) return true;
-      return (m.activityName || '').toLowerCase().includes(codeLower);
-    });
+    const openPlan = findMatchingOpenGaugePlan(machineDowntime, gaugeCode);
 
     const targetMachineName = `${gaugeCode} - ${(gaugeRecord.productName || gaugeCode).trim()}`.slice(0, 100);
     const targetFreq = monthsToPmFrequency(det.frequencyMonths || 12);

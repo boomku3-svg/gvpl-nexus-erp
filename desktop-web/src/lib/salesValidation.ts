@@ -305,15 +305,27 @@ export function validateSalesDocSave(params: {
   }
 
   const srcId = String(doc.sourceDocId || '').trim();
-  if (!isEdit && srcId && (docType === 'QUOTATION' || docType === 'SALES_ORDER')) {
-    const existingDownstream = existingDocs.find(
-      (ex) =>
-        ex.id !== doc.id &&
-        String(ex.docType || '').toUpperCase() === docType &&
-        String(ex.sourceDocId || '').trim() === srcId &&
-        !['CANCELLED', 'REGRETTED'].includes(String(ex.status || '').toUpperCase()) &&
-        !(docType === 'QUOTATION' && Boolean(docNo) && normSalesKey(ex.docNo) === normSalesKey(docNo))
-    );
+  const srcNo = String(doc.sourceDocNo || '').trim();
+  const normSrcNo = normSalesKey(srcNo);
+  if (
+    !isEdit &&
+    ((docType === 'QUOTATION' && Boolean(srcId)) ||
+      (docType === 'SALES_ORDER' && (Boolean(srcId) || Boolean(normSrcNo))))
+  ) {
+    const existingDownstream = existingDocs.find((ex) => {
+      if (ex.id === doc.id) return false;
+      if (String(ex.docType || '').toUpperCase() !== docType) return false;
+      if (['CANCELLED', 'REGRETTED'].includes(String(ex.status || '').toUpperCase())) return false;
+      if (docType === 'QUOTATION' && Boolean(docNo) && normSalesKey(ex.docNo) === normSalesKey(docNo)) {
+        return false;
+      }
+      const sameId = Boolean(srcId) && String(ex.sourceDocId || '').trim() === srcId;
+      const sameNo =
+        docType === 'SALES_ORDER' &&
+        Boolean(normSrcNo) &&
+        normSalesKey(ex.sourceDocNo) === normSrcNo;
+      return sameId || sameNo;
+    });
     if (existingDownstream) {
       const srcLabel = docType === 'QUOTATION' ? 'Enquiry' : 'Quotation';
       errors.push(
@@ -360,12 +372,15 @@ export function validateConversionEligibility(
   if (targetDocType === 'QUOTATION' && String(sourceDoc.feasibleStatus || '').toUpperCase() === 'NOT_FEASIBLE') {
     errors.push(`Cannot convert Enquiry ${sourceDoc.docNo}: feasibility is marked NOT FEASIBLE.`);
   }
+  const normSourceNo = normSalesKey(sourceDoc.docNo);
   const dup = existingDocs.find(
     (ex) =>
       String(ex.docType || '').toUpperCase() === targetDocType &&
-      String(ex.sourceDocId || '').trim() === String(sourceDoc.id || '').trim() &&
-      Boolean(sourceDoc.id) &&
-      !['CANCELLED', 'REGRETTED'].includes(String(ex.status || '').toUpperCase())
+      !['CANCELLED', 'REGRETTED'].includes(String(ex.status || '').toUpperCase()) &&
+      ((Boolean(sourceDoc.id) && String(ex.sourceDocId || '').trim() === String(sourceDoc.id || '').trim()) ||
+        (targetDocType === 'SALES_ORDER' &&
+          Boolean(normSourceNo) &&
+          normSalesKey(ex.sourceDocNo) === normSourceNo))
   );
   if (dup) {
     errors.push(`${sourceDoc.docNo} was already converted to ${dup.docNo}.`);

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { InlineFormError, KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
+import { todayIsoDate } from '../lib/csv';
 import { computeMachineOee } from '../lib/phase3Engines';
 import {
   MAINTENANCE_FREQUENCIES,
@@ -76,7 +77,7 @@ function exportRowsToCsv(filename: string, headers: string[], rows: (string | nu
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${filename}_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `${filename}_${todayIsoDate()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -88,6 +89,7 @@ export const MaintenanceSuiteView: React.FC = () => {
     currentMember,
     isAdmin,
     machineDowntime,
+    allMachineDowntime,
     allQcRecords,
     processLogs,
     configMasters,
@@ -184,7 +186,7 @@ export const MaintenanceSuiteView: React.FC = () => {
     };
     const mergedSpares = [...existingSpares, newSpare];
     const totalCost = computeSparesTotalCost(mergedSpares, items);
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayIsoDate();
     const refDocNo = issuingSpareFor.logNo || 'MNT';
     const txnPayload = {
       txnType: 'TOOL_ISSUE',
@@ -257,21 +259,26 @@ export const MaintenanceSuiteView: React.FC = () => {
     [configMasters]
   );
 
+  const maintPool = useMemo(
+    () => (allMachineDowntime.length > 0 ? allMachineDowntime : machineDowntime),
+    [allMachineDowntime, machineDowntime]
+  );
+
   const breakdowns = useMemo(
     () => machineDowntime.filter((r) => effectiveRecordType(r) === 'BREAKDOWN'),
     [machineDowntime]
   );
   const pmPlans = useMemo(
-    () => machineDowntime.filter((r) => effectiveRecordType(r) === 'PM_PLAN'),
-    [machineDowntime]
+    () => maintPool.filter((r) => effectiveRecordType(r) === 'PM_PLAN'),
+    [maintPool]
   );
 
   const openBreakdowns = useMemo(() => breakdowns.filter((b) => b.status !== 'RESOLVED'), [breakdowns]);
   const completedBreakdowns = useMemo(() => breakdowns.filter((b) => b.status === 'RESOLVED'), [breakdowns]);
 
   const duePmRows = useMemo(
-    () => computeAutoDuePmRows(machines, activities, machineDowntime, frequencyFilter),
-    [machines, activities, machineDowntime, frequencyFilter]
+    () => computeAutoDuePmRows(machines, activities, maintPool, frequencyFilter),
+    [machines, activities, maintPool, frequencyFilter]
   );
   const overduePmCount = useMemo(() => duePmRows.filter((r) => r.isOverdue).length, [duePmRows]);
   const dueTodayPmCount = useMemo(() => duePmRows.filter((r) => r.isDueToday).length, [duePmRows]);
@@ -311,8 +318,8 @@ export const MaintenanceSuiteView: React.FC = () => {
   );
 
   const machineSummaries = useMemo(
-    () => buildMachineReportSummaries(machines, activities, machineDowntime),
-    [machines, activities, machineDowntime]
+    () => buildMachineReportSummaries(machines, activities, maintPool),
+    [machines, activities, maintPool]
   );
 
   const fyShort = (financialYear || '2026-27').slice(-5);
@@ -322,7 +329,7 @@ export const MaintenanceSuiteView: React.FC = () => {
     if (!isPm) {
       const check = validateBreakdownSave({
         record: { id: existingId || '', ...payload },
-        existingRecords: machineDowntime,
+        existingRecords: maintPool,
         editingId: existingId,
       });
       if (!check.valid) {
@@ -330,7 +337,7 @@ export const MaintenanceSuiteView: React.FC = () => {
         throw new Error(check.errors[0]);
       }
     } else {
-      const existingRec = existingId ? machineDowntime.find((m) => m.id === existingId) || null : null;
+      const existingRec = existingId ? maintPool.find((m) => m.id === existingId) || null : null;
       const nextStage = effectiveWorkflowStage({ id: existingId || '', ...payload });
       if (!existingRec && nextStage === 'DUE') {
         const pmCheck = validateManualPmPlan({
@@ -339,7 +346,7 @@ export const MaintenanceSuiteView: React.FC = () => {
           frequency: payload.frequency || 'Monthly',
           lastMaintenanceDate: payload.lastMaintenanceDate || '',
           dueDate: payload.dueDate || '',
-          existingRecords: machineDowntime,
+          existingRecords: maintPool,
           editingId: existingId,
         });
         if (!pmCheck.valid) {
@@ -367,7 +374,7 @@ export const MaintenanceSuiteView: React.FC = () => {
 
     const parsedSpares = parseMaintenanceSpares(payload.sparesJson);
     const spareCostTotal = parsedSpares.length > 0 ? computeSparesTotalCost(parsedSpares, items) : Number(payload.spareCostTotal || 0);
-    const docNo = payload.logNo || nextMaintenanceDocNo(isPm ? 'PM' : 'BD', fyShort, machineDowntime);
+    const docNo = payload.logNo || nextMaintenanceDocNo(isPm ? 'PM' : 'BD', fyShort, maintPool);
     await saveRecord(
       FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
       existingId,
@@ -383,7 +390,7 @@ export const MaintenanceSuiteView: React.FC = () => {
             source: 'MAINTENANCE',
             maintenanceRecord: nextRec,
             allQcRecords,
-            machineDowntime,
+            machineDowntime: maintPool,
             financialYear,
             actorName: currentMember?.displayName || 'GVPL Maintenance',
             saveRecord,
@@ -413,7 +420,7 @@ export const MaintenanceSuiteView: React.FC = () => {
       throw new Error(spCheck.errors[0]);
     }
 
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = todayIsoDate();
     const workingStoreTxns = [...allStoreTxns];
     const workingPurchaseDocs = [...allPurchaseDocs];
     const stockDeltas: Record<string, number> = {};
@@ -565,22 +572,22 @@ export const MaintenanceSuiteView: React.FC = () => {
     const schedCheck = validateSchedulePmRows({
       rows: schedulingRows,
       scheduleDate,
-      existingRecords: machineDowntime,
+      existingRecords: maintPool,
     });
     if (!schedCheck.valid) {
       notify(schedCheck.errors[0], 'error');
       throw new Error(schedCheck.errors[0]);
     }
-    const working = [...machineDowntime];
+    const working = [...maintPool];
     let savedCount = 0;
     for (const row of schedulingRows) {
       const existing = row.existingRecordId
-        ? machineDowntime.find((m) => m.id === row.existingRecordId) || null
+        ? maintPool.find((m) => m.id === row.existingRecordId) || null
         : null;
       const logNo = existing?.logNo || nextMaintenanceDocNo('PM', fyShort, working);
       const payload: Omit<MachineDowntimeRecord, 'id'> = {
         logNo,
-        logDate: existing?.logDate || new Date().toISOString().slice(0, 10),
+        logDate: existing?.logDate || todayIsoDate(),
         machineName: row.machineName,
         department: existing?.department || 'Production',
         category: 'PREVENTIVE',

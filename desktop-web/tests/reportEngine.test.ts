@@ -12,6 +12,7 @@ import { computePrcJobCosting } from '../src/lib/enterpriseEngines';
 import { serializeBoxDetailsWithLogistics } from '../src/lib/packingDispatchEngine';
 import { serializeSalesLines, type SalesLineItem } from '../src/lib/salesHelpers';
 import type {
+  BomDefinitionRecord,
   ConfigMasterRecord,
   DispatchRecord,
   FinanceVoucherRecord,
@@ -722,4 +723,60 @@ test('computePrcJobCosting excludes CANCELLED PRCs, uses BOM/master rates, and b
   const report = buildPrcJobCostingReportResult(rows, '26-27', true, '');
   assert.equal(report.rows.length, 1);
   assert.equal(report.rows[0].cells.costBasis, 'BOM_ESTIMATE');
+});
+
+test('inventory_monitoring report uses bomDefinitions in MRP calculation', () => {
+  const fg = makeItem({
+    id: 'fg-bom',
+    itemType: 'FINISH_GOODS',
+    itemCode: 'FG-40',
+    itemName: 'Gate Valve 40MM BOM',
+    stockQty: 0,
+    minStockQty: 0,
+    bomSummary: '',
+  });
+  const rm = makeItem({
+    id: 'rm-bom',
+    itemType: 'RAW_MATERIAL',
+    itemCode: 'RM-40',
+    itemName: 'WCB Casting 40MM',
+    stockQty: 5,
+    minStockQty: 0,
+    bomSummary: '',
+  });
+  const bom = {
+    id: 'bom-1',
+    parentItemId: 'fg-bom',
+    parentItemCode: 'FG-40',
+    parentItemName: 'Gate Valve 40MM BOM',
+    drawingNo: 'DRG-40',
+    drawingRev: 'R0',
+    revisionDate: '2026-06-01',
+    bomLinesJson: JSON.stringify([{ partName: 'WCB Casting 40MM', qtyPerValve: 3, uom: 'NOS' }]),
+    workbenchJson: JSON.stringify({
+      bomMaterials: [{ componentName: 'WCB Casting 40MM', requiredQty: 3, uom: 'NOS' }],
+    }),
+    status: 'ACTIVE',
+    memberUids: [],
+    createdBy: 'u1',
+  } as BomDefinitionRecord;
+  const so = makeSalesDoc({
+    id: 'so-bom',
+    docType: 'SALES_ORDER',
+    docNo: 'SO/26-27/88',
+    docDate: '2026-06-01',
+    status: 'APPROVED',
+    itemsJson: serializeSalesLines([makeSalesLine({ itemName: 'Gate Valve 40MM BOM', qty: 10 })]),
+  });
+
+  const ds = makeBaseDataset({
+    items: [fg, rm],
+    salesDocs: [so],
+    bomDefinitions: [bom],
+  });
+  const rep = generateReport('rpt:store:inventory_monitoring', ds, DEFAULT_REPORT_FILTERS);
+  const rmRow = rep.rows.find((r) => r.cells.itemName === 'WCB Casting 40MM');
+  assert.ok(rmRow);
+  assert.equal(rmRow.cells.demand, '30.00');
+  assert.equal(rmRow.cells.netShortage, '25.00');
 });

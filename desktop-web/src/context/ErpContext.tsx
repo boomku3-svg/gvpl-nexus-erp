@@ -330,6 +330,7 @@ import {
   saveCachedLearningRules,
 } from '../lib/aiLearningMemory';
 import { sortAuditLogsNewestFirst } from '../lib/operationsLogEngine';
+import { validatePayloadFieldSizes } from '../lib/erpValidation';
 
 export type AccessStatus = 'CONFIG_REQUIRED' | 'SIGNED_OUT' | 'LOADING' | 'PENDING_APPROVAL' | 'ACTIVE';
 
@@ -1115,6 +1116,26 @@ function migrateLegacyAiPrefsOnce(scope: string): void {
   }
 }
 
+function getElectronSecureStorage() {
+  if (typeof window === 'undefined') return null;
+  const sec = (window as unknown as {
+    gvplDesktop?: {
+      secureStorage?: {
+        isAvailable: () => boolean;
+        getItem: (key: string) => string;
+        setItem: (key: string, value: string) => boolean;
+        removeItem: (key: string) => boolean;
+      };
+    };
+  }).gvplDesktop?.secureStorage;
+  if (!sec || typeof sec.isAvailable !== 'function') return null;
+  try {
+    return sec.isAvailable() ? sec : null;
+  } catch {
+    return null;
+  }
+}
+
 function loadAiPrefsForScope(scope: string): { apiKey: string; model: string; preference: AiKeyPreference } {
   const norm = normalizeUserScopeKey(scope);
   if (!norm) {
@@ -1123,13 +1144,29 @@ function loadAiPrefsForScope(scope: string): { apiKey: string; model: string; pr
   try {
     migrateLegacyAiPrefsOnce(norm);
     const raw = localStorage.getItem(getScopedAiPrefsKey(norm));
+    const p = raw ? JSON.parse(raw) : {};
+    const legacyApiKey = typeof p.apiKey === 'string' ? p.apiKey : '';
+    const model = typeof p.model === 'string' && p.model ? p.model : ERP_CONSTANTS.AI_MODELS[0];
+    const preference: AiKeyPreference =
+      p.preference === 'PERSONAL' || p.preference === 'WORKSPACE' ? p.preference : 'AUTO';
+    const sec = getElectronSecureStorage();
+    if (sec) {
+      const secKey = `gvpl_gemini_api_key::${norm}`;
+      const storedKey = sec.getItem(secKey).trim();
+      if (!storedKey && legacyApiKey.trim()) {
+        sec.setItem(secKey, legacyApiKey.trim());
+      }
+      if (legacyApiKey) {
+        try {
+          localStorage.setItem(getScopedAiPrefsKey(norm), JSON.stringify({ apiKey: '', model, preference }));
+        } catch {
+          // ignore
+        }
+      }
+      return { apiKey: storedKey || legacyApiKey, model, preference };
+    }
     if (raw) {
-      const p = JSON.parse(raw);
-      return {
-        apiKey: typeof p.apiKey === 'string' ? p.apiKey : '',
-        model: typeof p.model === 'string' && p.model ? p.model : ERP_CONSTANTS.AI_MODELS[0],
-        preference: p.preference === 'PERSONAL' || p.preference === 'WORKSPACE' ? p.preference : 'AUTO',
-      };
+      return { apiKey: legacyApiKey, model, preference };
     }
   } catch {
     // ignore
@@ -1143,8 +1180,15 @@ function saveAiPrefsForScope(
 ): void {
   const norm = normalizeUserScopeKey(scope);
   if (!norm) return;
+  const sec = getElectronSecureStorage();
+  if (sec) {
+    const secKey = `gvpl_gemini_api_key::${norm}`;
+    if (next.apiKey.trim()) sec.setItem(secKey, next.apiKey.trim());
+    else sec.removeItem(secKey);
+  }
   try {
-    localStorage.setItem(getScopedAiPrefsKey(norm), JSON.stringify(next));
+    const payload = sec ? { ...next, apiKey: '' } : next;
+    localStorage.setItem(getScopedAiPrefsKey(norm), JSON.stringify(payload));
   } catch {
     // ignore storage errors
   }
@@ -4575,6 +4619,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', reqAction) ||
           canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'W')
+        : collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS &&
+          Boolean(id) &&
+          (() => {
+            const keys = Object.keys(sanitizePayloadForCollection(collectionName, payload));
+            if (keys.length === 0 || !keys.every((k) => k === 'subStatus' || k === 'consequenceApplied')) {
+              return false;
+            }
+            const existingQcDoc = rawQcRecordsRef.current.find((x) => x.id === id);
+            return !existingQcDoc || !existingQcDoc.createdBy || existingQcDoc.createdBy === user.uid;
+          })()
+        ? canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'M')
         : (collectionName === FIRESTORE_COLLECTIONS.IBR_MTCS ||
             collectionName === FIRESTORE_COLLECTIONS.IBR_LOGS ||
             collectionName === FIRESTORE_COLLECTIONS.IBR_MOVES ||
@@ -4593,6 +4649,23 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             Boolean(String(payload.linkedGaugeCode || '').trim()) &&
             (canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'W') ||
               canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'M')))
+        : collectionName === FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS
+        ? (() => {
+            const rt = String(payload.recordType || '').trim().toUpperCase();
+            return (
+              canPerformModuleAction(currentMember, isAdmin, 'Store', reqAction) ||
+              canPerformModuleAction(currentMember, isAdmin, 'Packing & Dispatch', reqAction) ||
+              canPerformModuleAction(currentMember, isAdmin, 'Purchase', reqAction) ||
+              (rt === 'SCRAP_REGISTER' &&
+                (canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction) ||
+                  canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'W') ||
+                  canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'M')))
+            );
+          })()
+        : collectionName === FIRESTORE_COLLECTIONS.TOOLING_ASSETS
+        ? canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Maintenance', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', reqAction)
         : collectionName === FIRESTORE_COLLECTIONS.PAYROLL_RECORDS
         ? canPerformModuleAction(currentMember, isAdmin, 'User Master', reqAction) ||
           canPerformModuleAction(currentMember, isAdmin, 'Account Master', reqAction) ||
@@ -4608,6 +4681,11 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     try {
       const clean = sanitizePayloadForCollection(collectionName, payload);
+      const sizeError = validatePayloadFieldSizes(collectionName, clean);
+      if (sizeError) {
+        notify(sizeError, 'error');
+        throw new Error(sizeError);
+      }
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
 
       const targetId = id || slugId(collectionName.replace(/_/g, '').slice(0, 4));
@@ -5580,13 +5658,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const resetRejectionReviewIfLinked = async (refToken: string) => {
           const token = refToken.trim().toLowerCase();
-          if (!token) return;
+          if (!token || !token.startsWith('rej/')) return;
           const linkedReviews = nextQcRecords.filter(
             (q) =>
               effectiveQcModule(q) === 'REJECTION_REVIEW' &&
               q.consequenceApplied &&
-              ((q.reportNo || '').trim().toLowerCase() === token ||
-                (q.refDocNo || '').trim().toLowerCase() === token)
+              (q.reportNo || '').trim().toLowerCase() === token
           );
           for (const rev of linkedReviews) {
             await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.QC_RECORDS), rev.id), {
@@ -5668,9 +5745,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await syncItemOperationalCounters({ qcRecords: nextQcRecords });
         } else if (collectionName === FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS) {
           if (removedScrap?.recordType === 'SCRAP_REGISTER') {
-            if (removedScrap.refDocNo) await resetRejectionReviewIfLinked(removedScrap.refDocNo);
-            const m = (removedScrap.remark || '').match(/REJ\/[\w/-]+/i);
-            if (m) await resetRejectionReviewIfLinked(m[0]);
+            const refRej = (removedScrap.refDocNo || '').trim().match(/^REJ\/[\w/-]+$/i)?.[0];
+            const remarkRej = (removedScrap.remark || '').match(/REJ\/[\w/-]+/i)?.[0];
+            const rejToken = refRej || remarkRej || '';
+            if (rejToken) await resetRejectionReviewIfLinked(rejToken);
           }
           if (nextQcRecords !== rawQcRecordsRef.current) {
             await syncItemOperationalCounters({ qcRecords: nextQcRecords });
@@ -5726,22 +5804,39 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   parentGrn as unknown as Record<string, unknown>
                 ).forEach((n) => extraAffectedItems.add(n));
               }
-            } else if ((qMod === 'FINAL_INSPECTION' || qMod === 'VENDOR_INSPECTION') && removedQc.prcNo) {
+            } else if (
+              qMod === 'FINAL_INSPECTION' &&
+              String(removedQc.subStatus || '').trim().toUpperCase() === 'COMPLETED' &&
+              removedQc.prcNo
+            ) {
               const prcKey = removedQc.prcNo.trim().toLowerCase();
               const parentPrc = nextPrcOrders.find((p) => p.prcNo.trim().toLowerCase() === prcKey);
               if (parentPrc) {
-                const nextCompleted = Math.max(0, roundStoreQty((parentPrc.completedQty || 0) - (removedQc.acceptedQty || 0)));
-                const nextRejected = Math.max(0, roundStoreQty((parentPrc.rejectedQty || 0) - (removedQc.rejectedQty || 0)));
-                const nextPendingQc = Math.max(0, roundStoreQty((parentPrc.pendingQcQty || 0) - (removedQc.inspectedQty || 0)));
+                const delAcc = Number(removedQc.acceptedQty || 0);
+                const delRej = Number(removedQc.rejectedQty || 0);
+                const nextCompleted = Math.max(0, roundStoreQty((parentPrc.completedQty || 0) - delAcc));
+                const nextRejected = Math.max(0, roundStoreQty((parentPrc.rejectedQty || 0) - delRej));
+                const nextPendingQc = Math.max(0, roundStoreQty((parentPrc.pendingQcQty || 0) + delAcc + delRej));
+                const prcTotal = Number(parentPrc.qty || 0);
+                const isStillComplete = prcTotal > 0 && nextCompleted + nextRejected >= prcTotal && nextPendingQc <= 0.001;
+                const nextStatus: PrcRecord['status'] =
+                  parentPrc.status === 'COMPLETED' && !isStillComplete ? 'IN_PROGRESS' : parentPrc.status;
                 await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.PRCS), parentPrc.id), {
                   completedQty: nextCompleted,
                   rejectedQty: nextRejected,
                   pendingQcQty: nextPendingQc,
+                  status: nextStatus,
                   updatedAt: serverTimestamp(),
                 }).catch(() => {});
                 nextPrcOrders = nextPrcOrders.map((p) =>
                   p.id === parentPrc.id
-                    ? { ...p, completedQty: nextCompleted, rejectedQty: nextRejected, pendingQcQty: nextPendingQc }
+                    ? {
+                        ...p,
+                        completedQty: nextCompleted,
+                        rejectedQty: nextRejected,
+                        pendingQcQty: nextPendingQc,
+                        status: nextStatus,
+                      }
                     : p
                 );
               }
@@ -5903,6 +5998,20 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? isAdmin
         : collectionName === FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME
         ? isAdmin || canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'D')
+        : collectionName === FIRESTORE_COLLECTIONS.TOOLING_ASSETS
+        ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'D') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'D') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Store', 'D')
+        : collectionName === FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS
+        ? (() => {
+            const gateRow = rawGateAndAuditRecords.find((g) => g.id === id);
+            return (
+              gateRow?.recordType === 'SCRAP_REGISTER' &&
+              (canPerformModuleAction(currentMember, isAdmin, 'Store', 'D') ||
+                canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'D') ||
+                canPerformModuleAction(currentMember, isAdmin, 'Production', 'D'))
+            );
+          })()
         : canPerformModuleAction(currentMember, isAdmin, targetMod, 'D');
     if (!deleteAllowed) {
       notify(`Read-Only / Access Denied: You do not have permission to delete records in ${targetMod}.`, 'error');
@@ -6093,7 +6202,14 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
             });
             if (changed) {
-              const nextReqJson = serializePrcRequiredMaterials(baseMats).slice(0, 24000);
+              const nextReqJson = serializePrcRequiredMaterials(baseMats);
+              const sizeErr = validatePayloadFieldSizes(FIRESTORE_COLLECTIONS.PRCS, {
+                requiredMaterialsJson: nextReqJson,
+              });
+              if (sizeErr) {
+                notify(sizeErr, 'error');
+                throw new Error(sizeErr);
+              }
               const nextIssuedTotal = roundStoreQty(baseMats.reduce((s, m) => s + (Number(m.issuedQty) || 0), 0));
               await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.PRCS), targetPrc.id), {
                 requiredMaterialsJson: nextReqJson,

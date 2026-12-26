@@ -202,6 +202,12 @@ declare global {
           error?: string;
         }>;
       };
+      secureStorage?: {
+        isAvailable: () => boolean;
+        getItem: (key: string) => string;
+        setItem: (key: string, value: string) => boolean;
+        removeItem: (key: string) => boolean;
+      };
     };
   }
 }

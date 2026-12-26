@@ -559,4 +559,43 @@ object ErpValidation {
         }
         return errors
     }
+
+    private val PAYLOAD_FIELD_MAX_LENGTHS: Map<String, Map<String, Int>> = mapOf(
+        "items" to mapOf("imageThumb" to 85000, "bomSummary" to 8000),
+        "purchase_orders" to mapOf("lineItemsText" to 16000, "termsText" to 4000),
+        "store_transactions" to mapOf("lineItemsText" to 16000),
+        "prcs" to mapOf("requiredMaterialsJson" to 24000, "processRouteJson" to 12000),
+        "qc_records" to mapOf("detailsJson" to 16000, "reportImageThumb" to 150000, "photoProofDataUrl" to 150000),
+        "dispatches" to mapOf("itemsJson" to 24000, "batchDetailsJson" to 12000, "photoProofDataUrl" to 150000, "boxDetailsText" to 1500),
+        "sales_docs" to mapOf("itemsJson" to 32000, "termsAndConditions" to 8000),
+        "maintenance_downtime" to mapOf("sparesJson" to 8000),
+        "finance_vouchers" to mapOf("itemsJson" to 32000, "packingCratesJson" to 16000),
+        "bom_definitions" to mapOf("bomLinesJson" to 64000, "workbenchJson" to 64000),
+        "qa_compliance_records" to mapOf("photoProofDataUrl" to 150000),
+        "capa_records" to mapOf("photoProofDataUrl" to 150000),
+        "company_info" to mapOf("signatureImageDataUrl" to 150000, "stampImageDataUrl" to 150000)
+    )
+
+    private val IMAGE_SIZE_KEYS = setOf(
+        "photoProofDataUrl",
+        "reportImageThumb",
+        "imageThumb",
+        "signatureImageDataUrl",
+        "stampImageDataUrl"
+    )
+
+    fun validatePayloadFieldSizes(collectionName: String, payload: Map<String, Any?>): String? {
+        val limits = PAYLOAD_FIELD_MAX_LENGTHS[collectionName] ?: return null
+        for ((field, maxLen) in limits) {
+            val raw = payload[field] as? String ?: continue
+            if (raw.length > maxLen) {
+                return if (field in IMAGE_SIZE_KEYS) {
+                    "Attached image ($field) is too large (${raw.length} chars, max $maxLen). Compress or upload a smaller image; record was not saved."
+                } else {
+                    "$field data is too large (${raw.length} chars, max $maxLen) and was not saved because truncating would corrupt records. Reduce items or split the document."
+                }
+            }
+        }
+        return null
+    }
 }

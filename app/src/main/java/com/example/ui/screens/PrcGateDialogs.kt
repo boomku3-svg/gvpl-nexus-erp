@@ -408,12 +408,14 @@ fun PrcStartGateDialog(
     items: List<ItemRecord>,
     bomDefinitions: List<BomDefinitionRecord>,
     configMasters: List<ConfigMasterRecord>,
+    isAdmin: Boolean = false,
     onOpenMaterials: () -> Unit,
     onOpenRoute: () -> Unit,
     onDismiss: () -> Unit,
     onConfirmStart: (
         materials: List<ProductionCatalog.PrcRequiredMaterialLine>,
-        steps: List<ProductionCatalog.PrcProcessStep>
+        steps: List<ProductionCatalog.PrcProcessStep>,
+        overrideReason: String
     ) -> Unit
 ) {
     val t = LocalGvplTheme.current
@@ -424,19 +426,31 @@ fun PrcStartGateDialog(
         mutableStateOf(ProductionCatalog.buildDefaultPrcRoute(prc, items, bomDefinitions, configMasters))
     }
     var materialsConfirmed by remember(prc.id) { mutableStateOf(false) }
+    var adminOverride by remember(prc.id) { mutableStateOf(false) }
+    var overrideReason by remember(prc.id) { mutableStateOf("") }
     val initialStep = steps.firstOrNull { it.isInitial } ?: steps.firstOrNull()
     val bomSummary = remember(materials, items) {
         ProductionValidation.evaluatePrcStartGateBom(materials, items)
+    }
+    val gateEval = remember(prc, materials, isAdmin, adminOverride, overrideReason) {
+        ProductionValidation.evaluatePrcStartGateRequirements(
+            prc = prc,
+            materials = materials,
+            isAdmin = isAdmin,
+            adminOverride = adminOverride,
+            overrideReason = overrideReason
+        )
     }
 
     ErpFormDialog(
         title = "Start Production Gate — ${prc.prcNo}",
         confirmLabel = "Confirm & Start PRC",
         onDismiss = onDismiss,
-        confirmEnabled = steps.isNotEmpty() && materialsConfirmed,
+        confirmEnabled = steps.isNotEmpty() && materialsConfirmed && gateEval.canStart,
         onConfirm = {
-            if (steps.isNotEmpty() && materialsConfirmed) {
-                onConfirmStart(materials, steps)
+            if (steps.isNotEmpty() && materialsConfirmed && gateEval.canStart) {
+                val reason = if (gateEval.requiresOverride) overrideReason.trim() else ""
+                onConfirmStart(materials, steps, reason)
             }
         }
     ) {
@@ -445,6 +459,75 @@ fun PrcStartGateDialog(
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold
         )
+
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = if (gateEval.requiresOverride) t.dangerBg else t.successBg,
+            border = BorderStroke(1.dp, if (gateEval.requiresOverride) t.dangerInk.copy(alpha = 0.45f) else t.successInk.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Start Gate Readiness Checklist",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (gateEval.requiresOverride) t.dangerInk else t.successInk
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusBadge(
+                        if (gateEval.hasSavedRoute) "Route: Saved" else "Route: Missing",
+                        if (gateEval.hasSavedRoute) BadgeTone.SUCCESS else BadgeTone.DANGER
+                    )
+                    StatusBadge(
+                        if (gateEval.hasIssuedMaterial) "RM Issue: Recorded" else "RM Issue: None",
+                        if (gateEval.hasIssuedMaterial) BadgeTone.SUCCESS else BadgeTone.DANGER
+                    )
+                }
+                if (gateEval.missingReasons.isNotEmpty()) {
+                    gateEval.missingReasons.forEach { reason ->
+                        Text("• $reason", style = MaterialTheme.typography.labelSmall, color = t.dangerInk)
+                    }
+                    if (!isAdmin) {
+                        Text(
+                            "Complete the missing steps above (or ask an Admin to override with a reason) before starting.",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = t.dangerInk
+                        )
+                    }
+                }
+                if (isAdmin && gateEval.requiresOverride) {
+                    Surface(
+                        onClick = { adminOverride = !adminOverride },
+                        shape = RoundedCornerShape(6.dp),
+                        color = t.cardSurface,
+                        border = BorderStroke(1.dp, if (adminOverride) t.dangerInk else t.border),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Checkbox(checked = adminOverride, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
+                            Text(
+                                "Admin Override — Start without saved route / issued Store RM",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = t.dangerInk
+                            )
+                        }
+                    }
+                    if (adminOverride) {
+                        ErpTextField(
+                            value = overrideReason,
+                            onValueChange = { overrideReason = it },
+                            label = "Admin Override Reason (min 5 characters) *"
+                        )
+                    }
+                }
+            }
+        }
 
         Surface(
             shape = RoundedCornerShape(8.dp),
@@ -474,7 +557,7 @@ fun PrcStartGateDialog(
                     ) {
                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                "Store RM Warning (Non-blocking — you can still confirm & start)",
+                                "Store RM Warning (Requires Issue or Admin Override)",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = t.warningInk
                             )

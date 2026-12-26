@@ -71,6 +71,7 @@ export const DashboardView: React.FC = () => {
     configMasters,
     parties,
     items,
+    bomDefinitions,
     prcOrders,
     allPrcOrders,
     storeTxns,
@@ -113,6 +114,7 @@ export const DashboardView: React.FC = () => {
       computeDashboardMetrics({
         financialYear,
         items,
+        bomDefinitions,
         prcs: prcOrders,
         purchaseDocs,
         storeTxns,
@@ -129,6 +131,7 @@ export const DashboardView: React.FC = () => {
     [
       financialYear,
       items,
+      bomDefinitions,
       prcOrders,
       purchaseDocs,
       storeTxns,

@@ -268,18 +268,43 @@ class ItemValidationTest {
         )
         assertFalse(obsolete.canIssue)
 
-        val draftWarn = ItemValidation.evaluateBomPrcIssue(
+        val shortageBlock = ItemValidation.evaluateBomPrcIssue(
             existingBom.copy(status = "DRAFT"),
             prc,
             items,
-            listOf(priorTxn),
+            emptyList(),
             hasStoreWrite = true
         )
-        assertTrue(draftWarn.canIssue)
-        assertEquals(1, draftWarn.alreadyIssuedCount)
-        assertEquals(1, draftWarn.shortageLineCount)
-        assertTrue(draftWarn.warnings.any { it.contains("already recorded", ignoreCase = true) })
-        assertTrue(draftWarn.warnings.any { it.contains("short of available Store stock", ignoreCase = true) })
-        assertTrue(draftWarn.warnings.any { it.contains("DRAFT", ignoreCase = true) })
+        assertFalse(shortageBlock.canIssue)
+        assertEquals(1, shortageBlock.shortageLineCount)
+        assertTrue(shortageBlock.hardError.orEmpty().contains("Insufficient Store stock", ignoreCase = true))
+        assertTrue(shortageBlock.warnings.any { it.contains("DRAFT", ignoreCase = true) })
+
+        val partialOk = ItemValidation.evaluateBomPrcIssue(
+            existingBom.copy(status = "DRAFT"),
+            prc,
+            items,
+            listOf(priorTxn.copy(itemName = "Valve Body A105", qty = 8.0)),
+            hasStoreWrite = true
+        )
+        assertTrue(partialOk.canIssue)
+        assertEquals(1, partialOk.alreadyIssuedCount)
+        assertEquals(0, partialOk.shortageLineCount)
+        assertEquals(12.0, partialOk.exploded.first { it.line.partName == "Valve Body A105" }.requiredQty, 0.001)
+        assertEquals(10.0, partialOk.exploded.first { it.line.partName == "Bonnet A105" }.requiredQty, 0.001)
+        assertTrue(partialOk.warnings.any { it.contains("Previous RM_ISSUE qty", ignoreCase = true) })
+
+        val fullBlock = ItemValidation.evaluateBomPrcIssue(
+            existingBom,
+            prc,
+            items,
+            listOf(
+                priorTxn.copy(id = "txn_1", itemName = "Valve Body A105", qty = 20.0),
+                priorTxn.copy(id = "txn_2", itemName = "Bonnet A105", qty = 10.0)
+            ),
+            hasStoreWrite = true
+        )
+        assertFalse(fullBlock.canIssue)
+        assertTrue(fullBlock.hardError.orEmpty().contains("already fully issued", ignoreCase = true))
     }
 }

@@ -1838,10 +1838,19 @@ service cloud.firestore {
           canQcRecordWrite(workspaceId, incoming().testCategory, 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidQcRecord(incoming()) &&
-          canQcRecordUpdate(workspaceId, incoming().testCategory, existing().get('qcModule', '')) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied', 'memberUids', 'updatedAt']);
+          (
+            (
+              canQcRecordUpdate(workspaceId, incoming().testCategory, existing().get('qcModule', '')) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied', 'memberUids', 'updatedAt'])
+            ) ||
+            (
+              existing().createdBy == request.auth.uid &&
+              canQcRecordWrite(workspaceId, existing().testCategory, 'W') &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['subStatus', 'consequenceApplied', 'memberUids', 'updatedAt'])
+            )
+          );
         allow delete: if isSignedIn() && isValidId(docId) && (
           canModuleAction(workspaceId, 'Quality & NDT', 'D') ||
           ((existing().testCategory == 'INWARD_QC' || existing().get('qcModule', '') == 'INWARD_QC') &&

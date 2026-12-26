@@ -1,5 +1,6 @@
 import { ERP_CONSTANTS } from '../types/erp';
 import type {
+  BomDefinitionRecord,
   DispatchRecord,
   FinanceVoucherRecord,
   ItemRecord,
@@ -244,6 +245,7 @@ export interface ComputeDashboardInput {
   financeVouchers: FinanceVoucherRecord[];
   shiftAttendance: ShiftAttendanceRecord[];
   machineDowntime: MachineDowntimeRecord[];
+  bomDefinitions?: BomDefinitionRecord[];
   todayIso?: string;
 }
 
@@ -263,6 +265,7 @@ export function computeDashboardMetrics(input: ComputeDashboardInput): Dashboard
     financeVouchers,
     shiftAttendance,
     machineDowntime,
+    bomDefinitions = [],
   } = input;
   const todayIso = input.todayIso || getTodayIso();
 
@@ -305,6 +308,7 @@ export function computeDashboardMetrics(input: ComputeDashboardInput): Dashboard
   const mrpRows = computeMrpRows(items, prcs, purchaseDocs, storeTxns, {
     salesDocs: allSalesDocs,
     dispatches: allDispatches,
+    bomDefinitions,
   });
   const mrpShortageCount = mrpRows.filter((r) => (Number(r.netShortage) || 0) > 0).length;
 

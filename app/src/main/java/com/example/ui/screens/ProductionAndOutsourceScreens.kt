@@ -1751,6 +1751,7 @@ fun ProductionScreen(
             items = itemsList,
             bomDefinitions = bomDefinitions,
             configMasters = configMasters,
+            isAdmin = prodRbac.isAdmin,
             onOpenMaterials = {
                 startGatePrc = null
                 reqMaterialPrc = target
@@ -1760,8 +1761,8 @@ fun ProductionScreen(
                 routePrc = target
             },
             onDismiss = { startGatePrc = null },
-            onConfirmStart = { materials, steps ->
-                viewModel.startPrcWithGate(target, materials, steps)
+            onConfirmStart = { materials, steps, overrideReason ->
+                viewModel.startPrcWithGate(target, materials, steps, overrideReason)
                 startGatePrc = null
             }
         )

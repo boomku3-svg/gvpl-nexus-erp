@@ -414,17 +414,45 @@ test('evaluateBomPrcIssue enforces Store RBAC, blocks obsolete/null PRC, detects
   assert.equal(obsolete.canIssue, false);
   assert.match(obsolete.hardError || '', /OBSOLETE/i);
 
-  const draftWarn = evaluateBomPrcIssue({
+  // Stock shortage (20 req vs 12 in stock, 0 issued) must block issue
+  const shortageBlock = evaluateBomPrcIssue({
     bom: makeBom({ status: 'DRAFT' }),
     prc,
     items,
-    storeTxns: [makeStoreTxn()],
+    storeTxns: [],
     hasStoreWrite: true,
   });
-  assert.equal(draftWarn.canIssue, true);
-  assert.equal(draftWarn.alreadyIssuedCount, 1);
-  assert.equal(draftWarn.shortageLineCount, 1); // Needs 20 Valve Body, only 12 in stock
-  assert.ok(draftWarn.warnings.some((w) => /already recorded/i.test(w)));
-  assert.ok(draftWarn.warnings.some((w) => /short of available Store stock/i.test(w)));
-  assert.ok(draftWarn.warnings.some((w) => /DRAFT/i.test(w)));
+  assert.equal(shortageBlock.canIssue, false);
+  assert.equal(shortageBlock.shortageLineCount, 1);
+  assert.match(shortageBlock.hardError || '', /Insufficient Store stock/i);
+  assert.ok(shortageBlock.warnings.some((w) => /DRAFT/i.test(w)));
+
+  // Partial prior RM_ISSUE (8 already issued for Valve Body -> 12 remaining <= 12 stock) allows issuing remainder
+  const partialOk = evaluateBomPrcIssue({
+    bom: makeBom({ status: 'DRAFT' }),
+    prc,
+    items,
+    storeTxns: [makeStoreTxn({ itemName: 'Valve Body A105', qty: 8 })],
+    hasStoreWrite: true,
+  });
+  assert.equal(partialOk.canIssue, true);
+  assert.equal(partialOk.alreadyIssuedCount, 1);
+  assert.equal(partialOk.shortageLineCount, 0);
+  assert.equal(partialOk.exploded.find((r) => r.line.partName === 'Valve Body A105')?.requiredQty, 12);
+  assert.equal(partialOk.exploded.find((r) => r.line.partName === 'Bonnet A105')?.requiredQty, 10);
+  assert.ok(partialOk.warnings.some((w) => /Previous RM_ISSUE qty/i.test(w)));
+
+  // Already fully issued must block repeat BOM auto-issue
+  const fullBlock = evaluateBomPrcIssue({
+    bom: makeBom(),
+    prc,
+    items,
+    storeTxns: [
+      makeStoreTxn({ id: 't1', itemName: 'Valve Body A105', qty: 20 }),
+      makeStoreTxn({ id: 't2', itemName: 'Bonnet A105', qty: 10 }),
+    ],
+    hasStoreWrite: true,
+  });
+  assert.equal(fullBlock.canIssue, false);
+  assert.match(fullBlock.hardError || '', /already fully issued/i);
 });

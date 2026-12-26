@@ -657,7 +657,8 @@ fun StoreIssueDialog(
     var qty by remember {
         mutableStateOf(
             initialPickedBom?.let {
-                (it.requiredQty - it.issuedQty).coerceAtLeast(1.0).toString()
+                val pend = (it.requiredQty - it.issuedQty).coerceAtLeast(0.0)
+                if (pend > 0.001) StoreValidation.roundQty(pend).toString() else ""
             } ?: ""
         )
     }
@@ -668,10 +669,26 @@ fun StoreIssueDialog(
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val eligibleItems = remember(itemsList, mode) {
+    val selectedPrcForFilter = remember(mode, prcNo, prcs) {
+        if (mode == "RM_ISSUE" && prcNo.isNotBlank()) {
+            prcs.firstOrNull { it.prcNo.equals(prcNo.trim(), true) }
+        } else null
+    }
+    val prcBomRowsForFilter = remember(selectedPrcForFilter, itemsList, bomDefinitions) {
+        selectedPrcForFilter?.let { ProductionCatalog.buildDefaultPrcMaterials(it, itemsList, bomDefinitions) } ?: emptyList()
+    }
+    val prcReqNames = remember(prcBomRowsForFilter) {
+        prcBomRowsForFilter.map { it.itemName.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    val eligibleItems = remember(itemsList, mode, prcReqNames) {
         itemsList.filter {
-            if (mode == "TOOL_ISSUE") it.itemType == "CONSUMABLE"
-            else it.itemType == "RAW_MATERIAL" || it.itemType == "SEMI_FINISH"
+            when {
+                mode == "TOOL_ISSUE" -> it.itemType == "CONSUMABLE"
+                it.itemType in setOf("RAW_MATERIAL", "SEMI_FINISH", "PACKING_MATERIAL") -> true
+                it.itemType == "CONSUMABLE" -> it.itemName.trim().lowercase() in prcReqNames
+                else -> false
+            }
         }
     }
     val itemOptions = remember(eligibleItems) {
@@ -739,7 +756,7 @@ fun StoreIssueDialog(
                 return@ErpFormDialog
             }
             val matched = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
-            StoreValidation.validateIssueItemType(mode, matched)?.let { msg ->
+            StoreValidation.validateIssueItemType(mode, matched, prcReqNames)?.let { msg ->
                 errorText = msg
                 return@ErpFormDialog
             }
@@ -809,7 +826,8 @@ fun StoreIssueDialog(
                         val firstPending = mats.firstOrNull { (it.requiredQty - it.issuedQty) > 0.001 } ?: mats.firstOrNull()
                         if (firstPending != null) {
                             itemName = firstPending.itemName
-                            qty = (firstPending.requiredQty - firstPending.issuedQty).coerceAtLeast(1.0).toString()
+                            val pendQ = (firstPending.requiredQty - firstPending.issuedQty).coerceAtLeast(0.0)
+                            qty = if (pendQ > 0.001) StoreValidation.roundQty(pendQ).toString() else ""
                         }
                         if (remark.isBlank()) remark = "Issued for ${rec.prcNo}"
                     }
@@ -847,7 +865,7 @@ fun StoreIssueDialog(
                                 Surface(
                                     onClick = {
                                         itemName = bomLine.itemName
-                                        qty = (if (pend > 0.0) pend else bomLine.requiredQty).coerceAtLeast(1.0).toString()
+                                        qty = if (pend > 0.001) StoreValidation.roundQty(pend).toString() else ""
                                     },
                                     shape = RoundedCornerShape(6.dp),
                                     color = if (active) t.accentContainer else t.cardSurface,
@@ -985,7 +1003,7 @@ fun StoreIssueDialog(
                 val resolvedMaster = if (resolvedItem.isNotBlank()) {
                     itemsList.firstOrNull { it.itemName.equals(resolvedItem.trim(), true) }
                 } else null
-                StoreValidation.validateIssueItemType(mode, resolvedMaster)?.let { msg ->
+                StoreValidation.validateIssueItemType(mode, resolvedMaster, prcReqNames)?.let { msg ->
                     errorText = msg
                     qrBanner = null
                     return@QrScannerDialog

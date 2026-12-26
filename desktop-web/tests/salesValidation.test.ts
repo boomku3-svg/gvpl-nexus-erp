@@ -487,3 +487,70 @@ test('sales helpers preserve zero qty, clamp negative charges, compute due statu
   });
   assert.ok(withDc.components[0].freeStockQty > withoutDc.components[0].freeStockQty);
 });
+
+test('multiple revisions of one quotation cannot both become non-cancelled Sales Orders', () => {
+  const quoteRev0 = makeSalesDoc({
+    id: 'qt_rev0',
+    docType: 'QUOTATION',
+    docNo: 'QT/26-27/1',
+    revNo: '00',
+    status: 'COMPLETED',
+  });
+  const quoteRev1 = makeSalesDoc({
+    id: 'qt_rev1',
+    docType: 'QUOTATION',
+    docNo: 'qt/26-27/1',
+    revNo: '01',
+    status: 'APPROVED',
+  });
+  const activeSoFromRev0 = makeSalesDoc({
+    id: 'so_1',
+    docType: 'SALES_ORDER',
+    docNo: 'SO/26-27/1',
+    sourceDocId: 'qt_rev0',
+    sourceDocNo: 'QT/26-27/1',
+    status: 'APPROVED',
+  });
+
+  const eligBlocked = validateConversionEligibility(
+    quoteRev1,
+    'SALES_ORDER',
+    [quoteRev0, quoteRev1, activeSoFromRev0]
+  );
+  assert.equal(eligBlocked.valid, false);
+  assert.match(eligBlocked.errors[0], /already converted/i);
+
+  const saveBlocked = validateSalesDocSave({
+    doc: {
+      id: '',
+      docType: 'SALES_ORDER',
+      docNo: 'SO/26-27/2',
+      docDate: '2026-06-20',
+      customerName: 'Apex Valves Ltd',
+      sourceDocId: 'qt_rev1',
+      sourceDocNo: 'QT/26-27/1',
+      status: 'PENDING',
+    },
+    lines: [makeLine()],
+    existingDocs: [quoteRev0, quoteRev1, activeSoFromRev0],
+  });
+  assert.equal(saveBlocked.valid, false);
+  assert.match(saveBlocked.errors[0], /already converted/i);
+
+  const cancelledSo = { ...activeSoFromRev0, status: 'CANCELLED' as const };
+  const allowedAfterCancel = validateSalesDocSave({
+    doc: {
+      id: '',
+      docType: 'SALES_ORDER',
+      docNo: 'SO/26-27/2',
+      docDate: '2026-06-20',
+      customerName: 'Apex Valves Ltd',
+      sourceDocId: 'qt_rev1',
+      sourceDocNo: 'QT/26-27/1',
+      status: 'PENDING',
+    },
+    lines: [makeLine()],
+    existingDocs: [quoteRev0, quoteRev1, cancelledSo],
+  });
+  assert.equal(allowedAfterCancel.valid, true);
+});

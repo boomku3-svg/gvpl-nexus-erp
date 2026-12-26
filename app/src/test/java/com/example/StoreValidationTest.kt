@@ -379,17 +379,22 @@ class StoreValidationTest {
     fun issueItemTypeGuardsExcludeFinishGoodsAndEnforceModeAllowedTypes() {
         val rm = makeItem(id = "i_rm", name = "SS 316 Bar").copy(itemType = "RAW_MATERIAL")
         val sf = makeItem(id = "i_sf", name = "Machined Bonnet").copy(itemType = "SEMI_FINISH")
+        val pkg = makeItem(id = "i_pk", name = "Export Plywood Box").copy(itemType = "PACKING_MATERIAL")
         val cons = makeItem(id = "i_cn", name = "Carbide Insert").copy(itemType = "CONSUMABLE")
+        val bomCons = makeItem(id = "i_bc", name = "PTFE Gland Packing").copy(itemType = "CONSUMABLE")
         val fg = makeItem(id = "i_fg", name = "15MM Gate Valve").copy(itemType = "FINISH_GOODS")
+        val prcReq = setOf("SS 316 Bar", "PTFE Gland Packing")
 
-        assertNull(StoreValidation.validateIssueItemType("RM_ISSUE", rm))
-        assertNull(StoreValidation.validateIssueItemType("RM_ISSUE", sf))
-        assertTrue(StoreValidation.validateIssueItemType("RM_ISSUE", cons).orEmpty().contains("Raw Material and Semi-Finish"))
-        assertTrue(StoreValidation.validateIssueItemType("RM_ISSUE", fg).orEmpty().contains("Finished Goods"))
+        assertNull(StoreValidation.validateIssueItemType("RM_ISSUE", rm, prcReq))
+        assertNull(StoreValidation.validateIssueItemType("RM_ISSUE", sf, prcReq))
+        assertNull(StoreValidation.validateIssueItemType("RM_ISSUE", pkg, prcReq))
+        assertNull(StoreValidation.validateIssueItemType("RM_ISSUE", bomCons, prcReq))
+        assertTrue(StoreValidation.validateIssueItemType("RM_ISSUE", cons, prcReq).orEmpty().contains("Required Materials"))
+        assertTrue(StoreValidation.validateIssueItemType("RM_ISSUE", fg, prcReq).orEmpty().contains("Finished Goods"))
 
-        assertNull(StoreValidation.validateIssueItemType("TOOL_ISSUE", cons))
-        assertTrue(StoreValidation.validateIssueItemType("TOOL_ISSUE", rm).orEmpty().contains("Consumable"))
-        assertTrue(StoreValidation.validateIssueItemType("TOOL_ISSUE", sf).orEmpty().contains("Consumable"))
-        assertTrue(StoreValidation.validateIssueItemType("TOOL_ISSUE", fg).orEmpty().contains("Finished Goods"))
+        assertNull(StoreValidation.validateIssueItemType("TOOL_ISSUE", cons, prcReq))
+        assertTrue(StoreValidation.validateIssueItemType("TOOL_ISSUE", rm, prcReq).orEmpty().contains("Consumable"))
+        assertTrue(StoreValidation.validateIssueItemType("TOOL_ISSUE", pkg, prcReq).orEmpty().contains("Consumable"))
+        assertTrue(StoreValidation.validateIssueItemType("TOOL_ISSUE", fg, prcReq).orEmpty().contains("Finished Goods"))
     }
 }

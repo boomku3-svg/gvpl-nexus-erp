@@ -174,7 +174,7 @@ export function serializeQualityDetails(d: QualityDetails): string {
     if (Array.isArray(v) && v.length === 0) continue;
     clean[k] = v;
   }
-  return JSON.stringify(clean).slice(0, 15900);
+  return JSON.stringify(clean);
 }
 
 export function emptyQcParameterRow(): QcParameterRow {
@@ -199,6 +199,13 @@ export function emptyQcParameterRow(): QcParameterRow {
   };
 }
 
+export function emptyManualQcParameterRow(): QcParameterRow {
+  return {
+    ...emptyQcParameterRow(),
+    result: '',
+  };
+}
+
 export function formatQty3(n: number | string | undefined): string {
   const num = Number(n ?? 0);
   return Number.isFinite(num) ? num.toFixed(3) : '0.000';
@@ -217,7 +224,8 @@ export function computeNextDueDate(calDateStr: string, freqMonths: number): stri
   const safeMonths = Math.max(1, Math.min(120, Math.round(freqMonths || 12)));
   const next = new Date(base.getTime());
   next.setMonth(next.getMonth() + safeMonths);
-  return next.toISOString().slice(0, 10);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}`;
 }
 
 function parseFlexDate(raw: string): Date | null {

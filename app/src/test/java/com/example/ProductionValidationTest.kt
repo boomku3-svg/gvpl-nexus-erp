@@ -408,4 +408,110 @@ class ProductionValidationTest {
         assertNotNull(ProductionValidation.validateScheduleReschedule("10-06-2026", "05-06-2026", "Cutting"))
         assertNull(ProductionValidation.validateScheduleReschedule("10-06-2026", "15-06-2026", "Cutting"))
     }
+
+    @Test
+    fun startGateEnforcesSavedRouteIssuedMaterialAndAdminOverrideReason() {
+        val unreadyPrc = makePrc(status = "PLANNING", processRouteJson = "").copy(issuedQty = 0.0)
+        val noMaterial = emptyList<ProductionCatalog.PrcRequiredMaterialLine>()
+
+        val blocked = ProductionValidation.evaluatePrcStartGateRequirements(
+            prc = unreadyPrc,
+            materials = noMaterial,
+            isAdmin = false,
+            adminOverride = true,
+            overrideReason = "Bypassing"
+        )
+        assertFalse(blocked.hasSavedRoute)
+        assertFalse(blocked.hasIssuedMaterial)
+        assertTrue(blocked.requiresOverride)
+        assertFalse(blocked.canStart)
+        assertEquals(2, blocked.missingReasons.size)
+
+        val shortReason = ProductionValidation.evaluatePrcStartGateRequirements(
+            prc = unreadyPrc,
+            materials = noMaterial,
+            isAdmin = true,
+            adminOverride = true,
+            overrideReason = "ok"
+        )
+        assertFalse(shortReason.canStart)
+
+        val adminOverrideOk = ProductionValidation.evaluatePrcStartGateRequirements(
+            prc = unreadyPrc,
+            materials = noMaterial,
+            isAdmin = true,
+            adminOverride = true,
+            overrideReason = "Urgent sample batch approved"
+        )
+        assertTrue(adminOverrideOk.canStart)
+
+        val routeJson = ProductionCatalog.serializePrcProcessRoute(
+            listOf(ProductionCatalog.PrcProcessStep(seq = 1, processName = "Cutting", isInitial = true))
+        )
+        val readyPrc = unreadyPrc.copy(processRouteJson = routeJson, issuedQty = 12.0)
+        val readyEval = ProductionValidation.evaluatePrcStartGateRequirements(
+            prc = readyPrc,
+            materials = listOf(ProductionCatalog.PrcRequiredMaterialLine(itemName = "A105 Bar", requiredQty = 12.0, issuedQty = 12.0)),
+            isAdmin = false,
+            adminOverride = false,
+            overrideReason = ""
+        )
+        assertTrue(readyEval.hasSavedRoute)
+        assertTrue(readyEval.hasIssuedMaterial)
+        assertFalse(readyEval.requiresOverride)
+        assertTrue(readyEval.canStart)
+    }
+
+    @Test
+    fun partialStageMovementAndAcceptLogDeletionReverseStageStock() {
+        val prc = makePrc(qty = 100.0, currentStage = "Cutting", stageStockQty = 100.0)
+        val partialMove = ProductionValidation.computeNextPrcCountersAfterStageLog(
+            prc = prc,
+            actionType = "MOVEMENT",
+            acceptedQty = 10.0,
+            rejectedQty = 0.0,
+            nextStage = "Forging"
+        )
+        assertEquals("Cutting", partialMove.currentStage)
+        assertEquals(90.0, partialMove.stageStockQty, 0.001)
+
+        val acceptPrc = makePrc(qty = 100.0, currentStage = "Cutting", stageStockQty = 20.0)
+        val acceptCounters = ProductionValidation.computeNextPrcCountersAfterStageLog(
+            prc = acceptPrc,
+            actionType = "ACCEPT",
+            acceptedQty = 15.0,
+            rejectedQty = 0.0,
+            nextStage = ""
+        )
+        assertEquals(35.0, acceptCounters.stageStockQty, 0.001)
+
+        val acceptReversed = ProductionValidation.computeQrLogDeletionReversal(
+            prc = acceptPrc.copy(stageStockQty = acceptCounters.stageStockQty),
+            deletedLog = ProcessLogRecord(
+                id = "log_acc",
+                prcId = acceptPrc.id,
+                prcNo = acceptPrc.prcNo,
+                stageName = "Cutting",
+                actionType = "ACCEPT",
+                acceptedQty = 15.0
+            )
+        )
+        assertEquals(20.0, acceptReversed.stageStockQty, 0.001)
+
+        val movedFullPrc = makePrc(qty = 50.0, currentStage = "Forging", stageStockQty = 50.0)
+        val fullMoveReversed = ProductionValidation.computeQrLogDeletionReversal(
+            prc = movedFullPrc,
+            deletedLog = ProcessLogRecord(
+                id = "log_mv",
+                prcId = movedFullPrc.id,
+                prcNo = movedFullPrc.prcNo,
+                stageName = "Cutting",
+                processFrom = "Cutting",
+                nextStage = "Forging",
+                actionType = "MOVEMENT",
+                acceptedQty = 50.0
+            )
+        )
+        assertEquals("Cutting", fullMoveReversed.currentStage)
+    }
 }

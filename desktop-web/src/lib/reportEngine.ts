@@ -24,6 +24,7 @@ import { parseStoreLineItems } from '../data/storeCatalog';
 import { computeMrpRows } from '../data/productionCatalog';
 import type { PrcJobCostRow } from './enterpriseEngines';
 import type {
+  BomDefinitionRecord,
   CompanyInfo,
   ConfigMasterRecord,
   DispatchRecord,
@@ -132,6 +133,7 @@ export interface ReportDataset {
   machineDowntimes: MachineDowntimeRecord[];
   configMasters: ConfigMasterRecord[];
   financeVouchers?: FinanceVoucherRecord[];
+  bomDefinitions?: BomDefinitionRecord[];
   selectedFy: string;
 }
 
@@ -1104,7 +1106,11 @@ export function generateReport(
   }
 
   if (reportKey === 'rpt:store:inventory_monitoring') {
-    const mrpRows = computeMrpRows(items, prcs, purchaseDocs, storeTxns, { salesDocs, dispatches });
+    const mrpRows = computeMrpRows(items, prcs, purchaseDocs, storeTxns, {
+      salesDocs,
+      dispatches,
+      bomDefinitions: ds.bomDefinitions || [],
+    });
     const rows: ReportTableRow[] = [];
     let shortCnt = 0;
     let totalShortVal = 0;

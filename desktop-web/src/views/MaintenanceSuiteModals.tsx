@@ -11,6 +11,7 @@ import {
   TextAreaField,
 } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { todayIsoDate } from '../lib/csv';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   BREAKDOWN_CATEGORIES,
@@ -376,7 +377,7 @@ export const BreakdownFormModal: React.FC<{
   const handleSave = async () => {
     const payload: Omit<MachineDowntimeRecord, 'id'> = {
       logNo: initial?.logNo || '',
-      logDate: initial?.logDate || new Date().toISOString().slice(0, 10),
+      logDate: initial?.logDate || todayIsoDate(),
       machineName: machineName.trim(),
       department: department.trim() || 'Production',
       category,
@@ -1047,7 +1048,7 @@ export const AddManualPmModal: React.FC<{
       const mc = machines.find((m) => m.name.toLowerCase() === machineName.trim().toLowerCase());
       await onSavePlan({
         logNo: '',
-        logDate: new Date().toISOString().slice(0, 10),
+        logDate: todayIsoDate(),
         machineName: machineName.trim(),
         department: mc?.refCode || 'Production',
         category: 'PREVENTIVE',

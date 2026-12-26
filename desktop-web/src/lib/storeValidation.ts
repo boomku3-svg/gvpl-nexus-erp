@@ -700,3 +700,38 @@ export function validateGateAuditScrapInput(params: {
   }
   return null;
 }
+
+export function validateIssueItemType(params: {
+  txnType: string;
+  item: ItemRecord | null | undefined;
+  prcRequiredMaterialNames?: Set<string>;
+}): string | null {
+  const { txnType, item, prcRequiredMaterialNames } = params;
+  if (!item) return null;
+  const normalizedType = String(txnType || '').trim().toUpperCase();
+  if (normalizedType !== 'RM_ISSUE' && normalizedType !== 'TOOL_ISSUE') return null;
+  if (item.itemType === 'FINISH_GOODS') {
+    return 'Cannot issue Finished Goods via RM/Tool Issue.';
+  }
+  if (normalizedType === 'TOOL_ISSUE') {
+    if (item.itemType !== 'CONSUMABLE') {
+      return `Tool Issue allows only Consumable items ("${item.itemName}" is ${item.itemType.replace(/_/g, ' ')}).`;
+    }
+    return null;
+  }
+  const itemKey = String(item.itemName || '').trim().toLowerCase();
+  const inPrcBom = Boolean(prcRequiredMaterialNames && itemKey && prcRequiredMaterialNames.has(itemKey));
+  if (
+    item.itemType === 'RAW_MATERIAL' ||
+    item.itemType === 'SEMI_FINISH' ||
+    item.itemType === 'PACKING_MATERIAL' ||
+    (item.itemType === 'CONSUMABLE' && inPrcBom)
+  ) {
+    return null;
+  }
+  if (item.itemType === 'CONSUMABLE') {
+    return `Consumable "${item.itemName}" can be issued via RM Issue only when it is in the selected PRC's Required Materials (otherwise use Tool Issue).`;
+  }
+  return `RM/SF Issue allows Raw Material, Semi-Finish, Packing Material, or PRC BOM Consumable items ("${item.itemName}" is ${item.itemType.replace(/_/g, ' ')}).`;
+}
+

@@ -106,6 +106,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
     val prcs by viewModel.prcs.collectAsStateWithLifecycle()
     val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val qcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val allQcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
     val allFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
     val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
@@ -166,21 +167,22 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
     val prcPool = remember(allPrcs, prcs) { allPrcs.ifEmpty { prcs } }
     val dispatchPool = remember(allDispatches, dispatches) { allDispatches.ifEmpty { dispatches } }
     val salesPool = remember(allSalesDocs, salesDocs) { allSalesDocs.ifEmpty { salesDocs } }
+    val qcPool = remember(allQcRecords, qcRecords) { allQcRecords.ifEmpty { qcRecords } }
 
-    val queueRows = remember(salesDocs, items, prcPool, qcRecords, dispatchPool) {
+    val queueRows = remember(salesDocs, items, prcPool, qcPool, dispatchPool) {
         PackingDispatchEngine.computeDispatchQueueRows(
             salesDocs = salesDocs,
             items = items,
             prcs = prcPool,
-            qcRecords = qcRecords,
+            qcRecords = qcPool,
             dispatches = dispatchPool
         )
     }
 
     val packingMaterials = remember(items) { items.filter { it.itemType == "PACKING_MATERIAL" } }
-    val fgReadiness = remember(items, qcRecords, prcPool, dispatchPool) {
+    val fgReadiness = remember(items, qcPool, prcPool, dispatchPool) {
         items.filter { it.itemType == "FINISH_GOODS" || it.itemType == "SEMI_FINISH" }.map { fg ->
-            val qcSummary = ErpValidation.computeFinalQcPassSummary(fg.itemName, qcRecords, items)
+            val qcSummary = ErpValidation.computeFinalQcPassSummary(fg.itemName, qcPool, items)
             val dispQty = ErpValidation.computeConsumedQtyByItem(fg.itemName, dispatchPool, "DELIVERY_CHALLAN")
             val qcRem = (qcSummary.second - dispQty).coerceAtLeast(0.0)
             val unpacked = ErpValidation.computeUnpackedPrcBatches(fg.itemName, items, prcPool, dispatchPool)
@@ -1025,7 +1027,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
             salesOrders = orders,
             bomDefinitions = bomDefinitions,
             allConfigs = configMasters,
-            qcRecords = qcRecords,
+            qcRecords = qcPool,
             allFinanceVouchers = allFinanceVouchers,
             isAdmin = isAdmin,
             fyShort = fyShort,
@@ -1049,7 +1051,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
             bomDefinitions = bomDefinitions,
             allConfigs = configMasters,
             allParties = parties,
-            qcRecords = qcRecords,
+            qcRecords = qcPool,
             allFinanceVouchers = allFinanceVouchers,
             isAdmin = isAdmin,
             fyShort = fyShort,

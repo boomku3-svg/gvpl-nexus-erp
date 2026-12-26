@@ -477,4 +477,67 @@ class SalesValidationTest {
         )
         assertTrue(reportWithDc.components.first().freeStockQty > reportWithoutDc.components.first().freeStockQty)
     }
+
+    @Test
+    fun multipleRevisionsOfOneQuotationCannotBothConvertToSalesOrder() {
+        val quoteRev0 = makeSalesDoc(
+            id = "qt_rev0",
+            docType = "QUOTATION",
+            docNo = "QT/26-27/1",
+            revNo = "00",
+            status = "COMPLETED"
+        )
+        val quoteRev1 = makeSalesDoc(
+            id = "qt_rev1",
+            docType = "QUOTATION",
+            docNo = "qt/26-27/1",
+            revNo = "01",
+            status = "APPROVED"
+        )
+        val activeSo = makeSalesDoc(
+            id = "so_1",
+            docType = "SALES_ORDER",
+            docNo = "SO/26-27/1",
+            sourceDocId = "qt_rev0",
+            sourceDocNo = "QT/26-27/1",
+            status = "APPROVED"
+        )
+
+        val eligBlocked = SalesValidation.validateConversionEligibility(
+            sourceDoc = quoteRev1,
+            targetDocType = "SALES_ORDER",
+            existingDocs = listOf(quoteRev0, quoteRev1, activeSo)
+        )
+        assertFalse(eligBlocked.valid)
+        assertTrue(eligBlocked.errors.any { it.contains("already converted", ignoreCase = true) })
+
+        val saveBlocked = SalesValidation.validateSalesDocSave(
+            doc = makeSalesDoc(
+                id = "",
+                docType = "SALES_ORDER",
+                docNo = "SO/26-27/2",
+                sourceDocId = "qt_rev1",
+                sourceDocNo = "QT/26-27/1",
+                status = "PENDING"
+            ),
+            lines = listOf(makeLine()),
+            existingDocs = listOf(quoteRev0, quoteRev1, activeSo)
+        )
+        assertFalse(saveBlocked.valid)
+        assertTrue(saveBlocked.errors.any { it.contains("already converted", ignoreCase = true) })
+
+        val allowedAfterCancel = SalesValidation.validateSalesDocSave(
+            doc = makeSalesDoc(
+                id = "",
+                docType = "SALES_ORDER",
+                docNo = "SO/26-27/2",
+                sourceDocId = "qt_rev1",
+                sourceDocNo = "QT/26-27/1",
+                status = "PENDING"
+            ),
+            lines = listOf(makeLine()),
+            existingDocs = listOf(quoteRev0, quoteRev1, activeSo.copy(status = "CANCELLED"))
+        )
+        assertTrue(allowedAfterCancel.valid)
+    }
 }

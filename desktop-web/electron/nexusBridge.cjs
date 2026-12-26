@@ -112,9 +112,46 @@ function scrubSecrets(text, secrets = []) {
   return out.replace(/(ghp_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|nvapi-[A-Za-z0-9_-]{10,}|sk-or-v1-[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{15,})/g, '[REDACTED_TOKEN]');
 }
 
+const SAFE_CHILD_ENV_KEYS = [
+  'PATH',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'SystemRoot',
+  'ComSpec',
+  'PATHEXT',
+  'WINDIR',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'CommonProgramFiles',
+  'OS',
+  'PROCESSOR_ARCHITECTURE',
+  'SHELL',
+  'TERM',
+  'LANG',
+  'LC_ALL',
+];
+
+function buildSanitizedChildEnv(sourceEnv = process.env) {
+  const env = { FORCE_COLOR: '0', CI: '1' };
+  const src = sourceEnv && typeof sourceEnv === 'object' ? sourceEnv : {};
+  for (const k of SAFE_CHILD_ENV_KEYS) {
+    if (typeof src[k] === 'string' && src[k].length > 0) {
+      env[k] = src[k];
+    }
+  }
+  return env;
+}
+
 function execBinary(cmd, args, timeoutMs = 4500) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, env: buildSanitizedChildEnv() }, (err, stdout, stderr) => {
       resolve({
         ok: !err,
         stdout: String(stdout || ''),
@@ -869,8 +906,127 @@ async function handleOsAction(payload, shell) {
   return { ok: false, error: `Unsupported OS action kind: ${kind}` };
 }
 
-function registerNexusBridge({ ipcMain, dialog, shell, getMainWindow }) {
+async function confirmFileWriteWithDialog({ dialog, win, filePath, byteLength }) {
+  if (!dialog || typeof dialog.showMessageBox !== 'function') return false;
+  const opts = {
+    type: 'warning',
+    buttons: ['Cancel', 'Allow Write'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title: 'Confirm Local File Write — GVPL Nexus ERP',
+    message: 'Allow desktop bridge to write this file?',
+    detail: `File Path:\n${filePath}\n\nPayload Size: ${byteLength} bytes`,
+  };
+  const res = win && !win.isDestroyed?.()
+    ? await dialog.showMessageBox(win, opts)
+    : await dialog.showMessageBox(opts);
+  return Boolean(res && res.response === 1);
+}
+
+async function confirmCommandExecWithDialog({ dialog, win, command, cwd }) {
+  if (!dialog || typeof dialog.showMessageBox !== 'function') return false;
+  const opts = {
+    type: 'warning',
+    buttons: ['Cancel', 'Run Command'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title: 'Confirm Shell Command — GVPL Nexus ERP',
+    message: 'Allow desktop bridge to execute this shell command?',
+    detail: `Command:\n${command}\n\nWorking Directory:\n${cwd}`,
+  };
+  const res = win && !win.isDestroyed?.()
+    ? await dialog.showMessageBox(win, opts)
+    : await dialog.showMessageBox(opts);
+  return Boolean(res && res.response === 1);
+}
+
+function createSafeStorageHandlers({ safeStorage, vaultFilePath }) {
+  const isEncryptionReady = () =>
+    Boolean(safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable());
+
+  const readVault = () => {
+    try {
+      if (!fs.existsSync(vaultFilePath)) return {};
+      const parsed = JSON.parse(fs.readFileSync(vaultFilePath, 'utf8'));
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const writeVault = (data) => {
+    fs.mkdirSync(path.dirname(vaultFilePath), { recursive: true });
+    fs.writeFileSync(vaultFilePath, JSON.stringify(data), { encoding: 'utf8', mode: 0o600 });
+  };
+
+  return {
+    isAvailable: () => isEncryptionReady(),
+    getItem: (key) => {
+      if (!isEncryptionReady() || typeof key !== 'string' || !key) return '';
+      const vault = readVault();
+      const b64 = vault[key];
+      if (typeof b64 !== 'string' || !b64) return '';
+      try {
+        return safeStorage.decryptString(Buffer.from(b64, 'base64'));
+      } catch {
+        return '';
+      }
+    },
+    setItem: (key, value) => {
+      if (!isEncryptionReady() || typeof key !== 'string' || !key) return false;
+      const vault = readVault();
+      const text = String(value ?? '');
+      if (!text) {
+        if (Object.prototype.hasOwnProperty.call(vault, key)) {
+          delete vault[key];
+          writeVault(vault);
+        }
+        return true;
+      }
+      try {
+        const encrypted = safeStorage.encryptString(text);
+        vault[key] = Buffer.from(encrypted).toString('base64');
+        writeVault(vault);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    removeItem: (key) => {
+      if (typeof key !== 'string' || !key) return false;
+      const vault = readVault();
+      if (Object.prototype.hasOwnProperty.call(vault, key)) {
+        delete vault[key];
+        writeVault(vault);
+      }
+      return true;
+    },
+  };
+}
+
+function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMainWindow }) {
   ensureDefaultWorkspace();
+
+  const userDataDir = app && typeof app.getPath === 'function' ? app.getPath('userData') : ensureDefaultWorkspace();
+  const vaultHandlers = createSafeStorageHandlers({
+    safeStorage,
+    vaultFilePath: path.join(userDataDir, 'gvpl-secure-vault.json'),
+  });
+
+  ipcMain.on('gvpl:secure-available', (event) => {
+    event.returnValue = vaultHandlers.isAvailable();
+  });
+  ipcMain.on('gvpl:secure-get', (event, key) => {
+    event.returnValue = vaultHandlers.getItem(key);
+  });
+  ipcMain.on('gvpl:secure-set', (event, params) => {
+    event.returnValue = vaultHandlers.setItem(params?.key, params?.value);
+  });
+  ipcMain.on('gvpl:secure-remove', (event, key) => {
+    event.returnValue = vaultHandlers.removeItem(key);
+  });
 
   ipcMain.handle('gvpl:nexus-workspace-info', async () => {
     const [git, node, npm, python, adb] = await Promise.all([
@@ -940,15 +1096,22 @@ function registerNexusBridge({ ipcMain, dialog, shell, getMainWindow }) {
   ipcMain.handle('gvpl:nexus-fs-write', async (_event, params) => {
     try {
       const file = resolveWorkspaceTarget(params?.path, params?.cwd);
+      const content = String(params?.content ?? '');
+      const byteLength = Buffer.byteLength(content, 'utf8');
+      const win = getMainWindow?.();
+      const confirmed = await confirmFileWriteWithDialog({ dialog, win, filePath: file, byteLength });
+      if (!confirmed) {
+        return { ok: false, canceled: true, error: 'File write canceled by user.' };
+      }
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, String(params?.content ?? ''), 'utf8');
-      return { ok: true, path: file, bytes: Buffer.byteLength(String(params?.content ?? ''), 'utf8') };
+      fs.writeFileSync(file, content, 'utf8');
+      return { ok: true, path: file, bytes: byteLength };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Failed to write file' };
     }
   });
 
-  ipcMain.on('gvpl:nexus-exec-start', (event, params) => {
+  ipcMain.on('gvpl:nexus-exec-start', async (event, params) => {
     const execId = String(params?.execId || `exec_${Date.now()}`);
     const command = String(params?.command || '').trim();
     const secrets = Array.isArray(params?.scrubSecrets) ? params.scrubSecrets : [];
@@ -979,12 +1142,26 @@ function registerNexusBridge({ ipcMain, dialog, shell, getMainWindow }) {
       return;
     }
 
+    const win = getMainWindow?.();
+    const confirmed = await confirmCommandExecWithDialog({ dialog, win, command, cwd: safeCwd });
+    if (!confirmed) {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send('gvpl:nexus-exec-done', {
+          execId,
+          code: 1,
+          error: 'Command execution canceled by user.',
+          durationMs: 0,
+        });
+      }
+      return;
+    }
+
     const startedAt = Date.now();
     const child = spawn(command, {
       cwd: safeCwd,
       shell: true,
       windowsHide: true,
-      env: { ...process.env, FORCE_COLOR: '0', CI: '1' },
+      env: buildSanitizedChildEnv(),
     });
     activeChildren.set(execId, child);
 
@@ -1086,6 +1263,10 @@ function registerNexusBridge({ ipcMain, dialog, shell, getMainWindow }) {
 
 module.exports = {
   registerNexusBridge,
+  buildSanitizedChildEnv,
+  confirmFileWriteWithDialog,
+  confirmCommandExecWithDialog,
+  createSafeStorageHandlers,
   isBlockedCommand,
   scrubSecrets,
   lookupOuiVendor,

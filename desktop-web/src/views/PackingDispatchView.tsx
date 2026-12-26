@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Box,
@@ -90,7 +90,7 @@ function exportRowsToCsv(filename: string, headers: string[], rows: (string | nu
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${filename}_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `${filename}_${todayIsoDate()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -112,6 +112,7 @@ export const PackingDispatchView: React.FC = () => {
     prcOrders: prcs,
     allPrcOrders,
     qcRecords,
+    allQcRecords,
     allFinanceVouchers,
     ibrMtcs,
     ibrLogs,
@@ -158,6 +159,9 @@ export const PackingDispatchView: React.FC = () => {
   const [podDateInput, setPodDateInput] = useState(todayIsoDate());
   const [podReceiverInput, setPodReceiverInput] = useState('');
   const [podSaving, setPodSaving] = useState(false);
+  const [creatingInvoiceDcId, setCreatingInvoiceDcId] = useState<string | null>(null);
+  const [confirmInvoiceDc, setConfirmInvoiceDc] = useState<DispatchRecord | null>(null);
+  const creatingInvoiceLockRef = useRef<Set<string>>(new Set());
 
   const fyShort = useMemo(() => {
     const clean = (financialYear || '25-26').replace(/^20/, '').replace(/-20/, '-');
@@ -177,16 +181,21 @@ export const PackingDispatchView: React.FC = () => {
     [dispatches]
   );
 
+  const qcPool = useMemo(
+    () => (allQcRecords.length > 0 ? allQcRecords : qcRecords),
+    [allQcRecords, qcRecords]
+  );
+
   const queueRows = useMemo(
     () =>
       computeDispatchQueueRows({
         salesDocs,
         items,
         prcs: allPrcOrders.length > 0 ? allPrcOrders : prcs,
-        qcRecords,
+        qcRecords: qcPool,
         dispatches: allDispatchRecords.length > 0 ? allDispatchRecords : dispatches,
       }),
-    [salesDocs, items, allPrcOrders, prcs, qcRecords, allDispatchRecords, dispatches]
+    [salesDocs, items, allPrcOrders, prcs, qcPool, allDispatchRecords, dispatches]
   );
 
   const packingMaterials = useMemo(
@@ -196,7 +205,7 @@ export const PackingDispatchView: React.FC = () => {
   const fgReadinessRows = useMemo(() => {
     const fg = items.filter((i) => i.itemType === 'FINISH_GOODS' || i.itemType === 'SEMI_FINISH');
     return fg.map((it) => {
-      const qc = computeFinalQcPassSummary(it.itemName, qcRecords, items);
+      const qc = computeFinalQcPassSummary(it.itemName, qcPool, items);
       const dispAll = allDispatchRecords.length > 0 ? allDispatchRecords : dispatches;
       const dispatchedQty = computeConsumedQtyByItem(it.itemName, dispAll, 'DELIVERY_CHALLAN');
       const qcRemaining = Math.max(0, qc.totalPassedQty - dispatchedQty);
@@ -216,7 +225,7 @@ export const PackingDispatchView: React.FC = () => {
         unpackedQty,
       };
     });
-  }, [items, qcRecords, allDispatchRecords, dispatches, allPrcOrders, prcs]);
+  }, [items, qcPool, allDispatchRecords, dispatches, allPrcOrders, prcs]);
 
   const qLower = search.trim().toLowerCase();
 
@@ -349,7 +358,7 @@ export const PackingDispatchView: React.FC = () => {
       allSalesDocs,
       items,
       prcs: allPrcOrders,
-      qcRecords,
+      qcRecords: qcPool,
       financeVouchers: allFinanceVouchers,
       previousDispatch: prevPacking,
       rbac: salesRbac,
@@ -398,7 +407,7 @@ export const PackingDispatchView: React.FC = () => {
       allSalesDocs,
       items,
       prcs: allPrcOrders,
-      qcRecords,
+      qcRecords: qcPool,
       financeVouchers: allFinanceVouchers,
       previousDispatch: prevChallan,
       rbac: salesRbac,
@@ -663,7 +672,7 @@ export const PackingDispatchView: React.FC = () => {
       allSalesDocs,
       items,
       prcs: allPrcOrders,
-      qcRecords,
+      qcRecords: qcPool,
       financeVouchers: allFinanceVouchers,
       previousDispatch: podModalDc,
       rbac: salesRbac,
@@ -695,83 +704,99 @@ export const PackingDispatchView: React.FC = () => {
       notify('Permission denied: Accounts & Billing write access required to generate Tax Invoice.', 'error');
       return;
     }
-    const party = parties.find((p) => safeLower(p.companyName) === safeLower(dc.customerName));
-    const compState = (companyInfo?.gstin || '24').slice(0, 2);
-    const custGstin = dc.customerGstin || party?.gstin || '';
-    const isInter = custGstin.length >= 2 && custGstin.slice(0, 2) !== compState;
-    const itemRec = items.find((i) => safeLower(i.itemName) === safeLower(dc.productName || ''));
-    const hsnCodeVal = itemRec?.hsnCode || '84818030';
-    const hsnRec = configMasters.find(
-      (c) => c.masterType === 'HSN' && c.code.toUpperCase() === hsnCodeVal.toUpperCase()
-    );
-    const hsnGst = hsnRec
-      ? (() => {
-          const a = Number(hsnRec.numericA || 0);
-          const b = Number(hsnRec.numericB || 0);
-          const c = Number(hsnRec.numericC || 0);
-          const inv = c > a && Math.abs(a + b - c) < 0.01;
-          return inv ? c : a;
-        })()
-      : 0;
-    const effectiveGst =
-      Number(itemRec?.gstPercent || 0) > 0 ? Number(itemRec!.gstPercent) : hsnGst > 0 ? hsnGst : 18;
-    const today = todayIsoDate();
-    const dueIso = normalizeIsoDate(addDaysDmy(today, Math.max(7, Number(party?.creditDays || 30))));
-    const plan = buildInvoiceFromDispatchPlan({
-      dc: { ...dc, customerGstin: custGstin },
-      salesDocs: allSalesDocs,
-      existingVouchers: allFinanceVouchers,
-      todayIso: today,
-      dueDateIso: dueIso,
-      gstType: isInter ? 'IGST' : 'CGST_SGST',
-      defaultGstPercent: effectiveGst,
-    });
-    if (!plan.isValid || !plan.voucher) {
-      notify(plan.hardErrors[0] || `Cannot create invoice from ${dc.dispatchNo}.`, 'error');
+    const lockKey = (dc.id || dc.dispatchNo || '').trim().toLowerCase();
+    if (!lockKey || creatingInvoiceLockRef.current.has(lockKey) || creatingInvoiceDcId) {
       return;
     }
-    const partyTax = resolvePartyTaxDefaults(party);
-    const tdsAmt = partyTax.tdsApplicable ? round2((plan.voucher.subTotal * partyTax.tdsPercent) / 100) : 0;
-    const totals = computeVoucherTotals({
-      subTotal: plan.voucher.subTotal,
-      freightAmount: plan.voucher.freightAmount,
-      packingAmount: plan.voucher.packingAmount,
-      gstType: plan.voucher.gstType,
-      gstPercent: effectiveGst,
-      tcsPercent: partyTax.tcsApplicable ? partyTax.tcsPercent : 0,
-      tdsAmount: tdsAmt,
-      applyRoundOff: true,
-    });
-    const finalVoucher = {
-      ...plan.voucher,
-      cgstAmount: totals.cgstAmount,
-      sgstAmount: totals.sgstAmount,
-      igstAmount: totals.igstAmount,
-      tcsAmount: totals.tcsAmount,
-      tdsAmount: totals.tdsAmount,
-      roundOffAmount: totals.roundOffAmount,
-      netAmount: totals.netAmount,
-      balanceAmount: totals.netAmount,
-    };
-    const savedId = await saveRecord(
-      FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
-      null,
-      finalVoucher,
-      'Accounts & Billing',
-      finalVoucher.voucherNo
-    );
-    if (savedId) {
-      if (dc.id && (isAdmin || canModify)) {
-        const { id: _id, memberUids: _m, createdBy: _c, ...dcRest } = dc;
-        await saveRecord(
-          FIRESTORE_COLLECTIONS.DISPATCHES,
-          dc.id,
-          { ...dcRest, invoiceNo: finalVoucher.voucherNo },
-          'Packing & Dispatch',
-          dc.dispatchNo
-        ).catch(() => {});
+    if ((dc.invoiceNo || '').trim()) {
+      notify(`Invoice ${dc.invoiceNo} is already linked to ${dc.dispatchNo}.`, 'info');
+      return;
+    }
+    creatingInvoiceLockRef.current.add(lockKey);
+    setCreatingInvoiceDcId(dc.id || dc.dispatchNo);
+    try {
+      const party = parties.find((p) => safeLower(p.companyName) === safeLower(dc.customerName));
+      const compState = (companyInfo?.gstin || '24').slice(0, 2);
+      const custGstin = dc.customerGstin || party?.gstin || '';
+      const isInter = custGstin.length >= 2 && custGstin.slice(0, 2) !== compState;
+      const itemRec = items.find((i) => safeLower(i.itemName) === safeLower(dc.productName || ''));
+      const hsnCodeVal = itemRec?.hsnCode || '84818030';
+      const hsnRec = configMasters.find(
+        (c) => c.masterType === 'HSN' && c.code.toUpperCase() === hsnCodeVal.toUpperCase()
+      );
+      const hsnGst = hsnRec
+        ? (() => {
+            const a = Number(hsnRec.numericA || 0);
+            const b = Number(hsnRec.numericB || 0);
+            const c = Number(hsnRec.numericC || 0);
+            const inv = c > a && Math.abs(a + b - c) < 0.01;
+            return inv ? c : a;
+          })()
+        : 0;
+      const effectiveGst =
+        Number(itemRec?.gstPercent || 0) > 0 ? Number(itemRec!.gstPercent) : hsnGst > 0 ? hsnGst : 18;
+      const today = todayIsoDate();
+      const dueIso = normalizeIsoDate(addDaysDmy(today, Math.max(7, Number(party?.creditDays || 30))));
+      const plan = buildInvoiceFromDispatchPlan({
+        dc: { ...dc, customerGstin: custGstin },
+        salesDocs: allSalesDocs,
+        existingVouchers: allFinanceVouchers,
+        todayIso: today,
+        dueDateIso: dueIso,
+        gstType: isInter ? 'IGST' : 'CGST_SGST',
+        defaultGstPercent: effectiveGst,
+      });
+      if (!plan.isValid || !plan.voucher) {
+        notify(plan.hardErrors[0] || `Cannot create invoice from ${dc.dispatchNo}.`, 'error');
+        return;
       }
-      notify(`Generated Tax Invoice ${finalVoucher.voucherNo} from ${dc.dispatchNo}.`, 'success');
+      const partyTax = resolvePartyTaxDefaults(party);
+      const tdsAmt = partyTax.tdsApplicable ? round2((plan.voucher.subTotal * partyTax.tdsPercent) / 100) : 0;
+      const totals = computeVoucherTotals({
+        subTotal: plan.voucher.subTotal,
+        freightAmount: plan.voucher.freightAmount,
+        packingAmount: plan.voucher.packingAmount,
+        gstType: plan.voucher.gstType,
+        gstPercent: effectiveGst,
+        tcsPercent: partyTax.tcsApplicable ? partyTax.tcsPercent : 0,
+        tdsAmount: tdsAmt,
+        applyRoundOff: true,
+      });
+      const finalVoucher = {
+        ...plan.voucher,
+        cgstAmount: totals.cgstAmount,
+        sgstAmount: totals.sgstAmount,
+        igstAmount: totals.igstAmount,
+        tcsAmount: totals.tcsAmount,
+        tdsAmount: totals.tdsAmount,
+        roundOffAmount: totals.roundOffAmount,
+        netAmount: totals.netAmount,
+        balanceAmount: totals.netAmount,
+      };
+      const savedId = await saveRecord(
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        null,
+        finalVoucher,
+        'Accounts & Billing',
+        finalVoucher.voucherNo
+      );
+      if (savedId) {
+        if (dc.id && (isAdmin || canModify)) {
+          const { id: _id, memberUids: _m, createdBy: _c, ...dcRest } = dc;
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.DISPATCHES,
+            dc.id,
+            { ...dcRest, invoiceNo: finalVoucher.voucherNo },
+            'Packing & Dispatch',
+            dc.dispatchNo
+          ).catch(() => {});
+        }
+        notify(`Generated Tax Invoice ${finalVoucher.voucherNo} from ${dc.dispatchNo}.`, 'success');
+      }
+    } finally {
+      creatingInvoiceLockRef.current.delete(lockKey);
+      setCreatingInvoiceDcId(null);
+      setConfirmInvoiceDc(null);
     }
   };
 
@@ -1413,11 +1438,13 @@ export const PackingDispatchView: React.FC = () => {
                             {!invNo && c.status !== 'CANCELLED' && (canWriteAccounts || isAdmin) && (
                               <button
                                 type="button"
-                                onClick={() => void handleCreateInvoiceFromDc(c)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                                disabled={creatingInvoiceDcId !== null}
+                                onClick={() => setConfirmInvoiceDc(c)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-950/60 dark:text-indigo-300"
                                 title="Create GST Tax Invoice from Challan"
                               >
-                                <ReceiptText className="w-3 h-3" /> Invoice
+                                <ReceiptText className="w-3 h-3" />{' '}
+                                {creatingInvoiceDcId === (c.id || c.dispatchNo) ? 'Creating...' : 'Invoice'}
                               </button>
                             )}
                             {isIbrDc && (
@@ -1707,6 +1734,47 @@ export const PackingDispatchView: React.FC = () => {
               />
             </div>
           </div>
+        </Modal>
+
+        <Modal
+          open={confirmInvoiceDc !== null}
+          onClose={() => !creatingInvoiceDcId && setConfirmInvoiceDc(null)}
+          title={confirmInvoiceDc ? `Confirm Tax Invoice — ${confirmInvoiceDc.dispatchNo}` : 'Confirm Tax Invoice'}
+          maxWidthClass="max-w-md"
+          footer={
+            <>
+              <button
+                type="button"
+                disabled={creatingInvoiceDcId !== null}
+                onClick={() => setConfirmInvoiceDc(null)}
+                className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={creatingInvoiceDcId !== null}
+                onClick={() => confirmInvoiceDc && void handleCreateInvoiceFromDc(confirmInvoiceDc)}
+                className="px-4 py-2 text-xs font-semibold rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {creatingInvoiceDcId ? 'Creating Invoice...' : 'Confirm & Create Invoice'}
+              </button>
+            </>
+          }
+        >
+          {confirmInvoiceDc && (
+            <div className="space-y-2 text-xs text-[var(--gvpl-text)]">
+              <p>
+                Generate a GST Tax Invoice from Delivery Challan{' '}
+                <strong className="font-mono">{confirmInvoiceDc.dispatchNo}</strong>?
+              </p>
+              <div className="p-2.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] space-y-1 text-[11px] text-[var(--gvpl-text-sec)]">
+                <div>Customer: <strong className="text-[var(--gvpl-text)]">{confirmInvoiceDc.customerName}</strong></div>
+                <div>SO No.: <strong className="font-mono text-[var(--gvpl-text)]">{confirmInvoiceDc.soNo || '-'}</strong></div>
+                <div>Qty: <strong className="font-mono text-[var(--gvpl-text)]">{confirmInvoiceDc.totalQty} NOS</strong></div>
+              </div>
+            </div>
+          )}
         </Modal>
       </ErrorBoundary>
     </div>

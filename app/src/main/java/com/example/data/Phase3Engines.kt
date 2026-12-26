@@ -1140,10 +1140,25 @@ object Phase3Engines {
                 scaled.compress(Bitmap.CompressFormat.JPEG, 52, baos)
                 bytes = baos.toByteArray()
             }
+            var dataUrl = "data:image/jpeg;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}"
+            if (dataUrl.length > 148_000) {
+                val thumbScale = min(1.0f, 320f / max(scaled.width, scaled.height).coerceAtLeast(1))
+                val thumbBmp = if (thumbScale < 0.99f) {
+                    Bitmap.createScaledBitmap(
+                        scaled,
+                        (scaled.width * thumbScale).roundToInt().coerceAtLeast(1),
+                        (scaled.height * thumbScale).roundToInt().coerceAtLeast(1),
+                        true
+                    )
+                } else scaled
+                baos.reset()
+                thumbBmp.compress(Bitmap.CompressFormat.JPEG, 42, baos)
+                bytes = baos.toByteArray()
+                if (thumbBmp !== scaled) thumbBmp.recycle()
+                dataUrl = "data:image/jpeg;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}"
+            }
             if (scaled !== decoded) scaled.recycle()
             decoded.recycle()
-            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            val dataUrl = "data:image/jpeg;base64,$b64"
             if (dataUrl.length <= 148_000) dataUrl else null
         } catch (_: Exception) {
             null

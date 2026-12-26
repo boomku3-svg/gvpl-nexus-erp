@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.BomDefinitionRecord
 import com.example.data.CloudSyncLevel
 import com.example.data.DashboardMetrics
 import com.example.data.DispatchRecord
@@ -290,5 +291,81 @@ class DashboardMetricsTest {
         assertEquals(CloudSyncLevel.LIVE, DashboardMetrics.resolveCloudSyncBadge(0, 0, 2, false, "10:00").level)
         assertEquals(CloudSyncLevel.SYNCING, DashboardMetrics.resolveCloudSyncBadge(0, 0, 0, false, null).level)
         assertEquals(CloudSyncLevel.LIVE, DashboardMetrics.resolveCloudSyncBadge(0, 0, 0, false, "10:05").level)
+    }
+
+    @Test
+    fun dashboardMrpShortagesExplodeBomDefinitionsToMatchMrpScreen() {
+        val parentFg = ItemRecord(
+            id = "fg_bom",
+            itemType = "FINISH_GOODS",
+            itemName = "Gate Valve 40MM BOM",
+            stockQty = 0.0,
+            minStockQty = 0.0
+        )
+        val childRm = ItemRecord(
+            id = "rm_bom",
+            itemType = "RAW_MATERIAL",
+            itemName = "WCB Casting 40MM",
+            stockQty = 10.0,
+            minStockQty = 0.0
+        )
+        val bom = BomDefinitionRecord(
+            id = "bom_1",
+            parentItemId = "fg_bom",
+            parentItemName = "Gate Valve 40MM BOM",
+            drawingNo = "DRG-40",
+            bomLinesJson = """[{"partName":"WCB Casting 40MM","qtyPerValve":2,"uom":"NOS"}]""",
+            workbenchJson = """{"bomMaterials":[{"componentName":"WCB Casting 40MM","requiredQty":2,"uom":"NOS"}]}""",
+            status = "ACTIVE"
+        )
+        val sales = listOf(
+            SalesDocRecord(
+                id = "so_bom",
+                docType = "SALES_ORDER",
+                docNo = "SO/26-27/77",
+                docDate = "2026-08-12",
+                status = "APPROVED",
+                itemsJson = """[{"itemName":"Gate Valve 40MM BOM","qty":10}]"""
+            )
+        )
+
+        val withoutBom = DashboardMetrics.compute(
+            financialYear = "2026-27",
+            items = listOf(parentFg, childRm),
+            prcs = emptyList(),
+            purchaseDocs = emptyList(),
+            storeTxns = emptyList(),
+            qcRecords = emptyList(),
+            dispatches = emptyList(),
+            allDispatches = emptyList(),
+            salesDocs = sales,
+            allSalesDocs = sales,
+            outsourceChallans = emptyList(),
+            financeVouchers = emptyList(),
+            shiftAttendance = emptyList(),
+            machineDowntime = emptyList(),
+            todayIso = today
+        )
+        assertEquals(1, withoutBom.mrpShortageCount)
+
+        val withBom = DashboardMetrics.compute(
+            financialYear = "2026-27",
+            items = listOf(parentFg, childRm),
+            prcs = emptyList(),
+            purchaseDocs = emptyList(),
+            storeTxns = emptyList(),
+            qcRecords = emptyList(),
+            dispatches = emptyList(),
+            allDispatches = emptyList(),
+            salesDocs = sales,
+            allSalesDocs = sales,
+            outsourceChallans = emptyList(),
+            financeVouchers = emptyList(),
+            shiftAttendance = emptyList(),
+            machineDowntime = emptyList(),
+            todayIso = today,
+            bomDefinitions = listOf(bom)
+        )
+        assertEquals(2, withBom.mrpShortageCount)
     }
 }

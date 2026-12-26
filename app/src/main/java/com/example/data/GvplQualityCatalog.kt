@@ -309,7 +309,7 @@ object GvplQualityCatalog {
             }
             o.put("parameters", arr)
         }
-        return o.toString().take(15900)
+        return o.toString()
     }
 
     fun isGaugeDueForCalibration(dueDateStr: String, withinDays: Long = 30L): Boolean {

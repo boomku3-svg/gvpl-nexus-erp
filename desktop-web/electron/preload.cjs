@@ -126,4 +126,38 @@ contextBridge.exposeInMainWorld('gvplDesktop', {
     osAction: (params) => ipcRenderer.invoke('gvpl:nexus-os-action', params || {}),
     webSearch: (params) => ipcRenderer.invoke('gvpl:nexus-web-search', params || {}),
   },
+  secureStorage: {
+    isAvailable: () => {
+      try {
+        return Boolean(ipcRenderer.sendSync('gvpl:secure-available'));
+      } catch {
+        return false;
+      }
+    },
+    getItem: (key) => {
+      try {
+        return typeof key === 'string' && key ? String(ipcRenderer.sendSync('gvpl:secure-get', key) || '') : '';
+      } catch {
+        return '';
+      }
+    },
+    setItem: (key, value) => {
+      try {
+        return typeof key === 'string' && key
+          ? Boolean(ipcRenderer.sendSync('gvpl:secure-set', { key, value: String(value || '') }))
+          : false;
+      } catch {
+        return false;
+      }
+    },
+    removeItem: (key) => {
+      try {
+        return typeof key === 'string' && key
+          ? Boolean(ipcRenderer.sendSync('gvpl:secure-remove', key))
+          : false;
+      } catch {
+        return false;
+      }
+    },
+  },
 });

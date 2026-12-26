@@ -6,6 +6,7 @@ import {
   computePackingSlipConsumption,
   findLinkedInvoiceForChallan,
   parseLogisticsMeta,
+  recomputeChallanDeltaForLineChange,
   serializeBoxDetailsWithLogistics,
   stripLogisticsMeta,
   validateDispatchLogisticsMeta,
@@ -546,3 +547,113 @@ test('boxDetailsText logistics serialization obeys 1450 char cap and findLinkedI
   assert.equal(findLinkedInvoiceForChallan(dc, [cancelledInv]), null);
   assert.equal(findLinkedInvoiceForChallan(dc, [cancelledInv, activeInv])?.voucherNo, 'INV/26-27/078');
 });
+
+test('Challan prefill uses item.weightKg -> SO fgWeightKg -> 0 and no fabricated box qty when workbench is absent', () => {
+  const soLineZeroItemWt = makeLine({ itemName: 'Zero Item Wt Valve', itemCode: 'ZV-1', fgWeightKg: 4.2, qty: 10 });
+  const itemWithZeroWt = {
+    ...fgItem,
+    id: 'fg_zero_wt',
+    itemCode: 'ZV-1',
+    itemName: 'Zero Item Wt Valve',
+    packingType: '',
+    weightKg: 0,
+  } as ItemRecord;
+  const so = makeSo([soLineZeroItemWt], { docNo: 'SO/26-27/999' });
+  const planFromSoWt = buildChallanPrefillFromSoRemaining({
+    so,
+    dispatches: [],
+    items: [itemWithZeroWt],
+    prcs: [],
+  });
+  assert.equal(planFromSoWt.netWeightKg, 42);
+  assert.equal(planFromSoWt.qtyPerBox, 0);
+  assert.equal(planFromSoWt.packingStandard, '');
+
+  const soZeroBoth = makeSo([makeLine({ itemName: 'Zero Both Valve', itemCode: 'ZBV-1', fgWeightKg: 0, qty: 10 })], {
+    docNo: 'SO/26-27/998',
+  });
+  const planZeroBoth = buildChallanPrefillFromSoRemaining({
+    so: soZeroBoth,
+    dispatches: [],
+    items: [{ ...itemWithZeroWt, id: 'fg_zero_both', itemCode: 'ZBV-1', itemName: 'Zero Both Valve', weightKg: 0 } as ItemRecord],
+    prcs: [],
+  });
+  assert.equal(planZeroBoth.netWeightKg, 0);
+});
+
+test('recomputeChallanDeltaForLineChange recalculates only changed line and preserves user-typed boxes, weights, and batches', () => {
+  const item2: ItemRecord = {
+    ...fgItem,
+    id: 'fg_2',
+    itemCode: 'FG-BV-15',
+    itemName: 'Ball Valve 15MM',
+    weightKg: 1.5,
+  };
+  const prc2: PrcRecord = {
+    ...prc1,
+    id: 'prc_2',
+    prcNo: 'PRC/26-27/2',
+    batchNo: 'B-2652',
+    productName: 'Ball Valve 15MM',
+    qty: 20,
+    completedQty: 20,
+  };
+  const line1Old = makeLine({ itemName: 'Gate Valve 25MM', qty: 10, fgWeightKg: 2.5 });
+  const line2 = makeLine({ itemId: 'fg_2', itemCode: 'FG-BV-15', itemName: 'Ball Valve 15MM', qty: 5, fgWeightKg: 1.5 });
+  const line1New = { ...line1Old, qty: 14 };
+  const currentBatches = [
+    { location: 'FG Store', batchNo: 'B-2651', stock: 20, boxQty: 9 },
+    { location: 'FG Store', batchNo: 'B-2652', stock: 20, boxQty: 3 },
+  ];
+
+  const preservedManual = recomputeChallanDeltaForLineChange({
+    previousLines: [line1Old, line2],
+    nextLines: [line1New, line2],
+    oldLine: line1Old,
+    newLine: line1New,
+    currentBoxCount: 9,
+    currentNetWeightKg: 88.5,
+    currentGrossWeightKg: 99,
+    currentPackingStandard: 'BOX',
+    currentPackingMaterial: 'Box',
+    currentQtyPerBox: 5,
+    currentBatches,
+    manualBoxes: true,
+    manualNetWeight: true,
+    manualGrossWeight: true,
+    manualBatchKeys: new Set(['b-2651']),
+    items: [fgItem, item2],
+    prcs: [prc1, prc2],
+    dispatches: [],
+  });
+  assert.equal(preservedManual.boxCount, 9);
+  assert.equal(preservedManual.netWeightKg, 88.5);
+  assert.equal(preservedManual.grossWeightKg, 99);
+  assert.equal(preservedManual.batches.find((b) => b.batchNo === 'B-2651')?.boxQty, 9);
+  assert.equal(preservedManual.batches.find((b) => b.batchNo === 'B-2652')?.boxQty, 3);
+
+  const autoDelta = recomputeChallanDeltaForLineChange({
+    previousLines: [line1Old, line2],
+    nextLines: [line1New, line2],
+    oldLine: line1Old,
+    newLine: line1New,
+    currentBoxCount: 4,
+    currentNetWeightKg: 32.5,
+    currentGrossWeightKg: 35.7,
+    currentPackingStandard: 'BOX',
+    currentPackingMaterial: 'Box',
+    currentQtyPerBox: 5,
+    currentBatches,
+    manualBoxes: false,
+    manualNetWeight: false,
+    manualGrossWeight: false,
+    manualBatchKeys: new Set(),
+    items: [fgItem, item2],
+    prcs: [prc1, prc2],
+    dispatches: [],
+  });
+  assert.equal(autoDelta.netWeightKg, 42.5);
+  assert.equal(autoDelta.batches.find((b) => b.batchNo === 'B-2651')?.boxQty, 14);
+  assert.equal(autoDelta.batches.find((b) => b.batchNo === 'B-2652')?.boxQty, 3);
+});
+

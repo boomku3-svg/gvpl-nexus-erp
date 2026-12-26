@@ -45,8 +45,7 @@ export function serializeBomLines(lines: BomLineItem[]): string {
   return lines
     .filter((l) => l.itemName.trim().length > 0)
     .map((l) => `${l.itemName.replace(/::/g, ' ').trim()} :: ${(l.qty || '1').trim()}`)
-    .join('\n')
-    .slice(0, 7800);
+    .join('\n');
 }
 
 export function parseGroupNames(raw: string | undefined | null): string[] {

@@ -14,7 +14,7 @@ import {
   type PrcProcessStep,
   type PrcRequiredMaterialLine,
 } from '../data/productionCatalog';
-import { evaluatePrcStartGateBom, roundProdQty } from '../lib/productionValidation';
+import { evaluatePrcStartGateBom, evaluatePrcStartGateRequirements, roundProdQty } from '../lib/productionValidation';
 import { FIRESTORE_COLLECTIONS, type PrcRecord } from '../types/erp';
 
 // ---------------- 1. PRC REQUIRED MATERIAL MODAL ----------------
@@ -92,9 +92,13 @@ export const PrcRequiredMaterialModal: React.FC<PrcRequiredMaterialModalProps> =
 
   const handleSave = async () => {
     if (saving) return;
+    const requiredMaterialsJson = serializePrcRequiredMaterials(lines);
+    if (requiredMaterialsJson.length > 24000) {
+      notify('Required materials JSON is too large to save cleanly. Remove or shorten rows.', 'error');
+      return;
+    }
     setSaving(true);
     try {
-      const requiredMaterialsJson = serializePrcRequiredMaterials(lines).slice(0, 24000);
       const totalIssued = Math.round(lines.reduce((acc, l) => acc + Number(l.issuedQty || 0), 0) * 1000) / 1000;
       await saveRecord(
         FIRESTORE_COLLECTIONS.PRCS,
@@ -108,8 +112,8 @@ export const PrcRequiredMaterialModal: React.FC<PrcRequiredMaterialModalProps> =
         `${prc.prcNo} Materials`
       );
       onClose();
-    } catch {
-      notify('Could not save required materials.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not save required materials.', 'error');
     } finally {
       setSaving(false);
     }
@@ -317,26 +321,31 @@ export const PrcSetProcessesModal: React.FC<PrcSetProcessesModalProps> = ({ prc,
 
   const handleSave = async () => {
     if (saving || steps.length === 0) return;
+    const normalized = steps.map((s, idx) => ({ ...s, seq: idx + 1 }));
+    const hasInitial = normalized.some((s) => s.isInitial);
+    const finalized = hasInitial ? normalized : normalized.map((s, idx) => ({ ...s, isInitial: idx === 0 }));
+    const processRouteJson = serializePrcProcessRoute(finalized);
+    if (processRouteJson.length > 12000) {
+      notify('Process route JSON is too large to save cleanly. Reduce or shorten stages.', 'error');
+      return;
+    }
     setSaving(true);
     try {
-      const normalized = steps.map((s, idx) => ({ ...s, seq: idx + 1 }));
-      const hasInitial = normalized.some((s) => s.isInitial);
-      const finalized = hasInitial ? normalized : normalized.map((s, idx) => ({ ...s, isInitial: idx === 0 }));
       const initialStage = finalized.find((s) => s.isInitial)?.processName || prc.currentStage;
       await saveRecord(
         FIRESTORE_COLLECTIONS.PRCS,
         prc.id,
         {
           ...prc,
-          processRouteJson: serializePrcProcessRoute(finalized).slice(0, 12000),
+          processRouteJson,
           currentStage: initialStage,
         },
         'Production',
         `${prc.prcNo} Route`
       );
       onClose();
-    } catch {
-      notify('Failed to save process route.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save process route.', 'error');
     } finally {
       setSaving(false);
     }
@@ -476,10 +485,12 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
   onOpenRoute,
   onClose,
 }) => {
-  const { items, bomDefinitions, configMasters, currentMember, saveRecord, syncItemOperationalCounters, allPrcOrders, notify } =
+  const { items, bomDefinitions, configMasters, currentMember, isAdmin, saveRecord, syncItemOperationalCounters, allPrcOrders, notify } =
     useErp();
   const [steps, setSteps] = useState<PrcProcessStep[]>([]);
   const [materialsConfirmed, setMaterialsConfirmed] = useState(false);
+  const [adminOverride, setAdminOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
   const [saving, setSaving] = useState(false);
 
   const materials = useMemo(
@@ -492,21 +503,43 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
     [prc, materials, items]
   );
 
+  const gateEval = useMemo(
+    () =>
+      prc
+        ? evaluatePrcStartGateRequirements({
+            prc,
+            materials,
+            isAdmin,
+            adminOverride,
+            overrideReason,
+          })
+        : null,
+    [prc, materials, isAdmin, adminOverride, overrideReason]
+  );
+
   useEffect(() => {
     if (!prc) return;
     setSteps(buildDefaultPrcRoute(prc, items, bomDefinitions, configMasters));
     setMaterialsConfirmed(false);
+    setAdminOverride(false);
+    setOverrideReason('');
   }, [prc, items, bomDefinitions, configMasters]);
 
-  if (!prc) return null;
+  if (!prc || !gateEval) return null;
 
   const initialStage = steps.find((s) => s.isInitial)?.processName || steps[0]?.processName || prc.currentStage || 'Cutting';
 
   const handleConfirmStart = async () => {
-    if (saving || steps.length === 0 || !materialsConfirmed) return;
+    if (saving || steps.length === 0 || !materialsConfirmed || !gateEval.canStart) return;
+    const normalized = steps.map((s, i) => ({ ...s, seq: i + 1 }));
+    const requiredMaterialsJson = serializePrcRequiredMaterials(materials);
+    const processRouteJson = serializePrcProcessRoute(normalized);
+    if (requiredMaterialsJson.length > 24000 || processRouteJson.length > 12000) {
+      notify('PRC required materials or process route JSON is too large to save cleanly. Reduce lines.', 'error');
+      return;
+    }
     setSaving(true);
     try {
-      const normalized = steps.map((s, i) => ({ ...s, seq: i + 1 }));
       const stageStock = prc.stageStockQty > 0 ? prc.stageStockQty : prc.qty;
       const totalIssued = Math.round(materials.reduce((acc, m) => acc + Number(m.issuedQty || 0), 0) * 1000) / 1000;
       const updatedPrc: Omit<PrcRecord, 'id'> = {
@@ -514,10 +547,14 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
         status: 'IN_PROGRESS',
         currentStage: initialStage,
         stageStockQty: stageStock,
-        requiredMaterialsJson: serializePrcRequiredMaterials(materials).slice(0, 24000),
-        processRouteJson: serializePrcProcessRoute(normalized).slice(0, 12000),
+        requiredMaterialsJson,
+        processRouteJson,
         issuedQty: totalIssued,
       };
+      const overrideSuffix =
+        gateEval.requiresOverride && overrideReason.trim()
+          ? ` [Admin Override: ${overrideReason.trim()}]`
+          : '';
       await saveRecord(FIRESTORE_COLLECTIONS.PRCS, prc.id, updatedPrc, 'Production SOP', `${prc.prcNo} -> IN_PROGRESS`);
       await saveRecord(
         FIRESTORE_COLLECTIONS.PROCESS_LOGS,
@@ -540,7 +577,7 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
           shiftName: 'DAY SHIFT',
           reasonCode: '',
           reasonText: '',
-          remark: `PRC Started at ${initialStage} (${materials.length} BOM items)`,
+          remark: `PRC Started at ${initialStage} (${materials.length} BOM items)${overrideSuffix}`,
         },
         'Production QR Log',
         `${prc.prcNo} Started`
@@ -550,8 +587,8 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
       });
       notify(`Started ${prc.prcNo} at ${initialStage}.`, 'success');
       onClose();
-    } catch {
-      notify('Could not start PRC.', 'error');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not start PRC.', 'error');
     } finally {
       setSaving(false);
     }
@@ -575,7 +612,7 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={saving || steps.length === 0 || !materialsConfirmed}
+            disabled={saving || steps.length === 0 || !materialsConfirmed || !gateEval.canStart}
             onClick={handleConfirmStart}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
           >
@@ -592,6 +629,61 @@ export const PrcStartGateModal: React.FC<PrcStartGateModalProps> = ({
             Order Qty: <strong>{prc.qty}</strong> • Batch: <span className="font-mono">{prc.batchNo || '-'}</span> • Starting Stage:{' '}
             <strong className="text-emerald-600">{initialStage}</strong>
           </div>
+        </div>
+
+        <div
+          className={`p-3 rounded-lg border space-y-2 ${
+            gateEval.requiresOverride
+              ? 'border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+              : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold">Start Gate Readiness Checklist</span>
+            <div className="flex items-center gap-2 text-[11px] font-semibold">
+              <span className={gateEval.hasSavedRoute ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}>
+                {gateEval.hasSavedRoute ? 'Process Route: Saved' : 'Process Route: Missing'}
+              </span>
+              <span>•</span>
+              <span className={gateEval.hasIssuedMaterial ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}>
+                {gateEval.hasIssuedMaterial ? 'Store RM Issue: Recorded' : 'Store RM Issue: None'}
+              </span>
+            </div>
+          </div>
+          {gateEval.missingReasons.length > 0 && (
+            <div className="space-y-0.5 text-[11px] font-medium">
+              {gateEval.missingReasons.map((reason, idx) => (
+                <div key={idx}>• {reason}</div>
+              ))}
+              {!isAdmin && (
+                <div className="pt-1 font-semibold">
+                  Complete the missing steps above (or ask an Admin to override with a reason) before starting this PRC.
+                </div>
+              )}
+            </div>
+          )}
+          {isAdmin && gateEval.requiresOverride && (
+            <div className="pt-1.5 border-t border-rose-500/30 space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                <input
+                  type="checkbox"
+                  checked={adminOverride}
+                  onChange={(e) => setAdminOverride(e.target.checked)}
+                  className="rounded accent-rose-600"
+                />
+                <span>Admin Override — Start PRC without saved route / issued Store RM</span>
+              </label>
+              {adminOverride && (
+                <input
+                  type="text"
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder="Enter Admin override reason (min 5 characters)..."
+                  className="w-full px-2.5 py-1.5 rounded border border-rose-500/50 bg-[var(--gvpl-card)] text-[var(--gvpl-text)] text-xs"
+                />
+              )}
+            </div>
+          )}
         </div>
 
         <div className="p-3 rounded-lg border border-[var(--gvpl-border)] space-y-2">

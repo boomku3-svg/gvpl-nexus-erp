@@ -150,7 +150,7 @@ export function serializeMaintenanceSpares(spares: MaintenanceSpareItem[]): stri
       ...(s.syncedDocNo ? { syncedDocNo: s.syncedDocNo.trim() } : {}),
     }));
   if (!clean.length) return '';
-  return JSON.stringify(clean).slice(0, 7900);
+  return JSON.stringify(clean);
 }
 
 export function computeSparesTotalCost(

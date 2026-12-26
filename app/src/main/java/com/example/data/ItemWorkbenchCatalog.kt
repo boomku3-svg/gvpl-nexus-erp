@@ -97,23 +97,8 @@ object ItemWorkbenchCatalog {
         item: ItemRecord?,
         bom: BomDefinitionRecord?,
         allItems: List<ItemRecord>,
-        processStages: List<String>
+        @Suppress("UNUSED_PARAMETER") processStages: List<String>
     ): WorkbenchData {
-        val stages = (if (processStages.isNotEmpty()) processStages else listOf(
-            "Cutting", "Forging", "CNC Machining", "Drilling & Tapping", "Assembly", "Hydro Testing"
-        )).take(6)
-
-        val processes = stages.mapIndexed { idx, name ->
-            ProcessRow(seq = idx + 1, processNo = "P${String.format(Locale.US, "%02d", idx + 1)}", processName = name)
-        }
-        val processDetails = processes.map { p ->
-            ProcessDetailRow(
-                processNo = p.processNo,
-                processName = p.processName,
-                cycleTimeSec = 60.0,
-                finishWeightKg = item?.weightKg ?: 0.0
-            )
-        }
         val existingLines = Phase3Engines.parseBomLines(bom?.bomLinesJson.orEmpty())
         val bomMaterials = if (existingLines.isNotEmpty()) {
             existingLines.map { l ->
@@ -123,7 +108,7 @@ object ItemWorkbenchCatalog {
                     requiredQty = l.qtyPerValve,
                     uom = l.uom,
                     unitCost = l.unitCost,
-                    requiredInProcess = l.stageUsed.ifBlank { processes.firstOrNull()?.processName ?: "Cutting" },
+                    requiredInProcess = l.stageUsed.ifBlank { "Cutting" },
                     alternativeOf = "",
                     remark = l.remark
                 )
@@ -141,49 +126,24 @@ object ItemWorkbenchCatalog {
                 )
             }
         }
-        val wt = (item?.weightKg ?: 1.0).coerceAtLeast(0.1)
-        val packingStandards = listOf(
-            PackingRow(
-                packingType = item?.packingType?.takeIf { it.isNotBlank() && !it.equals("No", true) } ?: "Corrugated Box",
-                qtyPerBox = 10.0,
-                boxDimensions = "18 x 11 x 12 inch",
-                netWeightKg = wt * 10.0,
-                grossWeightKg = wt * 10.0 + 1.2,
-                remark = "VCI poly bag + bubble protection"
+        val revisions = if (bom != null) {
+            listOf(
+                RevisionRow(
+                    revNo = bom.drawingRev.ifBlank { "Rev 00" },
+                    revDate = bom.revisionDate.ifBlank { todayDmy() },
+                    changeRemark = bom.remark
+                )
             )
-        )
-        val revisions = listOf(
-            RevisionRow(
-                revNo = bom?.drawingRev?.ifBlank { "Rev 00" } ?: "Rev 00",
-                revDate = bom?.revisionDate?.ifBlank { todayDmy() } ?: todayDmy(),
-                changeRemark = bom?.remark?.ifBlank { "Initial production standard release" } ?: "Initial production standard release"
-            )
-        )
-        val inspectionParams = listOf(
-            InspectionParamRow(
-                paramName = "Hydrostatic Shell Test Pressure",
-                specification = "207 Bar (API 598)",
-                tolerance = "Zero Visible Leakage",
-                checkMethod = "Hydro Test Bench",
-                sampleFreq = "100%",
-                stageName = "Hydro Testing"
-            ),
-            InspectionParamRow(
-                paramName = "Thread / End Connection Go-NoGo",
-                specification = "ASME B1.20.1 / B16.11",
-                tolerance = "Gauge Fit",
-                checkMethod = "Thread Plug & Ring Gauge",
-                sampleFreq = "5 Pcs / Lot",
-                stageName = "CNC Machining"
-            )
-        )
+        } else {
+            emptyList()
+        }
         return WorkbenchData(
-            processes = processes,
-            processDetails = processDetails,
+            processes = emptyList(),
+            processDetails = emptyList(),
             bomMaterials = bomMaterials,
-            packingStandards = packingStandards,
+            packingStandards = emptyList(),
             revisions = revisions,
-            inspectionParams = inspectionParams
+            inspectionParams = emptyList()
         )
     }
 
@@ -199,7 +159,7 @@ object ItemWorkbenchCatalog {
         return try {
             val o = JSONObject(rawJson)
             val procsArr = o.optJSONArray("processes")
-            val processes = if (procsArr != null && procsArr.length() > 0) {
+            val processes = if (procsArr != null) {
                 (0 until procsArr.length()).map { i ->
                     val r = procsArr.getJSONObject(i)
                     ProcessRow(

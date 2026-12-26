@@ -291,7 +291,7 @@ object GvplPurchaseCatalog {
             if (l.shortClosed) obj.put("shortClosed", true)
             arr.put(obj)
         }
-        return arr.toString().take(15800)
+        return arr.toString()
     }
 
     fun summarizeLineItemName(lines: List<PurchaseLineItem>): String {

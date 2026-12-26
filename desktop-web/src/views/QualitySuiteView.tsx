@@ -95,6 +95,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     processLogs,
     outsourceChallans,
     machineDowntime,
+    allMachineDowntime,
     items,
     bomDefinitions,
     parties,
@@ -103,6 +104,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     companyInfo,
     financialYear,
     currentMember,
+    user,
     isAdmin,
     canWriteModule,
     canModifyModule,
@@ -198,9 +200,14 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     return map;
   }, [qcRecords]);
 
+  const allGauges = useMemo(
+    () => allQcRecords.filter((q) => effectiveQcModule(q) === 'GAUGE_STOCK'),
+    [allQcRecords]
+  );
+
   // Gauge options for dimensional parameter dropdowns
   const gaugeOptions = useMemo(() => {
-    const fromStock = (byModule['GAUGE_STOCK'] || []).map((g) => ({
+    const fromStock = allGauges.map((g) => ({
       value: `${g.refDocNo || g.reportNo} - ${g.productName}`,
       label: `${g.refDocNo || g.reportNo} - ${g.productName}`,
       sublabel: parseQualityDetails(g.detailsJson).make || 'GVPL Gauge',
@@ -215,7 +222,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         badge: 'MASTER',
       }));
     return [...fromStock, ...fromConfig];
-  }, [byModule, configMasters]);
+  }, [allGauges, configMasters]);
 
   // --- 1. INWARD QC DERIVED QUEUES ---
   const inwardDoneRecords = byModule['INWARD_QC'] || [];
@@ -420,10 +427,9 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
   );
 
   // --- 7. GAUGES STOCK & CALIBRATED GATE ---
-  const allGauges = byModule['GAUGE_STOCK'] || [];
   const gaugeGate = useMemo(
-    () => evaluateFinalQcGaugeGate(qcRecords, qaComplianceRecords),
-    [qcRecords, qaComplianceRecords]
+    () => evaluateFinalQcGaugeGate(allQcRecords, qaComplianceRecords),
+    [allQcRecords, qaComplianceRecords]
   );
   const isGaugeEligibleForDueAlert = (g: QcRecord) => {
     const st = String(g.subStatus || 'IN_STOCK').trim().toUpperCase();
@@ -630,11 +636,14 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         notify(`Created Rework PRC ${reworkPrcNo} for ${itemName} (Qty ${qty})`, 'success');
       }
     } else if (decision === 'Scrap' && qty > 0) {
-      const hasExistingScrap = gateAndAuditRecords.some(
-        (g) =>
-          g.recordType === 'SCRAP_REGISTER' &&
-          ((refNo && g.refDocNo.trim().toLowerCase() === refNo.toLowerCase()) ||
-            (reportTag && g.remark.toLowerCase().includes(reportTag)))
+      const hasExistingScrap = Boolean(
+        reportTag &&
+          gateAndAuditRecords.some(
+            (g) =>
+              g.recordType === 'SCRAP_REGISTER' &&
+              ((g.refDocNo || '').trim().toLowerCase() === reportTag ||
+                (g.remark || '').toLowerCase().includes(reportTag))
+          )
       );
       const canScrapWrite = canWriteModule('Store') || canWriteModule('Quality & NDT');
       if (!canScrapWrite) {
@@ -765,7 +774,13 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     if (lockKey) rejConsequenceLockRef.current.add(lockKey);
     try {
       await executeRejectionDownstream(row, undefined);
-      await handleSaveQcDoc(row.id, { ...row, subStatus: 'REVIEWED', consequenceApplied: true }, 'Rejection Review');
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.QC_RECORDS,
+        row.id,
+        { subStatus: 'REVIEWED', consequenceApplied: true },
+        'Rejection Review',
+        row.reportNo
+      );
       notify(`Downstream action completed for ${row.reportNo}.`, 'success');
     } catch (err) {
       notify(
@@ -839,17 +854,21 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
 
       try {
         await executeRejectionDownstream({ ...rec, id: savedId }, sourceCtx);
-        await handleSaveQcDocWithId(
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.QC_RECORDS,
           savedId,
-          { ...rec, id: savedId, subStatus: rec.subStatus || 'REVIEWED', consequenceApplied: true },
-          'Rejection Review'
+          { subStatus: rec.subStatus || 'REVIEWED', consequenceApplied: true },
+          'Rejection Review',
+          rec.reportNo || refNoCheck
         );
       } catch (conseqErr) {
         try {
-          await handleSaveQcDoc(
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.QC_RECORDS,
             savedId,
-            { ...rec, id: savedId, subStatus: 'PARTIAL_PENDING', consequenceApplied: false },
-            'Rejection Review'
+            { subStatus: 'PARTIAL_PENDING', consequenceApplied: false },
+            'Rejection Review',
+            rec.reportNo || refNoCheck
           );
         } catch {
           // ignore secondary status flag error
@@ -1298,8 +1317,8 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         await syncGaugeMaintenancePlan({
           source: 'GAUGE',
           gaugeRecord: updatedGaugePayload,
-          allQcRecords: qcRecords,
-          machineDowntime,
+          allQcRecords,
+          machineDowntime: allMachineDowntime.length > 0 ? allMachineDowntime : machineDowntime,
           financialYear,
           actorName: currentMember?.displayName || 'GVPL QC Engineer',
           saveRecord,
@@ -1824,7 +1843,10 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                         className="bg-slate-500/15 text-slate-600 dark:text-slate-300"
                       />
                     )}
-                    {rbac.canModifyQuality && !row.consequenceApplied && row.subStatus === 'PARTIAL_PENDING' && (
+                    {(rbac.canModifyQuality ||
+                      (rbac.canWriteQuality && Boolean(user?.uid) && row.createdBy === user?.uid)) &&
+                      !row.consequenceApplied &&
+                      row.subStatus === 'PARTIAL_PENDING' && (
                       <button
                         type="button"
                         onClick={() => void handleRetryRejectionConsequence(row)}

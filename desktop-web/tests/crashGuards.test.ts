@@ -43,6 +43,7 @@ import {
   serializePrcRequiredMaterials,
 } from '../src/data/productionCatalog';
 import {
+  buildDefaultWorkbench,
   resolveWorkbenchForProduct,
   serializeItemWorkbench,
   workbenchParamsToQcRows,
@@ -621,7 +622,51 @@ test('NBTERP parity: PRC BOM/route hydration, 4-metric Stage Board, and Workbenc
   assert.equal(finishCard.inQty, 18);
   assert.equal(finishCard.okQty, 9);
   assert.equal(finishCard.pendingQc, 4);
-  assert.equal(finishCard.stock, 15);
+  assert.equal(finishCard.stock, 18);
+
+  const partialPrc = {
+    id: 'prc-partial',
+    prcNo: 'PRC/26-27/102',
+    productName: 'Gate Valve 2 Inch',
+    currentStage: 'Cutting',
+    qty: 100,
+    completedQty: 0,
+    rejectedQty: 0,
+    pendingQcQty: 0,
+    stageStockQty: 90,
+    status: 'IN_PROGRESS',
+  } as PrcRecord;
+  const partialLogs = [
+    {
+      id: 'pl1',
+      prcId: 'prc-partial',
+      prcNo: 'PRC/26-27/102',
+      stageName: 'Cutting',
+      nextStage: 'Cutting',
+      actionType: 'LOG',
+      acceptedQty: 100,
+      rejectedQty: 0,
+    },
+    {
+      id: 'pl2',
+      prcId: 'prc-partial',
+      prcNo: 'PRC/26-27/102',
+      stageName: 'Cutting',
+      nextStage: 'Forging',
+      actionType: 'MOVEMENT',
+      acceptedQty: 10,
+      rejectedQty: 0,
+    },
+  ] as ProcessLogRecord[];
+  const splitCards = computeStageBoardCards([], [partialPrc], [], partialLogs);
+  const cuttingCard = splitCards.find((c) => c.stageName === 'Cutting');
+  const forgingCard = splitCards.find((c) => c.stageName === 'Forging');
+  assert.equal(cuttingCard?.inQty, 100);
+  assert.equal(cuttingCard?.okQty, 0);
+  assert.equal(cuttingCard?.stock, 90);
+  assert.equal(forgingCard?.inQty, 10);
+  assert.equal(forgingCard?.okQty, 0);
+  assert.equal(forgingCard?.stock, 10);
 });
 
 test('Store ledger: multi-line RM/Tool issue pro-rates returnQty, deducts non-GRN inspection 4-way split, and exposes negative batches', () => {
@@ -767,3 +812,23 @@ test('Admin role preset grants full RWMDA permissions and protects Primary Owner
   assert.equal(hasPermission(adminMember, true, 'gen:store:grn', 'D'), true);
   assert.equal(hasPermission(adminMember, true, 'gen:purchase:purchase_order', 'A'), true);
 });
+
+test('Unsaved Item Workbench defaults return empty processes, packing standards, and QC parameters without fabricating defaults', () => {
+  const unsavedItem = {
+    id: 'fg-unsaved',
+    itemType: 'FINISH_GOODS',
+    itemCode: 'GV-NEW-50',
+    itemName: '50mm Globe Valve',
+    uom: 'NOS',
+    weightKg: 3.4,
+    bomSummary: 'ASTM A216 WCB Body::1',
+  } as ItemRecord;
+  const wb = buildDefaultWorkbench(unsavedItem, null, [unsavedItem]);
+  assert.equal(wb.processes.length, 0);
+  assert.equal(wb.processDetails.length, 0);
+  assert.equal(wb.packingStandards.length, 0);
+  assert.equal(wb.inspectionParams.length, 0);
+  assert.equal(wb.bomMaterials.length, 1);
+  assert.equal(wb.bomMaterials[0].componentName, 'ASTM A216 WCB Body');
+});
+

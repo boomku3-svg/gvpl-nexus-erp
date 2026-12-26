@@ -344,10 +344,14 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
       } as PrcRecord;
       const requiredMaterialsJson =
         editing?.requiredMaterialsJson ||
-        serializePrcRequiredMaterials(buildDefaultPrcMaterials(seedPrc, items, bomDefinitions)).slice(0, 24000);
+        serializePrcRequiredMaterials(buildDefaultPrcMaterials(seedPrc, items, bomDefinitions));
       const processRouteJson =
         editing?.processRouteJson ||
-        serializePrcProcessRoute(buildDefaultPrcRoute(seedPrc, items, bomDefinitions, configMasters)).slice(0, 12000);
+        serializePrcProcessRoute(buildDefaultPrcRoute(seedPrc, items, bomDefinitions, configMasters));
+      if (requiredMaterialsJson.length > 24000 || processRouteJson.length > 12000) {
+        setFormError('PRC materials or process route data is too large to save. Reduce line items.');
+        return;
+      }
       await saveRecord(
         FIRESTORE_COLLECTIONS.PRCS,
         editing?.id || null,

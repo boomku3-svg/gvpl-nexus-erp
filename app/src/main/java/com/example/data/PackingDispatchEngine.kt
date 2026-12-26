@@ -377,12 +377,14 @@ object PackingDispatchEngine {
             val matchedItem = items.firstOrNull { SalesValidation.normKey(it.itemName) == k }
             val wb = ItemWorkbenchCatalog.resolveWorkbench(l.itemName, items, bomDefinitions)
             val std = wb?.packingStandards?.firstOrNull()
-            val qpb = std?.qtyPerBox?.takeIf { it > 0.0 } ?: 10.0
-            val lineBoxes = max(1, ceil(rem / max(1.0, qpb)).toInt())
+            val qpb = std?.qtyPerBox?.takeIf { it > 0.0 } ?: 0.0
+            val lineBoxes = if (qpb > 0.0) max(1, ceil(rem / qpb).toInt()) else 1
+            val itemWt = matchedItem?.weightKg ?: 0.0
+            val soWt = l.fgWeightKg
             val unitWt = when {
-                std != null && std.netWeightKg > 0.0 && std.qtyPerBox > 0.0 -> std.netWeightKg / std.qtyPerBox
-                (matchedItem?.weightKg ?: 0.0) > 0.0 -> matchedItem?.weightKg ?: 0.0
-                else -> l.fgWeightKg.coerceAtLeast(0.0)
+                itemWt > 0.0 -> itemWt
+                soWt > 0.0 -> soWt
+                else -> 0.0
             }
             val tarePerBox = if (std != null && std.grossWeightKg > std.netWeightKg && std.netWeightKg > 0.0) {
                 std.grossWeightKg - std.netWeightKg
@@ -558,12 +560,14 @@ object PackingDispatchEngine {
         val matchedItem = items.firstOrNull { SalesValidation.normKey(it.itemName) == SalesValidation.normKey(row.line.itemName) }
         val wb = ItemWorkbenchCatalog.resolveWorkbench(row.line.itemName, items, bomDefinitions)
         val std = wb?.packingStandards?.firstOrNull()
-        val qtyPerBox = std?.qtyPerBox?.takeIf { it > 0.0 } ?: 10.0
-        val boxCount = max(1, ceil(totalPack / max(1.0, qtyPerBox)).toInt())
+        val qtyPerBox = std?.qtyPerBox?.takeIf { it > 0.0 } ?: 0.0
+        val boxCount = if (qtyPerBox > 0.0) max(1, ceil(totalPack / qtyPerBox).toInt()) else 1
+        val itemWt = matchedItem?.weightKg ?: 0.0
+        val soWt = row.line.fgWeightKg
         val unitWt = when {
-            std != null && std.netWeightKg > 0.0 && std.qtyPerBox > 0.0 -> std.netWeightKg / std.qtyPerBox
-            (matchedItem?.weightKg ?: 0.0) > 0.0 -> matchedItem?.weightKg ?: 0.0
-            else -> row.line.fgWeightKg
+            itemWt > 0.0 -> itemWt
+            soWt > 0.0 -> soWt
+            else -> 0.0
         }
         val tarePerBox = if (std != null && std.grossWeightKg > std.netWeightKg && std.netWeightKg > 0.0) {
             std.grossWeightKg - std.netWeightKg
@@ -573,11 +577,11 @@ object PackingDispatchEngine {
         val netWt = SalesValidation.roundQty(totalPack * unitWt)
         val packingStandard = std?.packingType?.takeIf { it.isNotBlank() }
             ?: matchedItem?.packingType?.takeIf { it.isNotBlank() && !it.equals("No", true) }
-            ?: "Standard Box"
+            ?: ""
         val packingMaterial = if (std != null && std.boxDimensions.isNotBlank()) {
             "${std.packingType.ifBlank { "Box" }} (${std.boxDimensions})"
         } else {
-            "18*11*12 inch Box"
+            ""
         }
 
         return DispatchRecord(
@@ -617,5 +621,220 @@ object PackingDispatchEngine {
             (dcNoKey.isNotBlank() && SalesValidation.normKey(v.refDocNo) == dcNoKey) ||
                 (invNoKey.isNotBlank() && SalesValidation.normKey(v.voucherNo) == invNoKey)
         }
+    }
+
+    data class ChallanLineDeltaResult(
+        val boxCount: Int,
+        val netWeightKg: Double,
+        val grossWeightKg: Double,
+        val packingStandard: String,
+        val packingMaterial: String,
+        val qtyPerBox: Double,
+        val batches: List<ChallanBatchRow>
+    )
+
+    private data class SingleLineMetrics(
+        val boxes: Int = 0,
+        val net: Double = 0.0,
+        val gross: Double = 0.0,
+        val packingStandard: String = "",
+        val packingMaterial: String = "",
+        val qtyPerBox: Double = 0.0
+    )
+
+    fun recomputeChallanDeltaForLineChange(
+        previousLines: List<SalesLineItem>,
+        nextLines: List<SalesLineItem>,
+        oldLine: SalesLineItem?,
+        newLine: SalesLineItem?,
+        currentBoxCount: Int,
+        currentNetWeightKg: Double,
+        currentGrossWeightKg: Double,
+        currentPackingStandard: String,
+        currentPackingMaterial: String,
+        currentQtyPerBox: Double,
+        currentBatches: List<ChallanBatchRow>,
+        manualBoxes: Boolean = false,
+        manualNetWeight: Boolean = false,
+        manualGrossWeight: Boolean = false,
+        manualBatchKeys: Set<String> = emptySet(),
+        items: List<ItemRecord>,
+        prcs: List<PrcRecord>,
+        dispatches: List<DispatchRecord>,
+        bomDefinitions: List<BomDefinitionRecord> = emptyList(),
+        allConfigs: List<ConfigMasterRecord> = emptyList(),
+        excludeDispatchId: String = ""
+    ): ChallanLineDeltaResult {
+        fun lineMetrics(ln: SalesLineItem?): SingleLineMetrics {
+            if (ln == null) return SingleLineMetrics()
+            val k = SalesValidation.normKey(ln.itemName)
+            val matchedItem = items.firstOrNull { SalesValidation.normKey(it.itemName) == k }
+            val wb = ItemWorkbenchCatalog.resolveWorkbench(ln.itemName, items, bomDefinitions, allConfigs)
+            val std = wb?.packingStandards?.firstOrNull()
+            val qpb = std?.qtyPerBox?.takeIf { it > 0.0 } ?: currentQtyPerBox.takeIf { it > 0.0 } ?: 0.0
+            val qty = ln.qty.coerceAtLeast(0.0)
+            val boxes = if (qpb > 0.0) max(1, ceil(qty / qpb).toInt()) else 1
+            val itemWt = matchedItem?.weightKg ?: 0.0
+            val soWt = ln.fgWeightKg
+            val unitWt = when {
+                itemWt > 0.0 -> itemWt
+                soWt > 0.0 -> soWt
+                else -> 0.0
+            }
+            val tare = if (std != null && std.grossWeightKg > std.netWeightKg && std.netWeightKg > 0.0) {
+                std.grossWeightKg - std.netWeightKg
+            } else {
+                0.8
+            }
+            val net = SalesValidation.roundQty(qty * unitWt)
+            val gross = if (net > 0.0) SalesValidation.roundQty(net + boxes * tare) else 0.0
+            val mat = if (std != null && std.boxDimensions.isNotBlank()) {
+                "${std.packingType.ifBlank { "Box" }} (${std.boxDimensions})"
+            } else {
+                ""
+            }
+            return SingleLineMetrics(
+                boxes = boxes,
+                net = net,
+                gross = gross,
+                packingStandard = std?.packingType.orEmpty(),
+                packingMaterial = mat,
+                qtyPerBox = std?.qtyPerBox?.takeIf { it > 0.0 } ?: 0.0
+            )
+        }
+
+        val oldM = lineMetrics(oldLine)
+        val newM = lineMetrics(newLine)
+        val hadLines = previousLines.isNotEmpty()
+        val hasNext = nextLines.isNotEmpty()
+
+        val nextBoxCount = if (manualBoxes) {
+            max(1, currentBoxCount)
+        } else if (!hasNext) {
+            1
+        } else if (!hadLines) {
+            max(1, newM.boxes)
+        } else {
+            max(1, max(1, currentBoxCount) + newM.boxes - oldM.boxes)
+        }
+
+        val nextNet = if (manualNetWeight) {
+            SalesValidation.roundQty(currentNetWeightKg.coerceAtLeast(0.0))
+        } else if (!hasNext) {
+            0.0
+        } else if (!hadLines) {
+            newM.net
+        } else {
+            SalesValidation.roundQty((currentNetWeightKg.coerceAtLeast(0.0) + newM.net - oldM.net).coerceAtLeast(0.0))
+        }
+
+        val nextGross = if (manualGrossWeight) {
+            SalesValidation.roundQty(currentGrossWeightKg.coerceAtLeast(0.0))
+        } else if (!hasNext) {
+            0.0
+        } else if (!hadLines) {
+            newM.gross
+        } else {
+            SalesValidation.roundQty((currentGrossWeightKg.coerceAtLeast(0.0) + newM.gross - oldM.gross).coerceAtLeast(0.0))
+        }
+
+        val nextPackingStandard = currentPackingStandard.ifBlank { newM.packingStandard }
+        val nextPackingMaterial = currentPackingMaterial.ifBlank { newM.packingMaterial }
+        val nextQtyPerBox = if (currentQtyPerBox > 0.0) currentQtyPerBox else newM.qtyPerBox
+
+        val oldKey = SalesValidation.normKey(oldLine?.itemName)
+        val newKey = SalesValidation.normKey(newLine?.itemName)
+        val qtyChanged = kotlin.math.abs((oldLine?.qty ?: 0.0) - (newLine?.qty ?: 0.0)) > SalesValidation.EPS
+        val itemChanged = oldKey != newKey
+
+        val nextBatches = if (!itemChanged && !qtyChanged) {
+            currentBatches
+        } else {
+            val affectedItemKeys = linkedSetOf<String>()
+            if (oldKey.isNotBlank()) affectedItemKeys += oldKey
+            if (newKey.isNotBlank()) affectedItemKeys += newKey
+
+            val affectedBatchKeys = mutableSetOf<String>()
+            affectedItemKeys.forEach { itemKey ->
+                val sampleName = listOfNotNull(
+                    oldLine?.itemName?.takeIf { SalesValidation.normKey(it) == itemKey },
+                    newLine?.itemName?.takeIf { SalesValidation.normKey(it) == itemKey }
+                ).firstOrNull().orEmpty()
+                if (sampleName.isNotBlank()) {
+                    computeChallanBatchesForItem(
+                        itemName = sampleName,
+                        targetQty = 0.0,
+                        items = items,
+                        prcs = prcs,
+                        dispatches = dispatches,
+                        excludeDispatchId = excludeDispatchId
+                    ).forEach { cand ->
+                        val bk = SalesValidation.normKey(cand.batchNo)
+                        if (bk.isNotBlank()) affectedBatchKeys += bk
+                    }
+                }
+            }
+
+            val existingByBatchKey = currentBatches
+                .mapNotNull { row -> SalesValidation.normKey(row.batchNo).takeIf { it.isNotBlank() }?.let { it to row } }
+                .toMap()
+
+            val untouchedBatches = currentBatches.filter { row ->
+                val bk = SalesValidation.normKey(row.batchNo)
+                bk.isBlank() || bk !in affectedBatchKeys
+            }
+
+            val usedBatchKeys = untouchedBatches.mapNotNull { SalesValidation.normKey(it.batchNo).takeIf { k -> k.isNotBlank() } }.toMutableSet()
+            val refreshedAffectedBatches = mutableListOf<ChallanBatchRow>()
+
+            affectedItemKeys.forEach { itemKey ->
+                val matchingNext = nextLines.filter { SalesValidation.normKey(it.itemName) == itemKey }
+                if (matchingNext.isEmpty()) return@forEach
+                val itemTargetQty = SalesValidation.roundQty(matchingNext.sumOf { it.qty.coerceAtLeast(0.0) })
+                val itemName = matchingNext.first().itemName
+                val candidates = computeChallanBatchesForItem(
+                    itemName = itemName,
+                    targetQty = itemTargetQty,
+                    items = items,
+                    prcs = prcs,
+                    dispatches = dispatches,
+                    excludeDispatchId = excludeDispatchId
+                )
+                val manualPreservedSum = candidates.sumOf { cand ->
+                    val bk = SalesValidation.normKey(cand.batchNo)
+                    if (bk.isNotBlank() && bk in manualBatchKeys) {
+                        existingByBatchKey[bk]?.boxQty?.coerceAtLeast(0.0) ?: 0.0
+                    } else {
+                        0.0
+                    }
+                }
+                var autoRemaining = SalesValidation.roundQty((itemTargetQty - manualPreservedSum).coerceAtLeast(0.0))
+
+                candidates.forEach { cand ->
+                    val bk = SalesValidation.normKey(cand.batchNo)
+                    if (bk.isBlank() || !usedBatchKeys.add(bk)) return@forEach
+                    val preserved = if (bk in manualBatchKeys) existingByBatchKey[bk] else null
+                    if (preserved != null) {
+                        refreshedAffectedBatches += preserved
+                    } else {
+                        val take = SalesValidation.roundQty(min(autoRemaining, cand.stock.coerceAtLeast(0.0)))
+                        autoRemaining = SalesValidation.roundQty((autoRemaining - take).coerceAtLeast(0.0))
+                        refreshedAffectedBatches += cand.copy(boxQty = take)
+                    }
+                }
+            }
+
+            untouchedBatches + refreshedAffectedBatches
+        }
+
+        return ChallanLineDeltaResult(
+            boxCount = nextBoxCount,
+            netWeightKg = nextNet,
+            grossWeightKg = nextGross,
+            packingStandard = nextPackingStandard,
+            packingMaterial = nextPackingMaterial,
+            qtyPerBox = nextQtyPerBox,
+            batches = nextBatches
+        )
     }
 }

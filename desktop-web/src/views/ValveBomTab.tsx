@@ -181,8 +181,14 @@ export const ValveBomTab: React.FC = () => {
     const affectedItems: string[] = [];
     const prcMatLines = buildDefaultPrcMaterials(targetPrc, items, bomDefinitions).map((l) => ({ ...l }));
 
-    for (let i = 0; i < exploded.length; i++) {
-      const row = exploded[i];
+    const pendingRows = exploded.filter((row) => row.requiredQty > 0.001);
+    if (pendingRows.length === 0) {
+      notify(`All BOM components are already issued for ${targetPrc.prcNo}.`, 'info');
+      return;
+    }
+
+    for (let i = 0; i < pendingRows.length; i++) {
+      const row = pendingRows[i];
       const docNo = nextFyScopedDocNo('BOM-ISS', financialYear, createdDocNos, 3);
       createdDocNos.push(docNo);
       const txnPayload = {
@@ -259,13 +265,19 @@ export const ValveBomTab: React.FC = () => {
     const updatedPrcs = allPrcOrders.map((p) =>
       p.id === targetPrc.id ? { ...p, requiredMaterialsJson: updatedMatJson, issuedQty: newIssuedTotal } : p
     );
+    const seenTxnIds = new Set<string>();
+    const mergedTxns = [...(createdTxns as unknown as typeof allStoreTxns), ...allStoreTxns].filter((t) => {
+      if (!t.id || seenTxnIds.has(t.id)) return false;
+      seenTxnIds.add(t.id);
+      return true;
+    });
     await syncItemOperationalCounters({
       prcOrders: updatedPrcs,
-      storeTxns: [...(createdTxns as unknown as typeof allStoreTxns), ...allStoreTxns],
+      storeTxns: mergedTxns,
       reconcileStockItemNames: Array.from(new Set(affectedItems)),
     });
     setExplodeBom(null);
-    notify(`Issued ${issued} BOM materials from Store for ${targetPrc.prcNo}.`, 'success');
+    notify(`Issued ${issued} remaining BOM component(s) from Store for ${targetPrc.prcNo}.`, 'success');
   };
 
   return (
@@ -547,7 +559,7 @@ export const ValveBomTab: React.FC = () => {
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setExplodeBom(null)} className="px-3 py-1.5 rounded border border-slate-300">Close</button>
             <button type="button" disabled={!issueEval?.canIssue} onClick={() => void handleIssueBomForPrc()} className="px-4 py-1.5 rounded bg-emerald-600 text-white font-semibold disabled:opacity-50">
-              {issueEval && issueEval.alreadyIssuedCount > 0 ? 'Re-Issue RM Anyway' : 'Confirm & Issue RM'}
+              {issueEval && issueEval.alreadyIssuedCount > 0 ? 'Issue Remaining RM' : 'Confirm & Issue RM'}
             </button>
           </div>
         </div>

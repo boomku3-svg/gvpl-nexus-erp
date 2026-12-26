@@ -222,6 +222,45 @@ export function evaluatePrcStartGateBom(
   };
 }
 
+export interface PrcStartGateEvaluation {
+  hasSavedRoute: boolean;
+  hasIssuedMaterial: boolean;
+  requiresOverride: boolean;
+  canStart: boolean;
+  missingReasons: string[];
+}
+
+export function evaluatePrcStartGateRequirements(params: {
+  prc: PrcRecord;
+  materials: PrcRequiredMaterialLine[];
+  isAdmin: boolean;
+  adminOverride: boolean;
+  overrideReason: string;
+}): PrcStartGateEvaluation {
+  const { prc, materials, isAdmin, adminOverride, overrideReason } = params;
+  const savedRoute = parsePrcProcessRoute(prc.processRouteJson);
+  const hasSavedRoute = savedRoute.length > 0;
+  const hasIssuedMaterial =
+    Number(prc.issuedQty || 0) > PROD_EPS ||
+    materials.some((m) => Number(m.issuedQty || 0) > PROD_EPS);
+  const missingReasons: string[] = [];
+  if (!hasSavedRoute) {
+    missingReasons.push('Save a Process Route on this PRC first (Set Processes).');
+  }
+  if (!hasIssuedMaterial) {
+    missingReasons.push('Issue at least one Required Material from Store (RM_ISSUE) first.');
+  }
+  const requiresOverride = missingReasons.length > 0;
+  const overrideValid = isAdmin && adminOverride && overrideReason.trim().length >= 5;
+  return {
+    hasSavedRoute,
+    hasIssuedMaterial,
+    requiresOverride,
+    canStart: !requiresOverride || overrideValid,
+    missingReasons,
+  };
+}
+
 export function computeOpenPrcRemaining(prc: Pick<PrcRecord, 'qty' | 'completedQty' | 'rejectedQty'>): number {
   return Math.max(0, roundProdQty((Number(prc.qty) || 0) - (Number(prc.completedQty) || 0) - (Number(prc.rejectedQty) || 0)));
 }
@@ -326,9 +365,14 @@ export function computeNextPrcCountersAfterStageLog(params: {
 } {
   const { prc, actionType, acceptedQty, rejectedQty, nextStage } = params;
   const isMovement = actionType === 'MOVEMENT' && Boolean(nextStage.trim());
-  const effectiveNext = isMovement ? nextStage.trim() : prc.currentStage;
-  const movedToFir = isMovement && normProdKey(effectiveNext) === 'final inspection';
+  const stageChanged = isMovement && normProdKey(nextStage) !== normProdKey(prc.currentStage);
   const newCompleted = Math.max(0, roundProdQty(Number(prc.completedQty || 0)));
+  const openBefore = Math.max(0, roundProdQty(Number(prc.qty || 0) - newCompleted - Number(prc.rejectedQty || 0)));
+  const baseStageQty = Number(prc.stageStockQty || 0) > PROD_EPS ? Number(prc.stageStockQty) : openBefore;
+  const remainingAtSource = Math.max(0, roundProdQty(baseStageQty - acceptedQty - rejectedQty));
+  const fullMove = stageChanged && remainingAtSource <= PROD_EPS;
+  const effectiveNext = fullMove ? nextStage.trim() : prc.currentStage;
+  const movedToFir = isMovement && normProdKey(nextStage) === 'final inspection';
   const newRejected = Math.min(
     Math.max(0, Number(prc.qty || 0) - newCompleted),
     roundProdQty(Number(prc.rejectedQty || 0) + rejectedQty)
@@ -337,9 +381,10 @@ export function computeNextPrcCountersAfterStageLog(params: {
   const nextPendingQc = movedToFir
     ? Math.min(openAfter, roundProdQty(Number(prc.pendingQcQty || 0) + acceptedQty))
     : Math.min(openAfter, Math.max(0, roundProdQty(Number(prc.pendingQcQty || 0))));
-  const stageChanged = isMovement && normProdKey(effectiveNext) !== normProdKey(prc.currentStage);
-  const nextStageStock = stageChanged
+  const nextStageStock = fullMove
     ? Math.min(openAfter, Math.max(0, roundProdQty(acceptedQty)))
+    : stageChanged
+    ? Math.min(openAfter, remainingAtSource)
     : actionType === 'ACCEPT' || isMovement
     ? Math.min(openAfter, roundProdQty(Math.max(0, Number(prc.stageStockQty || 0)) + Math.max(0, acceptedQty)))
     : Math.min(openAfter, Math.max(0, roundProdQty(Number(prc.stageStockQty || 0))));
@@ -354,18 +399,42 @@ export function computeNextPrcCountersAfterStageLog(params: {
 }
 
 export function computeQrLogDeletionReversal(prc: PrcRecord, deletedLog: ProcessLogRecord): Partial<PrcRecord> {
-  const nextRej = Math.max(0, roundProdQty(Number(prc.rejectedQty || 0) - Number(deletedLog.rejectedQty || 0)));
+  const acc = Math.max(0, Number(deletedLog.acceptedQty || 0));
+  const rej = Math.max(0, Number(deletedLog.rejectedQty || 0));
+  const nextRej = Math.max(0, roundProdQty(Number(prc.rejectedQty || 0) - rej));
   const wasMoveToFir =
     deletedLog.actionType === 'MOVEMENT' && normProdKey(deletedLog.nextStage) === 'final inspection';
   const nextPendingQc = wasMoveToFir
-    ? Math.max(0, roundProdQty(Number(prc.pendingQcQty || 0) - Number(deletedLog.acceptedQty || 0)))
+    ? Math.max(0, roundProdQty(Number(prc.pendingQcQty || 0) - acc))
     : Number(prc.pendingQcQty || 0);
   const openCap = Math.max(0, roundProdQty(Number(prc.qty || 0) - Number(prc.completedQty || 0) - nextRej));
-  const clampedStageStock = Math.min(openCap, Math.max(0, Number(prc.stageStockQty || 0)));
+
+  let nextCurrentStage = prc.currentStage;
+  let nextStageStock = Math.max(0, Number(prc.stageStockQty || 0));
+  const stageDiff =
+    Boolean(deletedLog.nextStage?.trim()) &&
+    normProdKey(deletedLog.stageName) !== normProdKey(deletedLog.nextStage);
+
+  if (deletedLog.actionType === 'ACCEPT') {
+    nextStageStock = Math.max(0, roundProdQty(nextStageStock - acc));
+  } else if (deletedLog.actionType === 'MOVEMENT') {
+    if (stageDiff && normProdKey(prc.currentStage) === normProdKey(deletedLog.nextStage)) {
+      if (deletedLog.stageName?.trim() || deletedLog.processFrom?.trim()) {
+        nextCurrentStage = (deletedLog.stageName || deletedLog.processFrom || prc.currentStage).trim();
+      }
+      nextStageStock = openCap;
+    } else if (stageDiff && normProdKey(prc.currentStage) === normProdKey(deletedLog.stageName)) {
+      nextStageStock = roundProdQty(nextStageStock + acc + rej);
+    } else {
+      nextStageStock = Math.max(0, roundProdQty(nextStageStock - acc));
+    }
+  }
+
   return {
+    currentStage: nextCurrentStage,
     rejectedQty: nextRej,
     pendingQcQty: Math.min(openCap, nextPendingQc),
-    stageStockQty: clampedStageStock,
+    stageStockQty: Math.min(openCap, Math.max(0, nextStageStock)),
   };
 }
 

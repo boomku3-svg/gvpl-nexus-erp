@@ -1,4 +1,4 @@
-const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, ipcMain, shell, dialog } = require('electron');
+const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, ipcMain, shell, dialog, safeStorage } = require('electron');
 const { registerNexusBridge } = require('./nexusBridge.cjs');
 const http = require('http');
 const fs = require('fs');
@@ -512,7 +512,7 @@ ipcMain.handle('gvpl:open-api-portal', async (event, params) => {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
-  registerNexusBridge({ ipcMain, dialog, shell, getMainWindow: () => mainWindow });
+  registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMainWindow: () => mainWindow });
   void createWindow();
 
   app.on('activate', () => {

@@ -192,7 +192,7 @@ object GvplMaintenanceCatalog {
                 }
             )
         }
-        return arr.toString().take(7900)
+        return arr.toString()
     }
 
     fun computeSparesTotalCost(
@@ -473,5 +473,29 @@ object GvplMaintenanceCatalog {
                 nextDueDate = nextDue
             )
         }.sortedByDescending { it.openBreakdowns * 10000 + it.totalDowntimeMinutes }
+    }
+
+    fun extractGaugeCodeFromPlan(plan: MachineDowntimeRecord): String {
+        val explicit = plan.linkedGaugeCode.trim()
+        if (explicit.isNotBlank()) return explicit
+        val act = plan.activityName.trim()
+        if (act.startsWith("Gauge Calibration:", ignoreCase = true)) {
+            return act.substringAfter(":").trim()
+        }
+        return ""
+    }
+
+    fun findMatchingOpenGaugePlan(
+        records: List<MachineDowntimeRecord>,
+        gaugeCode: String
+    ): MachineDowntimeRecord? {
+        val cleanCode = gaugeCode.trim()
+        if (cleanCode.isBlank()) return null
+        return records.firstOrNull { m ->
+            effectiveRecordType(m) == "PM_PLAN" &&
+                effectiveWorkflowStage(m) != "COMPLETED" &&
+                m.status != "RESOLVED" &&
+                extractGaugeCodeFromPlan(m).equals(cleanCode, ignoreCase = true)
+        }
     }
 }

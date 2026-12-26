@@ -79,6 +79,7 @@ import {
   computeSalesDueStatus,
   isClosedDispatchStatus,
   isClosedSalesDocStatus,
+  normSalesKey,
   validateConversionEligibility,
   validateDispatchDelete,
   validateDispatchSave,
@@ -121,7 +122,7 @@ function exportRowsToCsv(filename: string, headers: string[], rows: (string | nu
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${filename}_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `${filename}_${todayIsoDate()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -410,6 +411,40 @@ export const SalesSuiteView: React.FC = () => {
         ).catch(() => {});
       }
     }
+    if (!existingId && payload.docType === 'QUOTATION' && normSalesKey(payload.docNo)) {
+      const targetDocKey = normSalesKey(payload.docNo);
+      const targetRev = normSalesKey(payload.revNo || '00');
+      const revNote = `Superseded by Rev ${payload.revNo || '01'}`;
+      const olderRevs = allSalesDocs.filter(
+        (d) =>
+          d.docType === 'QUOTATION' &&
+          normSalesKey(d.docNo) === targetDocKey &&
+          normSalesKey(d.revNo || '00') !== targetRev &&
+          !['CANCELLED', 'REGRETTED', 'COMPLETED'].includes(String(d.status || '').toUpperCase())
+      );
+      for (const oldRev of olderRevs) {
+        const {
+          id: oldId,
+          memberUids: _om,
+          createdBy: _oc,
+          createdAtMillis: _oca,
+          updatedAtMillis: _oua,
+          ...oldRest
+        } = oldRev;
+        const nextRemark = oldRev.remark
+          ? oldRev.remark.includes(revNote)
+            ? oldRev.remark
+            : `${oldRev.remark} | ${revNote}`
+          : revNote;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.SALES_DOCS,
+          oldId,
+          { ...oldRest, status: 'CANCELLED', remark: nextRemark },
+          'Close Older Quotation Revision',
+          `${oldRev.docNo} Rev ${oldRev.revNo || '00'}`
+        ).catch(() => {});
+      }
+    }
   };
 
   const handleDeleteSalesDoc = async (doc: SalesDocRecord, label: string) => {
@@ -625,8 +660,8 @@ export const SalesSuiteView: React.FC = () => {
       null,
       {
         ...draftPrc,
-        requiredMaterialsJson: serializePrcRequiredMaterials(reqMats).slice(0, 24000),
-        processRouteJson: serializePrcProcessRoute(routeSteps).slice(0, 12000),
+        requiredMaterialsJson: serializePrcRequiredMaterials(reqMats),
+        processRouteJson: serializePrcProcessRoute(routeSteps),
         issuedQty: 0,
       },
       'Plan PRC from Sales Order',

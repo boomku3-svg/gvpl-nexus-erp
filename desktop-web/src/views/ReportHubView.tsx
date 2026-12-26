@@ -120,6 +120,7 @@ export const ReportHubView: React.FC = () => {
     companyInfo,
     financialYear,
     items,
+    bomDefinitions,
     parties,
     allPurchaseDocs,
     allStoreTxns,
@@ -257,6 +258,7 @@ export const ReportHubView: React.FC = () => {
           machineDowntimes: allMachineDowntime,
           configMasters,
           financeVouchers: allFinanceVouchers,
+          bomDefinitions,
           selectedFy: financialYear,
         },
         filters
@@ -265,6 +267,7 @@ export const ReportHubView: React.FC = () => {
       selectedReportKey,
       companyInfo,
       items,
+      bomDefinitions,
       parties,
       allPurchaseDocs,
       allStoreTxns,
