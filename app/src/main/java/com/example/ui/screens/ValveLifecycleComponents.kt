@@ -413,6 +413,14 @@ fun HydroNdtLifecycleSection(
             ErpTextField(details.utWallThicknessMm, { onChange(details.copy(utWallThicknessMm = it)) }, "UT Wall mm", Modifier.weight(1f))
         }
         ErpTextField(details.faceToFaceMm, { onChange(details.copy(faceToFaceMm = it)) }, "Face-to-Face (mm)")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(details.calibrationGaugeId, { onChange(details.copy(calibrationGaugeId = it)) }, "Cal. Gauge ID", Modifier.weight(1f))
+            ErpTextField(details.calibrationValidTill, { onChange(details.copy(calibrationValidTill = it)) }, "Cal. Valid Till", Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpDropdownField("Blasting Std", details.blastingStandard, listOf("") + ValveLifecycleEngine.BLASTING_STANDARDS, { onChange(details.copy(blastingStandard = it)) }, Modifier.weight(1f))
+            ErpTextField(if (details.paintDftMicrons > 0) details.paintDftMicrons.toString() else "", { onChange(details.copy(paintDftMicrons = it.toDoubleOrNull() ?: 0.0)) }, "Paint DFT (um)", Modifier.weight(1f), keyboardType = KeyboardType.Decimal)
+        }
         LabeledCheckboxRow("Flange Drilling & Dimensions OK", details.flangeDimOk, "flange_dim_checkbox") {
             onChange(details.copy(flangeDimOk = it))
         }

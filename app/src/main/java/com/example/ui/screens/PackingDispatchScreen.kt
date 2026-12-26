@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CompanyInfo
 import com.example.data.DispatchRecord
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpDestination
 import com.example.data.ErpValidation
 import com.example.data.GvplSalesCatalog
@@ -60,6 +61,7 @@ import com.example.data.PackingDispatchEngine
 import com.example.data.PodStatus
 import com.example.data.SalesDueStatus
 import com.example.data.SalesValidation
+import com.example.data.SerialSf7AndTraceEngine
 import com.example.services.PrintAndExportService
 import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
@@ -113,6 +115,7 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
     val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
     val qaComplianceRecords by viewModel.qaComplianceRecords.collectAsStateWithLifecycle()
     val valveSerials by viewModel.valveSerials.collectAsStateWithLifecycle()
+    val allValveSerials by viewModel.allValveSerials.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
     val fyShort = remember(selectedFy) { selectedFy.takeLast(5).ifBlank { "26-27" } }
@@ -170,6 +173,16 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
     val dispatchPool = remember(allDispatches, dispatches) { allDispatches.ifEmpty { dispatches } }
     val salesPool = remember(allSalesDocs, salesDocs) { allSalesDocs.ifEmpty { salesDocs } }
     val qcPool = remember(allQcRecords, qcRecords) { allQcRecords.ifEmpty { qcRecords } }
+    val serialPool = remember(allValveSerials, valveSerials) { allValveSerials.ifEmpty { valveSerials } }
+    val soDispatchBuckets = remember(salesPool, allFinanceVouchers, prcPool, serialPool, qaComplianceRecords) {
+        SerialSf7AndTraceEngine.computePendingSoDispatchBuckets(
+            salesDocs = salesPool,
+            financeVouchers = allFinanceVouchers,
+            prcOrders = prcPool,
+            valveSerials = serialPool,
+            qaRecords = qaComplianceRecords
+        )
+    }
 
     val queueRows = remember(salesDocs, items, prcPool, qcPool, dispatchPool) {
         PackingDispatchEngine.computeDispatchQueueRows(
@@ -491,6 +504,80 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
         ) {
             when (activeTab) {
                 PackingDispatchTab.QUEUE -> {
+                    if (soDispatchBuckets.isNotEmpty()) {
+                        item(key = "so_5bucket_card") {
+                            GvplCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("5-Bucket Pending SO Dispatch & Dossier Gate", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                                        StatusBadge("${soDispatchBuckets.size} SOs", BadgeTone.INFO)
+                                    }
+                                    soDispatchBuckets.take(12).forEach { b ->
+                                        val soDoc = salesPool.firstOrNull { it.id == b.soId }
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            border = BorderStroke(1.dp, t.border),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text("${b.soNo} | ${b.customerName}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = t.textPrimary)
+                                                        Text("Del: ${b.deliveryDate.ifBlank { "-" }} | FG Ready Serials: ${b.fgAvailableSerialCount}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                                    }
+                                                    if (b.isIbrOrder) {
+                                                        StatusBadge("IBR", BadgeTone.WARNING)
+                                                    }
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    MetricPill("Order", ErpFormatters.qty(b.orderQty), modifier = Modifier.weight(1f))
+                                                    MetricPill("Invoiced", ErpFormatters.qty(b.invoicedQty), t.successInk, Modifier.weight(1f))
+                                                    MetricPill("WIP", ErpFormatters.qty(b.inProcessQty), t.accentPrimary, Modifier.weight(1f))
+                                                    MetricPill("Close-Short", ErpFormatters.qty(b.closeShortQty), t.textMeta, Modifier.weight(1f))
+                                                    MetricPill("Due", ErpFormatters.qty(b.dueQty), if (b.dueQty > 0.0) t.warningInk else t.successInk, Modifier.weight(1f))
+                                                }
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    StatusBadge(if (b.dossierReady) "Dossier Ready" else "Dossier Pending", if (b.dossierReady) BadgeTone.SUCCESS else BadgeTone.DANGER)
+                                                    b.dossierMissing.forEach { miss ->
+                                                        StatusBadge("Missing: $miss", BadgeTone.WARNING)
+                                                    }
+                                                    StatusBadge(b.approvalState, if (b.approvalState == "PENDING_APPROVAL") BadgeTone.WARNING else BadgeTone.INFO)
+                                                }
+                                                if (canModify && soDoc != null && b.dueQty > 0.0) {
+                                                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                viewModel.requestConfirm(
+                                                                    title = "Short-Close Remaining SO Qty?",
+                                                                    message = "Short-close ${ErpFormatters.qty(b.dueQty)} remaining qty on ${b.soNo}?",
+                                                                    confirmLabel = "Short Close",
+                                                                    cancelLabel = "Cancel",
+                                                                    tone = com.example.viewmodel.ConfirmTone.DANGER,
+                                                                    onConfirm = {
+                                                                        val gov = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(soDoc)
+                                                                        val nextClose = maxOf(gov.closeShortQty, (b.orderQty - b.invoicedQty).coerceAtLeast(0.0))
+                                                                        val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
+                                                                            soDoc.termsAndConditions,
+                                                                            gov.copy(closeShortQty = nextClose)
+                                                                        )
+                                                                        viewModel.saveSalesDoc(soDoc.copy(status = "SHORT_CLOSED", termsAndConditions = nextTerms))
+                                                                    }
+                                                                )
+                                                            },
+                                                            modifier = Modifier.heightIn(min = 48.dp).testTag("pd_short_close_${b.soNo}")
+                                                        ) {
+                                                            Text("Short-Close (${ErpFormatters.qty(b.dueQty)})")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (filteredQueue.isEmpty()) {
                         item {
                             EmptyStateCard(

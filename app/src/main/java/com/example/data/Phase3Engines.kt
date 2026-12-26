@@ -39,7 +39,8 @@ object Phase3Engines {
         val uom: String = "NOS",
         val unitCost: Double = 0.0,
         val stageUsed: String = "Cutting",
-        val remark: String = ""
+        val remark: String = "",
+        val childBomId: String = ""
     ) {
         val lineCost: Double get() = qtyPerValve * unitCost
     }
@@ -615,7 +616,8 @@ object Phase3Engines {
                     uom = o.optString("uom", "NOS"),
                     unitCost = o.optDouble("unitCost", 0.0).takeIf { it.isFinite() } ?: 0.0,
                     stageUsed = o.optString("stageUsed", "Cutting"),
-                    remark = o.optString("remark")
+                    remark = o.optString("remark"),
+                    childBomId = o.optString("childBomId", "")
                 )
             }.filter { it.partName.isNotBlank() }
         } catch (_: Exception) {
@@ -636,6 +638,7 @@ object Phase3Engines {
                 put("unitCost", ln.unitCost)
                 put("stageUsed", ln.stageUsed)
                 put("remark", ln.remark)
+                if (ln.childBomId.isNotBlank()) put("childBomId", ln.childBomId)
             })
         }
         return arr.toString()
@@ -667,8 +670,13 @@ object Phase3Engines {
 
     fun parseExportCrates(json: String): List<ExportCrateLine> {
         if (json.isBlank()) return emptyList()
+        val cleanJson = json.lines()
+            .filterNot { it.trim().startsWith("@INVGOV::") }
+            .joinToString("\n")
+            .trim()
+        if (cleanJson.isBlank()) return emptyList()
         return try {
-            val arr = JSONArray(json)
+            val arr = JSONArray(cleanJson)
             List(arr.length()) { idx ->
                 val o = arr.optJSONObject(idx) ?: JSONObject()
                 ExportCrateLine(

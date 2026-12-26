@@ -137,6 +137,11 @@ data class QualityDetails(
     val openingTorqueNm: Double = 0.0,
     val closingTorqueNm: Double = 0.0,
     val trunnionBearingOk: Boolean = false,
+    val calibrationGaugeId: String = "",
+    val calibrationValidTill: String = "",
+    val blastingStandard: String = "",
+    val paintDftMicrons: Double = 0.0,
+    val serialNo: String = "",
     // Governance
     val inspectionAgency: String = "",
     val adminOverrideReason: String = ""
@@ -326,6 +331,11 @@ object GvplQualityCatalog {
                 openingTorqueNm = o.optDouble("openingTorqueNm", 0.0).takeIf { it.isFinite() } ?: 0.0,
                 closingTorqueNm = o.optDouble("closingTorqueNm", 0.0).takeIf { it.isFinite() } ?: 0.0,
                 trunnionBearingOk = o.optBoolean("trunnionBearingOk", false),
+                calibrationGaugeId = o.optString("calibrationGaugeId", ""),
+                calibrationValidTill = o.optString("calibrationValidTill", ""),
+                blastingStandard = o.optString("blastingStandard", ""),
+                paintDftMicrons = o.optDouble("paintDftMicrons", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                serialNo = o.optString("serialNo", ""),
                 inspectionAgency = o.optString("inspectionAgency", ""),
                 adminOverrideReason = o.optString("adminOverrideReason", "")
             )
@@ -419,6 +429,11 @@ object GvplQualityCatalog {
         if (d.openingTorqueNm != 0.0) o.put("openingTorqueNm", d.openingTorqueNm)
         if (d.closingTorqueNm != 0.0) o.put("closingTorqueNm", d.closingTorqueNm)
         if (d.trunnionBearingOk) o.put("trunnionBearingOk", true)
+        putIfNotBlank("calibrationGaugeId", d.calibrationGaugeId)
+        putIfNotBlank("calibrationValidTill", d.calibrationValidTill)
+        putIfNotBlank("blastingStandard", d.blastingStandard)
+        if (d.paintDftMicrons != 0.0) o.put("paintDftMicrons", d.paintDftMicrons)
+        putIfNotBlank("serialNo", d.serialNo)
         putIfNotBlank("inspectionAgency", d.inspectionAgency)
         putIfNotBlank("adminOverrideReason", d.adminOverrideReason)
         if (d.parameters.isNotEmpty()) {

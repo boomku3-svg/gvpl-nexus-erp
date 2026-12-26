@@ -129,9 +129,11 @@ import com.example.viewmodel.ConfirmTone
 import com.example.ui.icons.GvplIcons
 import com.example.ui.screens.AccountMasterScreen
 import com.example.ui.screens.AccountsBillingScreen
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.ui.screens.AiAssistantDialog
 import com.example.ui.screens.AiSettingsScreen
 import com.example.ui.screens.AppLockPinGate
+import com.example.ui.screens.ApprovalsInboxDialog
 import com.example.ui.screens.VerifyPinDialog
 import com.example.ui.screens.AppSettingsScreen
 import com.example.ui.screens.AuthSignInScreen
@@ -734,6 +736,27 @@ private fun AdaptiveErpShell(
     val pendingApprovalCount = remember(members) {
         members.count { !it.active || it.role == "pending" }
     }
+    val inboxSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
+    val inboxBoms by viewModel.bomDefinitions.collectAsStateWithLifecycle()
+    val inboxPurchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
+    val inboxStoreTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
+    val inboxOutsourceChallans by viewModel.allOutsourceChallans.collectAsStateWithLifecycle()
+    val inboxQcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
+    val inboxFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
+    val pendingInboxCount = remember(
+        inboxSalesDocs, inboxBoms, inboxPurchaseDocs, inboxStoreTxns,
+        inboxOutsourceChallans, inboxQcRecords, inboxFinanceVouchers
+    ) {
+        EnterpriseUpgradeEngine.buildApprovalsInboxItems(
+            salesDocs = inboxSalesDocs,
+            bomDefinitions = inboxBoms,
+            purchaseDocs = inboxPurchaseDocs,
+            storeTxns = inboxStoreTxns,
+            outsourceChallans = inboxOutsourceChallans,
+            qcRecords = inboxQcRecords,
+            financeVouchers = inboxFinanceVouchers
+        ).size
+    }
 
     // Track online/offline presence automatically as the app moves foreground/background
     DisposableEffect(lifecycleOwner) {
@@ -775,6 +798,7 @@ private fun AdaptiveErpShell(
     var showScreenCopilot by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showTrainAiDialog by remember { mutableStateOf(false) }
+    var showApprovalsInbox by remember { mutableStateOf(false) }
     var showSyncDiagnosticsDialog by remember { mutableStateOf(false) }
     var syncDiagCopied by remember { mutableStateOf(false) }
     var dismissedSyncBannerSignature by remember { mutableStateOf<String?>(null) }
@@ -947,6 +971,70 @@ private fun AdaptiveErpShell(
                                                 text = cloudSyncBadge.label,
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                 color = syncTint
+                                            )
+                                        }
+                                    }
+
+                                    // 1-Tap Maker / Approver Role Toggle (Enterprise Maker-Checker)
+                                    val isApproverOp = appSettings.activeOperatorMode.equals("APPROVER", ignoreCase = true)
+                                    Surface(
+                                        onClick = {
+                                            val nextMode = if (isApproverOp) "MAKER" else "APPROVER"
+                                            viewModel.updateEnterpriseSettings(operatorMode = nextMode)
+                                            viewModel.showMessage("Operator mode: $nextMode")
+                                        },
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (isApproverOp) t.successBg else t.warningBg,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isApproverOp) t.successInk.copy(alpha = 0.45f) else t.warningInk.copy(alpha = 0.45f)
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .padding(end = 3.dp)
+                                            .testTag("topbar_operator_mode_btn")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (isApproverOp) "APPR" else "MKR",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (isApproverOp) t.successInk else t.warningInk
+                                            )
+                                        }
+                                    }
+
+                                    // Global Approvals Inbox button with live pending badge
+                                    Surface(
+                                        onClick = { showApprovalsInbox = true },
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (pendingInboxCount > 0) t.warningBg else t.headerSurface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (pendingInboxCount > 0) t.warningInk.copy(alpha = 0.5f) else t.border
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .padding(end = 3.dp)
+                                            .testTag("topbar_approvals_inbox_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = GvplIcons.Check,
+                                                contentDescription = "Open Approvals Inbox ($pendingInboxCount pending)",
+                                                tint = if (pendingInboxCount > 0) t.warningInk else t.textPrimary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "$pendingInboxCount",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (pendingInboxCount > 0) t.warningInk else t.textPrimary
                                             )
                                         }
                                     }
@@ -1887,6 +1975,13 @@ private fun AdaptiveErpShell(
         TrainMyAiDialog(
             viewModel = viewModel,
             onDismiss = { showTrainAiDialog = false }
+        )
+    }
+
+    if (showApprovalsInbox) {
+        ApprovalsInboxDialog(
+            viewModel = viewModel,
+            onDismiss = { showApprovalsInbox = false }
         )
     }
 

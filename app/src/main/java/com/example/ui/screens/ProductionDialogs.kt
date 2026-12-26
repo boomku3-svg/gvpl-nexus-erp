@@ -20,12 +20,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
 import com.example.data.ConfigMasterRecord
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpDestination
 import com.example.data.ErpValidation
 import com.example.data.ItemRecord
 import com.example.data.OutsourceChallanLineInput
 import com.example.data.OutsourceChallanRecord
+import com.example.data.OutsourceScoMeta
 import com.example.data.PartyRecord
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
@@ -307,9 +311,22 @@ fun OutsourceChallanEditorDialog(
     var materialWeight by remember { mutableStateOf((initial?.materialWeight ?: seedItem?.weightKg ?: 0.996).toString()) }
     var materialPrice by remember { mutableStateOf((initial?.materialPrice ?: seedItem?.price ?: 77.0).toString()) }
     var preProcessCost by remember { mutableStateOf((initial?.preProcessCost ?: 0.0).toString()) }
+    val initialSco = remember(initial?.id, initial?.remark) {
+        if (initial != null) EnterpriseUpgradeEngine.parseOutsourceScoMeta(initial) else OutsourceScoMeta()
+    }
+    var scoNo by remember { mutableStateOf(initialSco.scoNo.ifBlank { initial?.challanNo ?: nextChallanNo }) }
+    var dcNo by remember { mutableStateOf(initialSco.dcNo.ifBlank { initial?.challanNo ?: nextChallanNo }) }
+    var sacCode by remember { mutableStateOf(initialSco.sacCode.ifBlank { "998821" }) }
+    var scoGstPercent by remember { mutableStateOf(initialSco.gstPercent.toString()) }
+    var conversionFactor by remember { mutableStateOf(initialSco.conversionFactor.toString()) }
+    var salesOrderRef by remember { mutableStateOf(initialSco.salesOrderRef.ifBlank { prefillPrc?.soNo.orEmpty() }) }
+    var mrpRef by remember { mutableStateOf(initialSco.mrpRef) }
+    var lotHeatNo by remember { mutableStateOf(initialSco.lotHeatNo.ifBlank { prefillPrc?.heatNo.orEmpty() }) }
+    var includeCost by remember { mutableStateOf(initialSco.includeCost) }
+
     var transportName by remember { mutableStateOf(initial?.transportName?.ifBlank { "CHAUDHARY PARCEL" } ?: "CHAUDHARY PARCEL") }
     var vehicleNo by remember { mutableStateOf(initial?.vehicleNo ?: "") }
-    var remark by remember { mutableStateOf(initial?.remark ?: "") }
+    var remark by remember { mutableStateOf(EnterpriseUpgradeEngine.stripOutsourceScoMeta(initial?.remark)) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -404,6 +421,20 @@ fun OutsourceChallanEditorDialog(
                 return@ErpFormDialog
             }
             errorText = null
+            val mergedRemark = EnterpriseUpgradeEngine.mergeOutsourceScoMeta(
+                plainRemark = remark.trim(),
+                meta = initialSco.copy(
+                    scoNo = scoNo.trim().ifBlank { challanNo.trim() },
+                    dcNo = dcNo.trim().ifBlank { challanNo.trim() },
+                    sacCode = sacCode.trim().ifBlank { "998821" },
+                    gstPercent = scoGstPercent.toDoubleOrNull()?.coerceIn(0.0, 28.0) ?: 18.0,
+                    conversionFactor = conversionFactor.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 1.0,
+                    salesOrderRef = salesOrderRef.trim(),
+                    mrpRef = mrpRef.trim(),
+                    lotHeatNo = lotHeatNo.trim(),
+                    includeCost = includeCost
+                )
+            )
             onSave(
                 (initial ?: OutsourceChallanRecord()).copy(
                     challanNo = challanNo.trim(),
@@ -425,7 +456,7 @@ fun OutsourceChallanEditorDialog(
                     netWeightBefore = q * wt,
                     transportName = transportName.trim(),
                     vehicleNo = vehicleNo.trim(),
-                    remark = remark.trim()
+                    remark = mergedRemark
                 )
             )
         }
@@ -554,6 +585,30 @@ fun OutsourceChallanEditorDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpTextField(vehicleNo, { vehicleNo = it }, "Vehicle No.", modifier = Modifier.weight(1f))
             ErpTextField(deliveryDate, { deliveryDate = it }, "Delivery Date", modifier = Modifier.weight(1f))
+        }
+        HorizontalDivider()
+        Text("SCO Governance & Returnable DC Metadata", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(scoNo, { scoNo = it }, "SCO Order No.", modifier = Modifier.weight(1f))
+            ErpTextField(dcNo, { dcNo = it }, "Returnable DC No.", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(sacCode, { sacCode = it }, "SAC Code", modifier = Modifier.weight(1f))
+            ErpTextField(scoGstPercent, { scoGstPercent = it }, "GST %", modifier = Modifier.weight(0.8f))
+            ErpTextField(conversionFactor, { conversionFactor = it }, "Conv. Factor", modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpTextField(salesOrderRef, { salesOrderRef = it }, "Linked SO Ref", modifier = Modifier.weight(1f))
+            ErpTextField(mrpRef, { mrpRef = it }, "MRP Ref", modifier = Modifier.weight(1f))
+            ErpTextField(lotHeatNo, { lotHeatNo = it }, "Lot / Heat No", modifier = Modifier.weight(1f))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Include Job-Work Cost in Rollup", style = MaterialTheme.typography.bodySmall)
+            Switch(checked = includeCost, onCheckedChange = { includeCost = it })
         }
         ErpTextField(remark, { remark = it }, "Remark")
     }

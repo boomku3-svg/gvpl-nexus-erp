@@ -49,7 +49,11 @@ object BomSerializer {
         if (raw.isBlank()) return emptyList()
         return raw.lines()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith(GvplValveEngineeringCatalog.ENG_META_PREFIX) }
+            .filter {
+                it.isNotEmpty() &&
+                    !it.startsWith(GvplValveEngineeringCatalog.ENG_META_PREFIX) &&
+                    !it.startsWith("@POL::")
+            }
             .mapNotNull { line ->
                 val parts = line.split("::").map { it.trim() }
                 if (parts.size >= 2) {

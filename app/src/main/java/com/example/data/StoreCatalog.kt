@@ -60,6 +60,7 @@ object StoreCatalog {
     val STORE_SECTIONS = listOf(
         "STORE_LOCATION" to "Store Location",
         "STOCK_REGISTER" to "Stock Register",
+        "WAREHOUSE_LEDGER" to "7-Warehouse",
         "GRN" to "GRN",
         "RM_SF_ISSUE" to "RM/SF Issue",
         "TOOL_ISSUE" to "Tool Issue",
@@ -80,7 +81,10 @@ object StoreCatalog {
     fun round3(v: Double): Double = round(v * 1000.0) / 1000.0
 
     fun parseStoreLineItems(txn: StoreTxnRecord): List<StoreLineItem> {
-        val raw = txn.lineItemsText.trim()
+        val raw = txn.lineItemsText.lines()
+            .filterNot { it.trim().startsWith("@WH::") }
+            .joinToString("\n")
+            .trim()
         if (raw.startsWith("[")) {
             runCatching {
                 val arr = JSONArray(raw)
@@ -269,6 +273,8 @@ object StoreCatalog {
                     }
                     "OPENING_STOCK" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty)
                     "RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN" -> {
+                        val stUp = t.status.uppercase()
+                        if (stUp in setOf("PENDING", "PENDING_APPROVAL", "REJECTED", "CANCELLED")) return@forEach
                         val netOut = (ln.qty - retHere).coerceAtLeast(0.0)
                         addDelta(ln.location, ln.rack, ln.heatBatchNo, -netOut)
                     }
@@ -353,6 +359,8 @@ object StoreCatalog {
                         "Gate Inward (GRN)"
                     }
                     "RM_ISSUE" -> {
+                        val stUp = t.status.uppercase()
+                        if (stUp in setOf("PENDING", "PENDING_APPROVAL", "REJECTED", "CANCELLED")) return@forEachIndexed
                         outward = ln.qty
                         inward = retHere
                         "RM/SF Issue"

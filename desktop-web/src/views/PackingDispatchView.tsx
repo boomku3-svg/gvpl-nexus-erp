@@ -75,6 +75,11 @@ import {
   round2,
 } from '../lib/accountsGstValidation';
 import {
+  mergeSalesGovernanceMeta,
+  parseSalesGovernanceMeta,
+} from '../lib/enterpriseUpgradeEngine';
+import { computePendingSoDispatchBuckets } from '../lib/serialSf7AndTraceEngine';
+import {
   FIRESTORE_COLLECTIONS,
   type DispatchRecord,
   type PackingDispatchSection,
@@ -114,6 +119,8 @@ export const PackingDispatchView: React.FC = () => {
     qcRecords,
     allQcRecords,
     allFinanceVouchers,
+    allValveSerials,
+    qaComplianceRecords,
     ibrMtcs,
     ibrLogs,
     navigateToIbr,
@@ -122,6 +129,8 @@ export const PackingDispatchView: React.FC = () => {
     saveRecord,
     deleteRecord,
     syncItemOperationalCounters,
+    confirmAction,
+    currentMember,
     canWriteModule,
     canModifyModule,
     canDeleteModule,
@@ -319,6 +328,60 @@ export const PackingDispatchView: React.FC = () => {
       lowPackingMaterials,
     };
   }, [queueRows, packings, challans, allFinanceVouchers, packingMaterials]);
+
+  const soDispatchBuckets = useMemo(
+    () =>
+      computePendingSoDispatchBuckets({
+        salesDocs: allSalesDocs,
+        financeVouchers: allFinanceVouchers,
+        prcOrders: allPrcOrders.length > 0 ? allPrcOrders : prcs,
+        valveSerials: allValveSerials,
+        qcRecords: qcPool,
+        qaRecords: qaComplianceRecords,
+        dispatchRecords: allDispatchRecords.length > 0 ? allDispatchRecords : dispatches,
+      }).filter((b) => {
+        if (!qLower) return true;
+        return (
+          safeLower(b.soNo).includes(qLower) ||
+          safeLower(b.customerName).includes(qLower)
+        );
+      }),
+    [allSalesDocs, allFinanceVouchers, allPrcOrders, prcs, allValveSerials, qcPool, qaComplianceRecords, allDispatchRecords, dispatches, qLower]
+  );
+
+  const handleShortCloseSo = async (soId: string, soNo: string, dueQty: number) => {
+    const so = allSalesDocs.find((d) => d.id === soId);
+    if (!so) return;
+    const ok = await confirmAction({
+      title: `Short-Close Sales Order ${soNo}?`,
+      message: `Mark ${soNo} as SHORT CLOSED with Close-Short Qty = ${dueQty}? Remaining pending qty will be closed cleanly.`,
+      confirmLabel: 'Yes, Short-Close SO',
+      cancelLabel: 'Cancel',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    const prevGov = parseSalesGovernanceMeta(so);
+    const nextGov = {
+      ...prevGov,
+      closeShortQty: Math.max(0, dueQty),
+      approvalState: 'COMPLETED' as const,
+      approvedBy: prevGov.approvedBy || currentMember?.displayName || 'GVPL Approver',
+      approvedAt: prevGov.approvedAt || todayIsoDate(),
+    };
+    const { id: _id, memberUids: _m, createdBy: _c, createdAtMillis: _ca, updatedAtMillis: _ua, ...soRest } = so;
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.SALES_DOCS,
+      so.id,
+      {
+        ...soRest,
+        status: 'SHORT_CLOSED',
+        termsAndConditions: mergeSalesGovernanceMeta(so.termsAndConditions || '', nextGov),
+      },
+      'Short-Close Sales Order',
+      so.docNo
+    );
+    notify(`Sales Order ${so.docNo} marked SHORT CLOSED (Close-Short Qty: ${dueQty}).`, 'success');
+  };
 
   const reconcileDispatchesAndSalesOrders = async (
     nextDispatches: DispatchRecord[],
@@ -1057,10 +1120,102 @@ export const PackingDispatchView: React.FC = () => {
           )}
         </div>
 
-        {/* TAB 1: DISPATCH QUEUE */}
+        {/* TAB 1: DISPATCH QUEUE + 5-BUCKET PENDING SO DISPATCH DASHBOARD */}
         {activeTab === 'QUEUE' && (
-          <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-x-auto">
-            <table className="w-full text-xs">
+          <div className="space-y-4">
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-hidden">
+              <div className="px-3.5 py-2.5 bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-[var(--gvpl-text)]">
+                    5-Bucket Pending SO Dispatch &amp; Dossier Readiness ({soDispatchBuckets.length} Orders)
+                  </div>
+                  <div className="text-[11px] text-[var(--gvpl-text-meta)]">
+                    Ordered | Invoiced | In-Process | Close-Short | Due = Ordered - Invoiced - Close-Short
+                  </div>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-[var(--gvpl-bg)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
+                    <tr>
+                      <th className="px-3 py-2 text-left">SO No. / Customer</th>
+                      <th className="px-3 py-2 text-right">Ordered</th>
+                      <th className="px-3 py-2 text-right">Invoiced</th>
+                      <th className="px-3 py-2 text-right">In-Process</th>
+                      <th className="px-3 py-2 text-right">Close-Short</th>
+                      <th className="px-3 py-2 text-right">Due</th>
+                      <th className="px-3 py-2 text-right">FG Serials</th>
+                      <th className="px-3 py-2 text-left">Pre-Dispatch Dossier</th>
+                      <th className="px-3 py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--gvpl-border)]">
+                    {soDispatchBuckets.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-6 text-center text-[var(--gvpl-text-meta)]">
+                          No active Sales Orders match filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      soDispatchBuckets.slice(0, 20).map((b) => (
+                        <tr key={b.soId || b.soNo} className="hover:bg-[var(--gvpl-header)]/40">
+                          <td className="px-3 py-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-[var(--gvpl-accent)]">{b.soNo}</span>
+                              {b.isIbrOrder && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                  IBR
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-medium text-[var(--gvpl-text)]">{b.customerName}</div>
+                            <div className="text-[10px] font-mono text-[var(--gvpl-text-meta)]">Deliv: {b.deliveryDate || '-'}</div>
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-bold">{b.orderQty}</td>
+                          <td className="px-3 py-2 text-right font-mono text-emerald-600">{b.invoicedQty}</td>
+                          <td className="px-3 py-2 text-right font-mono text-blue-600">{b.inProcessQty}</td>
+                          <td className="px-3 py-2 text-right font-mono text-[var(--gvpl-text-meta)]">{b.closeShortQty}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold text-amber-600">{b.dueQty}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold">{b.fgAvailableSerialCount}</td>
+                          <td className="px-3 py-2">
+                            {b.dossierReady ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" /> Dossier Ready
+                              </span>
+                            ) : (
+                              <div className="flex flex-wrap gap-1">
+                                {b.dossierMissing.map((miss) => (
+                                  <span
+                                    key={miss}
+                                    className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-semibold"
+                                  >
+                                    Missing: {miss}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            {(canModify || isAdmin) && b.dueQty > 0 && b.closeShortQty === 0 && (
+                              <button
+                                type="button"
+                                onClick={() => void handleShortCloseSo(b.soId, b.soNo, b.dueQty)}
+                                className="px-2 py-1 rounded border border-rose-500/40 text-rose-600 dark:text-rose-300 text-[11px] font-semibold hover:bg-rose-500/10"
+                              >
+                                Short-Close SO
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] overflow-x-auto">
+              <table className="w-full text-xs">
               <thead className="bg-[var(--gvpl-header)] border-b border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)]">
                 <tr>
                   <th className="px-3 py-2.5 text-left">SO No. &amp; Due</th>
@@ -1150,6 +1305,7 @@ export const PackingDispatchView: React.FC = () => {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 

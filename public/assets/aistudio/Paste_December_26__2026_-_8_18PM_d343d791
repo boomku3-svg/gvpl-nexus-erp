@@ -1,0 +1,307 @@
+================================================================================
+MASTER SYSTEM UPGRADE & NON-DESTRUCTIVE INTEGRATION PROMPT
+PROJECT: GHANSHYAM VALVES PVT. LTD. — ENTERPRISE VALVE MANUFACTURING ERP
+MODE: STRICT ADDITIVE MERGE (ZERO DELETION / ZERO OVERWRITE)
+================================================================================
+
+CRITICAL PRESERVATION MANDATE (READ FIRST — NON-NEGOTIABLE):
+I have already built a working software application for "Ghanshyam Valves Pvt. Ltd." Your task is NOT to rewrite, delete, or overwrite my existing code, UI, or current workflows. Instead, you must carefully analyze my existing codebase, preserve 100% of my current working logic and data structures, and seamlessly INTEGRATE/MERGE the missing A-to-Z valve manufacturing, QA/QC, testing, and documentation workflows detailed below into the appropriate sections of my existing app.
+
+STRICT ENGINEERING GUARDRAILS BEFORE WRITING ANY CODE:
+1. CODEBASE AUDIT FIRST: Inspect all existing files, routes/tabs, state management, database/Firebase/LocalStorage schemas, models, helper functions, and UI styles before making any edits.
+2. ADDITIVE-ONLY SCHEMA MIGRATION: Never drop, rename, or break existing fields, keys, collections, or tables. Only append new optional/defaulted fields and new child collections/stores with automatic backward-compatible fallbacks for existing saved records.
+3. ZERO REGRESSION ON EXISTING FEATURES: Every existing button, form, filter, calculation, sync flow, print template, and custom logic already working in my app must remain 100% intact and functional.
+4. UI & DESIGN CONSISTENCY: Match my existing app's exact layout, theme, typography, and component patterns. Keep the interface clean, functional, and industrial. Do NOT use standard Unicode emojis or neon/cyberpunk styling; use clean geometric SVG icons consistent with my existing UI.
+5. NO PLACEHOLDERS OR TRUNCATION: Every newly added workflow, button, modal, calculation, validation gate, and printable view must be 100% wired, functional, and bug-free—no dummy buttons, no `// TODO` stubs.
+
+================================================================================
+PHASE 0: PRE-IMPLEMENTATION GAP ANALYSIS (DO THIS INTERNALLY & SUMMARIZE FIRST)
+================================================================================
+Before modifying code, map each of the 12 modules below against my existing codebase:
+- Identify what ALREADY EXISTS (keep intact and enhance only where fields/gates are missing).
+- Identify what is PARTIALLY BUILT (extend safely with backward-compatible fields).
+- Identify what is MISSING (add as clean, modular tabs/sub-views/services integrated into my existing navigation structure).
+
+================================================================================
+CROSS-CUTTING CORE ENGINES (INTEGRATE ACROSS THE ENTIRE APP)
+================================================================================
+
+### ENGINE A: GLOBAL MAKER-CHECKER APPROVAL WORKFLOW & AUDIT TRAIL
+Integrate a non-intrusive Approval Workflow layer across all major transactions (Sales Order, MRP Run, Purchase Request, Purchase Order, GRN, Production Order, Material Request, Subcontract Order, Subcontract GRN, QC Inspection, Sales Invoice):
+- **Role / Mode Switcher** in top header (compatible with existing auth/roles if present):
+  - `Maker / Operator / Planner` (Create, Edit Drafts, Post/Forward for Approval)
+  - `Approver / Plant Manager / QA Head` (Review, Approve, Reject with remarks)
+  - (Optional toggle in Settings: "Auto-Approve Mode" for single-user fast testing vs. "Strict Maker-Checker Mode" for real plant operation, so existing single-click speed is never blocked if the user wants it.)
+- **Document Lifecycle States:** `Draft` -> `Pending Approval` -> `Approved` (or `Rejected` with reason) -> `Released` / `Received` / `Completed` / `Closed`.
+- **Centralized Approvals Inbox:**
+  - Accessible from the main nav/header with live pending count badge.
+  - Filterable by Document Type / Voucher Type / Sub-Voucher Type.
+  - Supports both **Single Document Approval** and **Bulk Select -> Approve/Reject** (essential when QA approves 10+ individual serial QC inspection documents together).
+- **Mandatory Traceability & Audit Metadata on Every Transaction:**
+  - `createdBy`, `createdEmployeeId`, `createdAt`, `updatedAt`, `approvedBy`, `approvedAt`.
+  - **Persistent `salesOrderRef` (SO Number)** and **`mrpRef` (MRP Number)** automatically propagated from Sales Order -> MRP -> PR/PO/GRN -> Prod Order -> MR/MIV -> Subcontract Order/DC/GRN-SC -> QC Inspection -> FG Serial -> Sales Invoice.
+
+### ENGINE B: MULTI-WAREHOUSE LIVE INVENTORY & STOCK LEDGER
+Extend existing inventory/store logic to track real-time quantities, lot/heat numbers, sales-order allocation, and valuation across distinct logical warehouses:
+1. `RAW` — Raw Material Store (castings, forgings, round bars, bar stock, bought-out parts, fasteners, gaskets)
+2. `QUARANTINE / IQC_HOLD` — Incoming items pending MTC / IBR / IQC clearance
+3. `WIP` — Work-in-Process Floor (materials issued to internal work centers)
+4. `SUBCONTRACT_VENDOR` — Material currently outside at subcontractor/job-work premises against open Returnable DCs
+5. `SFG` — Semi-Finished Goods Store (completed & QC-approved sub-assemblies)
+6. `FG` — Finished Goods Store (fully serialized, tested, painted, tagged, packed valves ready for dispatch)
+7. `REJECTION / SCRAP` — Rejected RTV items & supplier/shop-floor scrap
+
+Every stock movement must be atomic and auditable, indexed by:
+`Item ID + Warehouse + Lot/Heat No. + Serial No. (if serialized) + Sales Order Ref`.
+
+================================================================================
+DETAILED FUNCTIONAL MODULES TO MERGE & INTEGRATE
+================================================================================
+
+### MODULE 1: MASTER DATA & MULTI-LEVEL SUB-ASSEMBLY BOM TREE (ENGINEERING)
+Merge into my existing Master / Engineering / BOM section:
+- **Enhanced Item Master Fields (Additive):**
+  - `itemType`: `FG` (Finished Valve), `SFG` (Sub-Assembly), `RAW` (Raw Material / Casting / Forging / Bar), `CONSUMABLE`
+  - `procurementType`: `MANUFACTURE` vs. `PURCHASE`
+  - `trackingRule`: `NONE`, `LOT_HEAT` (Batch/Heat No.), or `SERIALIZED` (Individual Running Serial No. for Final Valves)
+  - `qcPolicy`: `QC_REQUIRED` (Strict IQC/In-Process QC gate) vs. `SELF_CERTIFIED` (Auto-accept on GRN approval)
+  - `hsnSacCode`, `defaultGstPercent`, `uom`, `standardCost`, `defaultSourceWarehouse`, `lotPrefixRule`
+- **Multi-Level Sub-Assembly BOM Builder:**
+  - Header: Unit, BOM Number, BOM Name, Parent Item, Effective From Date, Effective To Date, BOM Type, GAD (General Arrangement Drawing) No. & Revision, Client QAP Reference.
+  - Support standard industrial valve assemblies (Gate, Globe, Ball, Check Valves) with multi-level child sub-assemblies (e.g., Body Blank/Machined Body, Bonnet Assembly, Wedge/Gate, Stem/Spindle, Seat Rings, Gland & Gland Flange, Yoke & Yoke Sleeve, Handwheel/Gearbox/Actuator, Studs/Nuts/Gaskets/Packing).
+  - **Process Routing Tab per BOM:** Ordered sequence of manufacturing operations, each defining:
+    - Operation Sequence & Process Name (for Main FG Valve, default 7 sequential stages: `1. Assembly`, `2. Testing`, `3. Blasting`, `4. Painting`, `5. Tagging`, `6. Final Inspection`, `7. Packing`)
+    - Assigned **Work Center**
+    - **Execution Type:** `INSIDE` (In-house shop floor) vs. `SUBCONTRACT` (Outside Job Work — e.g., CNC machining, Stellite hardfacing, PWHT, coating)
+    - `requiresQcInspection` flag (e.g., mandatory QC after Blasting, Subcontracting, Testing, Final Inspection)
+  - **Process-Wise Consumption Materials Tab:** For each routing step, map required Raw Materials / Child Sub-Assemblies, Qty per Parent Unit, Source Warehouse, and linked **Child BOM Number** (for recursive sub-assembly explosion).
+- **Interactive Visual BOM Tree Viewer:**
+  - Toggle 1: **Process-Wise BOM Tree** (Expand Main Item -> 7 Processes -> Linked Materials & Child Sub-Assemblies -> Child Processes).
+  - Toggle 2: **Item-Wise BOM Tree** (Expand Parent FG Valve -> Level 1 Sub-Assemblies -> Level 2 Child Assemblies -> Raw Materials).
+
+---
+
+### MODULE 2: SALES INQUIRY, QUOTATION & SALES ORDER (SO) ENGINE
+Merge into my existing Sales / Order module:
+- Maintain full Customer Inquiry -> Quotation -> Sales Order conversion.
+- **Sales Order Header:** Unit/Location, Unique SO Number, Sub-Voucher Type (Domestic / Export / IBR Order), SO Date, Customer (auto-loads Currency, Payment Terms, Incoterms EXW/FOB/CIF, Ship Via, State/UT for tax logic), Customer PO No. & Date, Cost/Profit Center (CPC) Code & Description.
+- **Valve Technical Specifications per Line Item:**
+  - Valve Type (Gate, Globe, Ball, Check), Size (1/2" to 24" / 15mm to 600mm), Pressure Class (150#, 300#, 600#, 800#), Body/Trim Material (WCB, CF8, CF8M, SS316, Forged A105, SS410, F51, etc.), End Connection (Flanged, Butt Weld, Socket Weld, Screwed), **IBR / Non-IBR** mandatory flag.
+- **Commercial & GST Calculation:**
+  - Order Qty, Sales UOM, Unit Price, Discount, auto-fetched HSN Code & GST %, automatic tax split (**CGST + SGST/UTGST** for intra-state/UT vs. **IGST** for inter-state), Line Total, and **Required Delivery Date** (drives MRP backward scheduling).
+- **Workflow:** Save Draft -> Post for Approval -> Approver Approves SO -> SO becomes eligible demand for MRP.
+
+---
+
+### MODULE 3: MATERIAL REQUIREMENT PLANNING (MRP) ENGINE (BACKWARD SCHEDULING)
+Add as a dedicated Planning / MRP module integrated between Sales Orders and Procurement/Production:
+- **Create MRP Run:** Auto-generated MRP Number, MRP Date, MRP Name, Mode = `Order-Wise`.
+- **Demand Source & Cut-off Logic:**
+  - Select Unit, enter **Cut-off Date**, check `Sales Order` demand source, click **"Load Demand"**.
+  - Fetches all Approved, unfulfilled Sales Orders with Required Date on or before Cut-off Date into the **Demand Tab** (showing SO No., FG Item, BOM No., Required Qty, Required Date).
+- **Pre-Run Exception Validation Gate (`Check Exception`):**
+  - Before allowing MRP execution, validate all selected demand lines for: missing/inactive BOMs, missing effective dates, circular BOM references, or unmapped item procurement types.
+  - Block `Run MRP` and display clear exception diagnostics if any issue exists; unlock `Run MRP` only when 0 exceptions are found.
+- **Execute MRP (`Run MRP`):**
+  - Recursively explodes the entire multi-level BOM tree for all selected Sales Orders.
+  - Applies **Backward Scheduling** from the FG Required Delivery Date using operation/procurement lead times to compute planned start & due dates for every sub-assembly and raw material.
+  - Calculates **Independent Demand** (FG Sales Order bucket) and **Dependent Demand** (all child sub-assemblies & raw materials), netting against available free stock.
+  - **Auto-Segregation Results Tab:** Filterable view separating items into:
+    - `PURCHASE (PO)` -> Planned Purchase Requests
+    - `MANUFACTURE (MFG)` -> Planned Production Orders (for each child sub-assembly + main FG valve)
+- **MRP Approval & Single-Click Release:**
+  - Post MRP -> Approve via Approvals Inbox -> Enable **"Release MRP"** button.
+  - Select All (or selective lines) and click **Release** -> System simultaneously generates:
+    1. Linked **Purchase Requests (PR)** for all `PO` items (with auto-narration carrying MRP No. & SO Ref).
+    2. Linked **Production Orders (WO)** for all `MFG` sub-assemblies & main FG valve (carrying MRP No., BOM No., & SO Ref).
+  - Write back generated PR Numbers and Production Order Numbers into the **Planned Order Release** tab and update MRP status to `Released`.
+
+---
+
+### MODULE 4: SMART PROCUREMENT (PR -> PO -> GRN) & CRITICAL IQC / IBR / HEAT GATE
+Merge and enhance my existing Purchase, Inward Store, and IQC modules:
+- **Purchase Request (PR) Screen:**
+  - Filter by MRP Number or SO Number; displays all MRP-released procurement lines.
+  - **PO / GRN History Intelligence Modal ("PO/GRN Details"):** For any PR item, click to view:
+    - Last PO details (Last PO No., Supplier, PO Qty, Last Unit Cost)
+    - Last GRN details (Previous receipt dates, accepted qtys, heat nos.)
+    - Any currently open/pending PR or PO quantities for the same item.
+  - Post -> Approve PR.
+- **Purchase Order (PO) Creation from Pending Approved PRs:**
+  - Open "Pending Approved PRs" queue -> Select PR line items -> Click **"Create PO"**.
+  - Select Supplier from Vendor Master -> Auto-populates Currency, Incoterms, Ship Via, Payment Terms, CPC Code, HSN Code, and computes GST (**CGST+SGST** or **IGST** based on Supplier vs. Plant location).
+  - Include **Pre-Dispatch MTC Approval Required** toggle and Vendor Performance / Short-Quantity tracking.
+  - Post -> Approve PO.
+- **GRN (Goods Receipt Note) from Pending Approved POs:**
+  - Pull from "Pending Approved POs" queue -> Select PO lines -> Click **"Create GRN"**.
+  - Capture GRN Date, Supplier Bill No. & Date, Delivery Challan (DC) No. & Date, Billable Qty, Receipt Qty.
+  - **Auto Lot / Heat / Test Number Generator (`Generate Lot/Serial`):**
+    - Auto-generates unique **Lot Number**, **Heat Number**, **Test Certificate Number**, and Manufacturing Date based on Item Master rules, while allowing the store/QC user to edit the Supplier Lot / Heat Number to match physical foundry/mill stamps.
+  - **Self-Certified vs. QC-Required Gate:**
+    - If `qcPolicy == SELF_CERTIFIED`: `Accepted Qty = Receipt Qty`; approving GRN moves stock directly into `RAW` Warehouse.
+    - If `qcPolicy == QC_REQUIRED`: `Accepted Qty` is locked to `0` at GRN creation; approving GRN places stock in `QUARANTINE / IQC_HOLD` and automatically spawns an **IQC Inspection Request**.
+- **Critical IQC Inspection & MTC/IBR Verification (Preserve & Enforce All Ghanshyam Valves Rules):**
+  - Inspect pending GRN lots against:
+    - **MTC Verification (EN 10204 3.1 / 3.2):** Chemical composition & Mechanical properties match check + MTC File/Ref attachment.
+    - **IBR Compliance Gate (Mandatory if linked SO is IBR):** Verify **IBR Form III-C / III-G** availability, Original Certificate physical status/location, and Foundry/IBR approval. Hard-block approval to `RAW` if IBR order lacks valid IBR documentation (force `HOLD`).
+    - **PMI (Positive Material Identification), NDT (UT/RT/MPT/DP), Visual & Dimensional Check:** Wall thickness, casting surface defects, dimensional tolerances.
+  - **IQC Disposition:**
+    - `Approve` -> Transfers Accepted Qty from `QUARANTINE` to `RAW` Warehouse (locked with Heat No., Test No., & SO Ref).
+    - `Hold (Pending MTC/IBR)` -> Flags live alert on Dashboard until cleared.
+    - `Reject (RTV - Return to Vendor)` -> Logs mandatory **Defect Reasons** & NCR reference, moves rejected qty to `REJECTION` bin.
+
+---
+
+### MODULE 5: INVENTORY MATERIAL REQUEST (MR) & MATERIAL ISSUANCE VOUCHER (MIV)
+Add/merge into Store & Inventory module to control shop-floor and vendor stock transfers:
+- **Material Request (MR):**
+  - Automatically created when initiating Production Completion or approving a Subcontract Order (also supports manual MR).
+  - Carries Order Type (`Production Order` or `Subcontract Order`), Production Order No., Subcontract Order No. (if applicable), Sales Order Ref, Consumption Item, Source Warehouse, and Exact Required Qty from BOM.
+  - Post -> Approve MR.
+- **Material Issuance Voucher (MIV):**
+  - Pull from "Pending Approved MRs" queue (filterable by Production Order No.) -> Select lines -> Click **"Create MIV"**.
+  - Assign exact **Lot / Heat Number** being issued from available warehouse stock.
+  - Auto-sets `Receiver Type`:
+    - `WIP` (when issuing to internal shop-floor work center) -> Deducts `RAW`/`SFG` stock, increases `WIP` stock.
+    - `SUBCONTRACTOR` (when issuing for outside job work) -> Deducts `RAW`/`SFG` stock, increases `SUBCONTRACT_VENDOR` stock, and **automatically generates & posts a Returnable Conversion Delivery Challan (DC)**.
+
+---
+
+### MODULE 6: SUBCONTRACTING (OUTSIDE JOB WORK) WITH RETURNABLE DC & OFFSET
+Add as a dedicated Subcontracting / Job Work module:
+- **Pending Outside Queue:** Automatically lists all Approved Production Orders whose BOM routing step is marked `SUBCONTRACT` (e.g., CNC Machining, Stellite Hardfacing, Coating, Heat Treatment).
+- **Subcontract Order (SCO) Creation:**
+  - Select pending outside production order -> Enter Quantity -> Click **"Create Subcontract Order"**.
+  - Select Subcontractor (auto-fills Currency, Payment Terms, Incoterms, Ship Via).
+  - Configure Process Details: **Job Work Charges / Batch Cost**, **Conversion Factor**, **SAC Code**, Assessable Value, and GST (`CGST + SGST/UTGST` or `IGST`).
+  - Click **"Generate Material Requirement (Subcontract MRP)"** to auto-calculate exact raw material quantities to send out, and **"Include Cost"** to roll job-work charges into the sub-assembly cost.
+  - Post -> Approve SCO -> Automatically creates the **Material Request (MR)** for raw material dispatch.
+- **Returnable Conversion Delivery Challan (DC) & Gate Entry Register:**
+  - Auto-generated & auto-approved when Subcontractor MIV is posted.
+  - Fields: Unique DC No., DC Type = `Subcontract Order`, Return Type = `Returnable Conversion`, Subcontractor Details, Production Order No., SCO No., Issued Lot/Heat No., Issued Qty, Open Balance Qty.
+- **Subcontract GRN (`GRN-SC`) & DC Consumption Offset:**
+  - Pull from "Pending Subcontract Orders" queue -> Receive returned goods across **4 Explicit Quantity Buckets**:
+    1. `Processed Qty` (Finished processed parts received)
+    2. `Unprocessed Material Qty` (Returned unused raw material)
+    3. `Supplier Declared Scrap Qty` (Process/machining scrap)
+    4. `Cut Sample Qty` (Destructive testing/sample allowance)
+  - Enter Supplier Bill No./Date & Return DC No./Date.
+  - Auto-generate Lot / Heat / Test Number (preserving traceability to original Heat No.).
+  - Click **"Generate Material Consumption & Offset DC"** -> Automatically offsets the open Returnable DC balance against received + scrap + sample quantities -> Allocate -> Post & Approve `GRN-SC`.
+- **Mandatory Subcontract QC Inspection (`Type: GRN-SC`):**
+  - Approving `GRN-SC` auto-generates a Quality Inspection document carrying SCO No., GRN No., Lot/Heat/Test No., and SO Ref.
+  - QA enters Accepted/Rejected Qty (with Defect Dialogue for rejections) -> Approve QC -> Increases `SFG` Warehouse stock tagged to `salesOrderRef`.
+
+---
+
+### MODULE 7: INSIDE SUB-ASSEMBLY PRODUCTION COMPLETION & UNIT COSTING
+Merge into Shop Floor / Production module:
+- **Pending Production Queue:** Displays Approved Production Orders with live buckets: `Order Qty`, `Queue Qty`, `Inside Qty`, and `Outside Qty`.
+- **Inside Production Completion Entry (Single Process):**
+  - Filter by Production Order / MRP / SO -> Enter Completion Qty & Work Center Location -> Create Completion Record (auto-spawns Material Request for consumption items).
+  - Once MR is approved & issued to `WIP` via MIV:
+    - Select **Shift** (Shift A / B / C with auto-populated Start Date/Time & End Date/Time) & Operator Name.
+    - Click **"Allocate Consumption"** (binds exact `WIP` Lot/Heat stock to the production completion).
+    - Post Completion -> Automatically triggers **Shop-Floor QC Inspection (`Type: Shop Floor Movement`)**.
+- **Shop-Floor QC Approval & Cost Roll-Up:**
+  - QA approves accepted quantity (and logs defects for any rejections) -> Stock moves into `SFG` Warehouse tagged with `salesOrderRef`.
+  - System automatically computes and displays **Total Completion Value & Unit Cost** (Consumed Material Cost + Process/Subcontract Cost) on the Production Completion record.
+  - When all required quantity is completed, Production Order status automatically updates to `Completed`.
+
+---
+
+### MODULE 8: SERIALIZED MAIN VALVE PRODUCTION, 7-BIT BINARY SF-CODE & STAGE QC
+Merge into Production Routing, Testing, Painting, Marking & Packing modules:
+- **Running Serial Number Generator (Main FG Valve):**
+  - When starting Stage 1 (Assembly) on the Main FG Valve Production Order, auto-generate sequential **Individual Valve Serial Numbers** continuing from the last produced serial (e.g., if 5 valves exist, 10 new valves get `From Serial: GV-006` to `To Serial: GV-015`).
+  - Issue all completed `SFG` sub-assemblies via MR -> MIV (`WIP`), and click **"Generate Consumption & Allocate"** to lock every sub-assembly's **Heat Number & Lot Number** directly onto the batch/serials.
+- **Live 7-Bit Binary SF-Code (Semi-Finished Stage Tracker):**
+  - Track every individual valve serial through the 7 sequential stages using an explicit **Source SF-Code -> Target SF-Code** binary badge & progress bar:
+    1. `1000000` — **Stage 1: Final Assembly** (Sub-assemblies consumed, Wedge-to-Seat Lapping, Stem-to-Wedge, Gland Packing, Fasteners)
+    2. `1100000` — **Stage 2: Hydro-Pneumatic Testing Lab (API 598 / BS EN 12266)**
+    3. `1110000` — **Stage 3: Shot Blasting** *(Triggers mandatory Individual Per-Serial QC Inspection)*
+    4. `1111000` — **Stage 4: Painting & DFT Check** (Surface prep grade, Primer coat, Final paint shade, DFT microns reading)
+    5. `1111100` — **Stage 5: Tagging / SS Nameplate & Hard Punching** (Verify Brand: Ghanshyam Valves, Size, Class, Material, Heat No., WO No., Serial No.)
+    6. `1111110` — **Stage 6: Final Inspection (TPI / IBR Stamp & Document Dossier Check)**
+    7. `1111111` — **Stage 7: Seaworthy Packing & FG Stock Receipt** (End caps, wooden box packing list, creates FG Material Receipt Voucher & adds Serials to `FG` Warehouse tagged with `salesOrderRef`)
+- **Selective Serial Movement & Per-Serial QC:**
+  - Operators can select ALL serials or SPECIFIC individual serial numbers to advance to the next stage (e.g., if Serial #008 failed Hydro Test and needs rework, Serials #006-#007 and #009-#015 can still advance cleanly).
+  - For QC-gated stages (like Blasting, Testing, Final Inspection), posting completion automatically generates **1 Individual QC Inspection Document per Serial Number** (e.g., 10 serials -> 10 traceable QC docs), with Bulk Approve support in the Approvals Inbox and mandatory Defect Logging for any rejection/rework.
+
+---
+
+### MODULE 9: QA/QC PRESSURE TESTING LAB (API 598) & TPI / IBR WITNESS
+Preserve and tightly bind to Stage 2 (`1100000`) & Stage 6 (`1111110`) per Serial Number:
+- **Per-Serial API 598 / BS EN 12266 Test Record:**
+  - Hydrostatic Shell Test (1.5x rated pressure, test medium, holding time in seconds/minutes, Pass/Fail)
+  - Hydrostatic Backseat Test (pressure, holding time, Pass/Fail)
+  - Hydrostatic High-Pressure Closure / Seat Test (1.1x rated pressure, allowable vs. actual drops/bubbles, Pass/Fail)
+  - Low-Pressure Pneumatic Air Seat Test (6 bar / 80-100 psi, Pass/Fail)
+  - Calibration Gauge ID & Validity Date reference
+- **TPI & IBR Witness Log:**
+  - Third-Party Agency / Inspector Name (e.g., Lloyd's, TUV, BV, EIL, IBR Inspector), Inspection Date, Witness Remarks, Hard Stamp / Seal Approval Number.
+- Hard-block advancing a serial past Stage 2 if any mandatory pressure test is `Fail` or incomplete.
+
+---
+
+### MODULE 10: PRE-DISPATCH DOSSIER, PARTIAL SALES INVOICING & SERIAL PICKING
+Merge into Final Documentation & Dispatch module:
+- **Pending Sales Orders Dispatch Dashboard with 5 Live Buckets:**
+  - Per SO line item, dynamically calculate and display:
+    1. `Order Qty`
+    2. `Invoiced Qty` (Approved invoices)
+    3. `In-Process Qty` (Draft/Pending Approval invoices)
+    4. `Close-Short Qty` (Closed short balance, if any)
+    5. `Due / Balance Qty` (`Order - Invoiced - In-Process - Close-Short`)
+- **Pre-Dispatch Document Dossier Verification Gate:**
+  - Interactive checklist required before final invoice approval / dispatch release:
+    - [ ] Final Inspection Release Note (IRN)
+    - [ ] API 598 Hydro-Test Certificate
+    - [ ] Compiled MTC Book (with Heat No. Correlation Chart across Body, Bonnet, Wedge, Stem)
+    - [ ] Original IBR Form III-C / III-G Certificates *(Auto-mandatory if SO is marked IBR)*
+    - [ ] Packing List & E-Way Bill No.
+- **Partial Sales Invoice & Exact Serial Allocation (`Allocate Lot/Serial` -> `Pick`):**
+  - Support partial dispatch (e.g., invoicing 4 serials today and remaining 6 later).
+  - Click **"Allocate Serials"** to display available `FG` Warehouse serial numbers linked to that Sales Order -> Click **"Pick"** to bind exact Serial Numbers (e.g., `GV-006` to `GV-009`) to the invoice.
+  - Auto-populate HSN Code, Unit Price, Discount, GST (`CGST+SGST/UTGST` or `IGST`), selectable Invoice Prefix, auto-generated Invoice No. & Gate Pass No.
+  - Post -> Approve Invoice -> Deducts picked serials from `FG` Warehouse, marks those serials `Dispatched`, and updates SO buckets automatically.
+
+---
+
+### MODULE 11: 360° GLOBAL TRACEABILITY REPORT & GENEALOGY EXPLORER
+Upgrade my existing Global Search / Traceability feature into a complete enterprise Traceability Report:
+- **Search / Filter Inputs:** Unit + Main FG Item + **Valve Serial Number** (also searchable by **Heat Number**, **Sales Order No.**, **Production Order No.**, **GRN No.**, or **Invoice No.**).
+- Clicking **"Load Traceability"** renders a unified A-to-Z Genealogy View with 5 synchronized sections:
+  1. **Customer & Sales Invoice Summary:** Customer Name, SO No., Invoice No., Invoice Date, Picked Serial No., Dispatch Gate Pass & E-Way Bill.
+  2. **BOM Sub-Assembly & Raw Material Genealogy:** Complete tree of every sub-assembly & raw material consumed in that exact serial, displaying GRN No., Supplier, **Heat No.**, Lot No., Test Cert No., EN 10204 3.1/3.2 MTC status, IBR Form III-C/III-G status, and Material Receipt / Issue Vouchers.
+  3. **Subcontracting Audit Trail:** Any sub-assembly sent outside, showing Subcontractor Name, SCO No., Returnable DC No. & Date, Processed/Scrap/Sample buckets, and DC Offset confirmation.
+  4. **Stage-Wise Shop-Floor, Shift & Quality Log:** Production Order No., Completion Doc Nos., Start/End Dates & Shifts, Operator, Accept/Reject Qty, Defect logs, API 598 Pressure Test readings, Paint DFT microns, and TPI/IBR Witness Stamp details.
+  5. **FG Receipt & Binary SF-Code Proof:** Final FG Material Receipt Voucher No., Warehouse status, and completed `1111111` SF-Code verification badge.
+
+---
+
+### MODULE 12: PRINT-READY INDUSTRIAL REPORTS & CERTIFICATES
+Preserve all existing print layouts and ensure clean `@media print` templates with the **"Ghanshyam Valves Pvt. Ltd."** letterhead for:
+1. **Shop-Floor Job Card & 7-Stage SF-Code Serial Routing Sheet**
+2. **API 598 / BS EN 12266 Hydro-Pneumatic Test Certificate + Heat Number MTC Correlation Chart**
+3. **Returnable Conversion Delivery Challan (DC) for Subcontracting / Job Work**
+4. **GST Tax Invoice, Seaworthy Packing List & Dispatch Gate Pass**
+5. **360° Serial Traceability Dossier Summary**
+
+================================================================================
+SAFE SAMPLE / SEED DATA POLICY
+================================================================================
+- NEVER wipe or overwrite the user's existing live/saved database records.
+- Provide a safe, opt-in **"Load Enterprise Demo Scenario"** button (or seed only when a new module's store is completely empty) with two realistic linked valve scenarios:
+  1. **IBR Order:** 6" Class 150 Flanged Gate Valve (Body: WCB, Qty: 5) with active MRP, PO, GRN (Heat Nos. + MTC 3.1 + IBR Form III-C), 1 Subcontract Order with Returnable DC, and Serials progressed across intermediate SF-Codes (`1100000` / `1110000`), plus 1 IQC Hold lot pending Original IBR Form.
+  2. **Non-IBR Order:** 2" Class 300 Socket-Weld/BW Gate Valve (Body: Forged A105 / SS316, Qty: 10) sitting in `Approved SO` state ready for live end-to-end testing of `MRP -> Release -> PR/PO/GRN -> Subcontract -> Serial Production -> Partial Invoice -> 360° Traceability`.
+
+================================================================================
+EXECUTION INSTRUCTIONS FOR YOU (THE AI ARCHITECT)
+================================================================================
+1. First, analyze my current codebase and briefly list:
+   (a) Existing modules/files you found and will preserve 100% untouched in core logic,
+   (b) Exact backward-compatible data schema extensions you will add,
+   (c) Exact integration points where each of the 12 modules will plug into my existing app.
+2. Implement the integration cleanly, verifying all state transitions, stock math (RAW -> WIP/SUBCONTRACT -> SFG -> FG -> Dispatched), GST calculations, SF-Code bit flips, and null-safety for legacy records already saved in my app.
+3. After implementation, run/verify all existing tests or build checks (and add checks for the new MRP, Subcontract DC Offset, SF-Code, and Partial Invoice flows) to guarantee zero breaking changes.

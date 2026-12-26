@@ -67,6 +67,8 @@ import com.example.data.GvplUserCatalog
 import com.example.data.ProductionCatalog
 import com.example.data.ReportDataset
 import com.example.data.ReportFilterState
+import com.example.data.SerialSf7AndTraceEngine
+import com.example.services.EnterprisePrintDossiers
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
@@ -180,6 +182,10 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
     val salesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val machineDowntimes by viewModel.allMachineDowntime.collectAsStateWithLifecycle()
     val financeVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
+    val allValveSerials by viewModel.allValveSerials.collectAsStateWithLifecycle()
+    val qaComplianceRecords by viewModel.qaComplianceRecords.collectAsStateWithLifecycle()
+    val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
+    val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
@@ -197,7 +203,30 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
         accessibleModules.flatMap { m -> m.reports.map { it.key } }
     }
 
-    var hubMode by remember { mutableStateOf("REGISTERS") } // REGISTERS | COSTING
+    var hubMode by remember { mutableStateOf("REGISTERS") } // REGISTERS | COSTING | TRACE360
+    var traceQuery by remember { mutableStateOf("") }
+    val traceDossier = remember(
+        traceQuery, salesDocs, purchaseDocs, storeTxns, prcs, processLogs,
+        outsourceChallans, qcRecords, qaComplianceRecords, allValveSerials,
+        dispatches, financeVouchers, ibrMtcs, ibrLogs
+    ) {
+        SerialSf7AndTraceEngine.build360TraceabilityDossier(
+            rawQuery = traceQuery,
+            salesDocs = salesDocs,
+            purchaseDocs = purchaseDocs,
+            storeTxns = storeTxns,
+            prcOrders = prcs,
+            processLogs = processLogs,
+            outsourceChallans = outsourceChallans,
+            qcRecords = qcRecords,
+            qaComplianceRecords = qaComplianceRecords,
+            valveSerials = allValveSerials,
+            dispatchRecords = dispatches,
+            financeVouchers = financeVouchers,
+            ibrMtcs = ibrMtcs,
+            ibrLogs = ibrLogs
+        )
+    }
     var selectedReportKey by remember {
         mutableStateOf(allAllowedKeys.firstOrNull() ?: "rpt:purchase:enquiry_register")
     }
@@ -489,7 +518,8 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
             FilterChipStrip(
                 options = listOf(
                     "REGISTERS" to "Standard Registers (${allAllowedKeys.size})",
-                    "COSTING" to "PRC Job Costing & Margin (${prcCostRows.size})"
+                    "COSTING" to "PRC Job Costing & Margin (${prcCostRows.size})",
+                    "TRACE360" to "360 Traceability"
                 ),
                 selectedKey = hubMode,
                 onSelect = { hubMode = it; hubSearch = "" },
@@ -497,7 +527,117 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
             )
         }
 
-        if (hubMode == "COSTING") {
+        if (hubMode == "TRACE360") {
+            item {
+                GvplCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("360 End-to-End Traceability Explorer", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
+                            StatusBadge("MATCH: ${traceDossier.matchedType}", if (traceDossier.matchedType == "NONE") BadgeTone.NEUTRAL else BadgeTone.SUCCESS)
+                        }
+                        ErpTextField(
+                            value = traceQuery,
+                            onValueChange = { traceQuery = it },
+                            label = "Serial, Heat No., SO, PRC, GRN, or Invoice No.",
+                            modifier = Modifier.fillMaxWidth().testTag("trace360_query_input")
+                        )
+                        Text(traceDossier.headline, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                        Button(
+                            enabled = traceDossier.matchedType != "NONE",
+                            onClick = {
+                                EnterprisePrintDossiers.print360TraceabilityDossier(context, traceDossier, company ?: com.example.data.CompanyInfo())
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("trace360_print_btn")
+                        ) {
+                            Icon(GvplIcons.PrintDoc, contentDescription = "Print Traceability Dossier", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Print 360 Traceability Dossier PDF")
+                        }
+                    }
+                }
+            }
+            if (traceDossier.matchedType != "NONE") {
+                item {
+                    GvplCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("1. Sales Order & Customer", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                            Text("IBR Order: ${if (traceDossier.salesSection.isIbr) "YES" else "NO"}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                            if (traceDossier.salesSection.salesOrders.isEmpty()) {
+                                Text("No linked Sales Orders.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                            } else {
+                                traceDossier.salesSection.salesOrders.forEach { so ->
+                                    Text("${so.docNo} | ${so.customerName} | ${so.docDate} | ${so.status}", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    GvplCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("2. Procurement, GRN, Heat & IBR MTC", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                            Text("Heats: ${traceDossier.procurementAndRawSection.heatNumbers.joinToString().ifBlank { "-" }}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                            traceDossier.procurementAndRawSection.purchaseDocs.forEach { po ->
+                                Text("${po.docNo} (${po.docType}) | ${po.partyName}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            traceDossier.procurementAndRawSection.storeTxns.forEach { tx ->
+                                Text("${tx.docNo} (${tx.txnType}) | ${tx.itemName} | ${ErpFormatters.qty(tx.qty)} ${tx.uom}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            traceDossier.procurementAndRawSection.ibrMtcs.forEach { m ->
+                                Text("MTC ${m.no} | Heat: ${m.heatNo}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+                item {
+                    GvplCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("3. Subcontracting DCs (${traceDossier.subcontractSection.dcCount})", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                            if (traceDossier.subcontractSection.challans.isEmpty()) {
+                                Text("No linked Subcontract Challans.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                            } else {
+                                traceDossier.subcontractSection.challans.forEach { ch ->
+                                    Text("${ch.challanNo} | ${ch.vendorName} | ${ch.processName} | ${ch.status}", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    GvplCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("4. Manufacturing, PRC, QC & TPI", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                            traceDossier.manufacturingAndQaSection.prcs.forEach { p ->
+                                Text("${p.prcNo} | ${p.productName} | Qty: ${ErpFormatters.qty(p.qty)} | ${p.status}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            traceDossier.manufacturingAndQaSection.qcRecords.forEach { q ->
+                                Text("${q.reportNo} (${q.testCategory}) | ${q.result}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            traceDossier.manufacturingAndQaSection.tpiRecords.forEach { r ->
+                                Text("${r.docNo} (${r.recordType}) | ${r.status}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+                item {
+                    GvplCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("5. FG Serials, Dispatch & Invoices", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                            Text("Serials: ${traceDossier.fgAndDispatchSection.serials.size} | Dispatches: ${traceDossier.fgAndDispatchSection.dispatches.size} | Invoices: ${traceDossier.fgAndDispatchSection.invoices.size}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                            traceDossier.fgAndDispatchSection.serials.forEach { s ->
+                                Text("${s.serialNo} | Hydro: ${s.hydroResult} | Final: ${s.finalResult}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            traceDossier.fgAndDispatchSection.dispatches.forEach { d ->
+                                Text("${d.dispatchNo} | ${d.customerName}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            traceDossier.fgAndDispatchSection.invoices.forEach { v ->
+                                Text("${v.voucherNo} | ${ErpFormatters.inr(v.netAmount)}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (hubMode == "COSTING") {
             val totalRev = prcCostRows.sumOf { it.sellingRevenue }
             val totalCost = prcCostRows.sumOf { it.actualTotalCost }
             val totalProfit = totalRev - totalCost

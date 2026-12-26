@@ -1288,6 +1288,114 @@ fun AppSettingsScreen(
                 }
 
                 item {
+                    var showDemoLoadConfirm by remember { mutableStateOf(false) }
+                    val isAdminUser = session.isAdmin
+                    SettingsSectionCard(
+                        title = "Enterprise Governance & Maker-Checker",
+                        subtitle = "Auto-Approve is ON by default so operators work seamlessly. Turn ON Strict Maker-Checker to route entries to the Approvals Inbox."
+                    ) {
+                        SettingsSwitchRow(
+                            title = "Strict Maker-Checker Mode",
+                            subtitle = "Hold new SO, PO, MR/MIV, GRN, Subcontract, QC & Invoice entries in Approvals Inbox when Operator Mode is MAKER",
+                            checked = settings.strictMakerCheckerEnabled,
+                            onCheckedChange = { v ->
+                                viewModel.updateEnterpriseSettings(strictMakerChecker = v)
+                            },
+                            testTag = "sw_strict_maker_checker"
+                        )
+                        SettingsOptionChips(
+                            label = "Active Operator Mode (Header Switcher)",
+                            options = listOf(
+                                "APPROVER" to "APPROVER (Direct Post)",
+                                "MAKER" to "MAKER (Submit for Approval)"
+                            ),
+                            selectedKey = settings.activeOperatorMode,
+                            onSelect = { mode ->
+                                viewModel.updateEnterpriseSettings(operatorMode = mode)
+                            },
+                            testTagPrefix = "app_set_op_mode"
+                        )
+                        SettingsOptionChips(
+                            label = "Default Invoice Series Prefix",
+                            options = listOf(
+                                "GVPL/INV/" to "GVPL/INV/",
+                                "GVPL/EXP/" to "GVPL/EXP/",
+                                "GVPL/OS/" to "GVPL/OS/"
+                            ),
+                            selectedKey = settings.defaultInvoicePrefix,
+                            onSelect = { px ->
+                                viewModel.updateEnterpriseSettings(defaultInvoicePrefix = px)
+                            },
+                            testTagPrefix = "app_set_inv_prefix"
+                        )
+                        ErpTextField(
+                            value = settings.defaultInvoicePrefix,
+                            onValueChange = { viewModel.updateEnterpriseSettings(defaultInvoicePrefix = it.uppercase()) },
+                            label = "Custom Invoice Prefix",
+                            placeholder = "GVPL/INV/",
+                            modifier = Modifier.testTag("settings_custom_inv_prefix")
+                        )
+                        HorizontalDivider(color = t.border)
+                        Text(
+                            text = "Dual Enterprise Demo Scenarios (Opt-In)",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = t.textPrimary
+                        )
+                        Text(
+                            text = "Loads Scenario 1 (6\" 150# IBR Gate Valve full lifecycle) and Scenario 2 (2\" 300# Forged Gate Valve ready for live MRP run) without overwriting existing records.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.textSecondary
+                        )
+                        OutlinedButton(
+                            enabled = isAdminUser,
+                            onClick = { showDemoLoadConfirm = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_load_enterprise_demo_btn"),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, t.accentPrimary)
+                        ) {
+                            Text(
+                                text = if (isAdminUser) "Load Dual Enterprise Demo Scenarios" else "Admin Only: Load Demo Scenarios",
+                                color = if (isAdminUser) t.accentPrimary else t.textMeta
+                            )
+                        }
+                    }
+
+                    if (showDemoLoadConfirm) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showDemoLoadConfirm = false },
+                            title = { Text("Load Enterprise Demo Scenarios?", fontWeight = FontWeight.Bold) },
+                            text = {
+                                Text(
+                                    "This will merge idempotent sample records (prefix demo_*) for Scenario 1 (IBR 6\" 150# Gate Valve) and Scenario 2 (2\" 300# Forged Gate Valve for MRP Run) across existing collections without deleting or overwriting your live data."
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        showDemoLoadConfirm = false
+                                        viewModel.loadEnterpriseDemoScenario()
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("settings_load_demo_confirm_btn")
+                                ) {
+                                    Text("Load Demo Data")
+                                }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = { showDemoLoadConfirm = false },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
+                    }
+                }
+
+                item {
                     val preview = remember(selectedFy, itemsList, allFinanceVouchers, allPrcs, allSalesDocs) {
                         Phase4Engines.computeFyRolloverPreview(
                             currentFy = selectedFy,

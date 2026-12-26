@@ -8,6 +8,7 @@ import {
   Factory,
   FileSpreadsheet,
   Flame,
+  History,
   Layers,
   Package,
   PauseCircle,
@@ -21,6 +22,12 @@ import {
   Truck,
   XCircle,
 } from 'lucide-react';
+import { EnterpriseMrpRunPanel } from '../components/EnterpriseMrpRunPanel';
+import { SopDeskSplitWorkbench } from '../components/EnterpriseSopAndWarehouse';
+import { GrnScOffsetModal } from '../components/EnterpriseSubcontractAndSf7';
+import { PrHistoryIntelligenceModal } from '../components/PrHistoryIntelligenceModal';
+import { mergeProcessLogMeta, parseOutsourceScoMeta, parseProcessLogMeta, stripProcessLogMeta } from '../lib/enterpriseUpgradeEngine';
+import { printReturnableSubcontractDc } from '../lib/enterprisePrintDossiers';
 import { useErp } from '../context/ErpContext';
 import {
   DataGrid,
@@ -92,6 +99,7 @@ export const ProductionView: React.FC = () => {
     setProductionSubSection,
     setDestination,
     setPurchaseSubSection,
+    setStoreSubSection,
     items,
     parties,
     employees,
@@ -127,6 +135,7 @@ export const ProductionView: React.FC = () => {
     canDeleteModule,
     saveRecord,
     deleteRecord,
+    createBulkPurchaseFromMrp,
     syncItemOperationalCounters,
     seedProductionDefaults,
     showSampleAndDefaultLoaders,
@@ -164,6 +173,7 @@ export const ProductionView: React.FC = () => {
   const [editingChallan, setEditingChallan] = useState<OutsourceChallanRecord | null>(null);
   const [challanPrefillPrc, setChallanPrefillPrc] = useState<PrcRecord | null>(null);
   const [receiveChallan, setReceiveChallan] = useState<OutsourceChallanRecord | null>(null);
+  const [grnScChallan, setGrnScChallan] = useState<OutsourceChallanRecord | null>(null);
 
   const [processModalOpen, setProcessModalOpen] = useState(false);
   const [editingProcess, setEditingProcess] = useState<ConfigMasterRecord | null>(null);
@@ -177,10 +187,16 @@ export const ProductionView: React.FC = () => {
   const [routePrc, setRoutePrc] = useState<PrcRecord | null>(null);
   const [startGatePrc, setStartGatePrc] = useState<PrcRecord | null>(null);
   const [mrpBreakdownRow, setMrpBreakdownRow] = useState<MrpForecastRow | null>(null);
+  const [selectedMrpItems, setSelectedMrpItems] = useState<string[]>([]);
+  const [bulkPoModalOpen, setBulkPoModalOpen] = useState(false);
+  const [bulkPoSupplier, setBulkPoSupplier] = useState('');
+  const [bulkPurchaseBusy, setBulkPurchaseBusy] = useState(false);
+  const [historyItemName, setHistoryItemName] = useState<string | null>(null);
 
   // SOP Desk filters
   const [sopTab, setSopTab] = useState<SopStatusTab>('PLANNING');
   const [sopRouteFilter, setSopRouteFilter] = useState<'ALL' | 'REGULAR' | 'REWORK'>('ALL');
+  const [sopSplitPrc, setSopSplitPrc] = useState<PrcRecord | null>(null);
 
   // Outsource tab
   const [outsourceTab, setOutsourceTab] = useState<'PENDING' | 'COMPLETED'>('PENDING');
@@ -198,6 +214,9 @@ export const ProductionView: React.FC = () => {
   const [qrOperator, setQrOperator] = useState('');
   const [qrMachine, setQrMachine] = useState('');
   const [qrShift, setQrShift] = useState('DAY SHIFT');
+  const [qrStartTime, setQrStartTime] = useState('');
+  const [qrEndTime, setQrEndTime] = useState('');
+  const [qrWipHeatLot, setQrWipHeatLot] = useState('');
   const [qrReason, setQrReason] = useState('');
   const [qrRemark, setQrRemark] = useState('');
   const [qrSaving, setQrSaving] = useState(false);
@@ -600,6 +619,21 @@ export const ProductionView: React.FC = () => {
       const movedTargetStage = qrTab === 'MOVEMENT' && qrNextStage.trim() ? qrNextStage.trim() : nextStageValue;
       const isMovingToFir = qrTab === 'MOVEMENT' && safeLower(movedTargetStage) === 'final inspection' && acc > 0;
 
+      const encodedLogRemark =
+        qrStartTime.trim() || qrEndTime.trim() || qrWipHeatLot.trim()
+          ? mergeProcessLogMeta(qrRemark.trim(), {
+              startTime: qrStartTime.trim(),
+              endTime: qrEndTime.trim(),
+              wipHeatLot: qrWipHeatLot.trim(),
+              consumedMatCost: 0,
+              unitCostRollup: 0,
+              selectedSerials: '',
+              mrNo: '',
+              mivNo: '',
+              qcDocNo: '',
+            })
+          : qrRemark.trim();
+
       await saveRecord(
         FIRESTORE_COLLECTIONS.PROCESS_LOGS,
         null,
@@ -621,7 +655,7 @@ export const ProductionView: React.FC = () => {
           shiftName: qrShift,
           reasonCode: rCode,
           reasonText: rText,
-          remark: qrRemark.trim(),
+          remark: encodedLogRemark,
         },
         'Production QR Log',
         `${activeQrPrc.prcNo} (${qrTab})`
@@ -742,6 +776,27 @@ export const ProductionView: React.FC = () => {
   ];
 
   const mrpCols: ColumnDef<MrpForecastRow>[] = [
+    {
+      key: 'select',
+      label: 'SEL',
+      accessor: () => '',
+      render: (r) =>
+        r.netShortage > 0 && r.itemType !== 'FINISH_GOODS' ? (
+          <input
+            type="checkbox"
+            aria-label={`Select ${r.itemName} for bulk purchase`}
+            checked={selectedMrpItems.includes(r.itemName)}
+            onChange={(e) => {
+              setSelectedMrpItems((prev) =>
+                e.target.checked ? [...prev, r.itemName] : prev.filter((n) => n !== r.itemName)
+              );
+            }}
+            className="w-4 h-4 accent-[var(--gvpl-accent)] cursor-pointer"
+          />
+        ) : (
+          <span className="text-[10px] text-slate-400">-</span>
+        ),
+    },
     { key: 'itemName', label: 'Item Name', accessor: (r) => r.itemName },
     { key: 'itemType', label: 'Type', accessor: (r) => r.itemType.replace('_', ' ') },
     { key: 'demand', label: 'Demand', align: 'right', accessor: (r) => r.demand },
@@ -812,7 +867,25 @@ export const ProductionView: React.FC = () => {
   ];
 
   const outsourceCols: ColumnDef<OutsourceChallanRecord>[] = [
-    { key: 'challanNo', label: 'Challan No.', mono: true, accessor: (r) => r.challanNo },
+    {
+      key: 'challanNo',
+      label: 'Challan / SCO / DC',
+      mono: true,
+      accessor: (r) => r.challanNo,
+      render: (r) => {
+        const sco = parseOutsourceScoMeta(r);
+        return (
+          <div>
+            <div className="font-mono font-bold text-[var(--gvpl-text)]">{r.challanNo}</div>
+            {(sco.dcNo || sco.grnScNo) && (
+              <div className="text-[10px] font-mono text-[var(--gvpl-text-meta)]">
+                {sco.dcNo ? `DC:${sco.dcNo}` : ''} {sco.grnScNo ? `GRN-SC:${sco.grnScNo}` : ''}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
     { key: 'challanDate', label: 'Challan Date', mono: true, accessor: (r) => r.challanDate },
     { key: 'vendorName', label: 'Vendor Name', accessor: (r) => r.vendorName },
     { key: 'prcNo', label: 'PRC No.', mono: true, accessor: (r) => r.prcNo },
@@ -954,16 +1027,54 @@ export const ProductionView: React.FC = () => {
                 Auto-connected across Item Master, Store Stock, Production WIP, Purchase Indents &amp; Pending POs.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setDestination('PURCHASE');
-                setPurchaseSubSection('PURCHASE_INDENT');
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:border-[var(--gvpl-accent)]"
-            >
-              <ShoppingCart className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" /> View Purchase Indents
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {prodRbac.canWriteProduction && selectedMrpItems.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={bulkPurchaseBusy}
+                    onClick={() => {
+                      void (async () => {
+                        setBulkPurchaseBusy(true);
+                        try {
+                          const chosen = mrpRows.filter((r) => selectedMrpItems.includes(r.itemName));
+                          const docNo = await createBulkPurchaseFromMrp('PR', chosen);
+                          if (docNo) setSelectedMrpItems([]);
+                        } finally {
+                          setBulkPurchaseBusy(false);
+                        }
+                      })();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <ShoppingCart className="w-3.5 h-3.5" /> Bulk PR ({selectedMrpItems.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkPurchaseBusy}
+                    onClick={() => {
+                      setBulkPoSupplier(
+                        parties.find((p) => ['SUPPLIER', 'VENDOR', 'BOTH'].includes(p.partyType))?.companyName || ''
+                      );
+                      setBulkPoModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" /> Bulk PO ({selectedMrpItems.length})
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setDestination('PURCHASE');
+                  setPurchaseSubSection('PURCHASE_INDENT');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] hover:border-[var(--gvpl-accent)]"
+              >
+                <ShoppingCart className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" /> View Purchase Indents
+              </button>
+            </div>
           </div>
           <DataGrid
             rows={mrpRows}
@@ -971,44 +1082,55 @@ export const ProductionView: React.FC = () => {
             onExport={(f) =>
               exportToCsv(
                 'GVPL_MRP_Forecast.csv',
-                mrpCols.map((c) => c.label),
-                f.map((r) => mrpCols.map((c) => c.accessor(r)))
+                mrpCols.filter((c) => c.key !== 'select').map((c) => c.label),
+                f.map((r) => mrpCols.filter((c) => c.key !== 'select').map((c) => c.accessor(r)))
               )
             }
-            renderActions={(row) =>
-              prodRbac.canWriteProduction ? (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    title="Create PRC in Production"
-                    onClick={() => {
-                      const eligErr = validateMrpCreatePrcEligibility({
-                        itemName: row.itemName,
-                        shortageQty: row.netShortage,
-                        existingPrcs: allPrcOrders,
-                      });
-                      if (eligErr) {
-                        notify(eligErr, 'info');
-                        return;
-                      }
-                      openCreatePrc({ productName: row.itemName, qty: row.netShortage });
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700"
-                  >
-                    <Factory className="w-3 h-3" /> +PRC
-                  </button>
-                  <button
-                    type="button"
-                    title="Raise Purchase Indent (PR)"
-                    onClick={() => void handleRaisePurchaseIndent(row)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                  >
-                    <ShoppingCart className="w-3 h-3" /> +PR
-                  </button>
-                </div>
-              ) : null
-            }
+            renderActions={(row) => (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  title="PO / GRN History Intelligence"
+                  onClick={() => setHistoryItemName(row.itemName)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-500/25"
+                >
+                  <History className="w-3 h-3" /> History
+                </button>
+                {prodRbac.canWriteProduction && (
+                  <>
+                    <button
+                      type="button"
+                      title="Create PRC in Production"
+                      onClick={() => {
+                        const eligErr = validateMrpCreatePrcEligibility({
+                          itemName: row.itemName,
+                          shortageQty: row.netShortage,
+                          existingPrcs: allPrcOrders,
+                        });
+                        if (eligErr) {
+                          notify(eligErr, 'info');
+                          return;
+                        }
+                        openCreatePrc({ productName: row.itemName, qty: row.netShortage });
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700"
+                    >
+                      <Factory className="w-3 h-3" /> +PRC
+                    </button>
+                    <button
+                      type="button"
+                      title="Raise Purchase Indent (PR)"
+                      onClick={() => void handleRaisePurchaseIndent(row)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
+                    >
+                      <ShoppingCart className="w-3 h-3" /> +PR
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           />
+          <EnterpriseMrpRunPanel />
         </div>
       )}
 
@@ -1055,6 +1177,21 @@ export const ProductionView: React.FC = () => {
             </div>
           </div>
 
+          {sopSplitPrc && (
+            <SopDeskSplitWorkbench
+              prc={allPrcOrders.find((p) => p.id === sopSplitPrc.id) || sopSplitPrc}
+              onClose={() => setSopSplitPrc(null)}
+              onJumpToMivIssue={(targetPrc, itemName, qty) => {
+                setAgentDraftAction({
+                  type: 'OPEN_STORE_ISSUE',
+                  payload: { prcNo: targetPrc.prcNo, itemName, qty },
+                });
+                setStoreSubSection('RM_ISSUE');
+                setDestination('STORE');
+              }}
+            />
+          )}
+
           <DataGrid
             rows={filteredSopPrcs}
             columns={sopCols}
@@ -1072,6 +1209,14 @@ export const ProductionView: React.FC = () => {
             }
             renderActions={(row) => (
               <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  title={`Open SOP Split-View Process Matrix & MIV Card (${row.prcNo})`}
+                  onClick={() => setSopSplitPrc((cur) => (cur?.id === row.id ? null : row))}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700"
+                >
+                  <Layers className="w-3 h-3" /> SOP Split
+                </button>
                 {prodRbac.canWriteProduction && (row.status === 'PLANNING' || row.status === 'IN_PROGRESS' || row.status === 'ON_HOLD') && (
                   <>
                     <button
@@ -1454,6 +1599,12 @@ export const ProductionView: React.FC = () => {
                   />
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <Field label="Start Time" value={qrStartTime} onChange={setQrStartTime} placeholder="08:30" />
+                  <Field label="End Time" value={qrEndTime} onChange={setQrEndTime} placeholder="17:00" />
+                  <Field label="WIP Heat / Lot Tag" value={qrWipHeatLot} onChange={setQrWipHeatLot} placeholder="Auto or custom HT-..." />
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <SearchableSelect
                     label="Rejection / Idle Reason (from Reason Master)"
@@ -1544,7 +1695,18 @@ export const ProductionView: React.FC = () => {
                           </td>
                           <td className="px-3 py-2">{[log.operatorName, log.machineName].filter(Boolean).join(' • ') || '-'}</td>
                           <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">
-                            {[log.reasonCode, log.reasonText, log.remark].filter(Boolean).join(' — ') || '-'}
+                            {(() => {
+                              const pMeta = parseProcessLogMeta(log.remark);
+                              const cleanRem = stripProcessLogMeta(log.remark);
+                              const extra = [
+                                pMeta.startTime || pMeta.endTime ? `${pMeta.startTime || '-'}-${pMeta.endTime || '-'}` : '',
+                                pMeta.wipHeatLot ? `WIP: ${pMeta.wipHeatLot}` : '',
+                                pMeta.unitCostRollup > 0 ? `Unit Rs.${pMeta.unitCostRollup}` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' | ');
+                              return [log.reasonCode, log.reasonText, cleanRem, extra].filter(Boolean).join(' — ') || '-';
+                            })()}
                           </td>
                           {prodRbac.canDeleteProduction && (
                             <td className="px-3 py-2 text-right">
@@ -1741,6 +1903,16 @@ export const ProductionView: React.FC = () => {
                     <ClipboardCheck className="w-3 h-3" /> Inward
                   </button>
                 )}
+                {prodRbac.canWriteProduction && row.status !== 'COMPLETED' && (
+                  <button
+                    type="button"
+                    title={`Post 4-Bucket GRN-SC Offset for ${row.challanNo}`}
+                    onClick={() => setGrnScChallan(row)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white hover:bg-amber-700"
+                  >
+                    <Layers className="w-3 h-3" /> GRN-SC
+                  </button>
+                )}
                 {prodRbac.canWriteProduction && (
                   <button
                     type="button"
@@ -1832,6 +2004,14 @@ export const ProductionView: React.FC = () => {
                     <FileSpreadsheet className="w-3 h-3" /> Bill
                   </button>
                 )}
+                <button
+                  type="button"
+                  title={`Print Returnable Subcontract DC (${row.challanNo})`}
+                  onClick={() => printReturnableSubcontractDc(row, companyInfo)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                >
+                  <Printer className="w-3 h-3" /> DC
+                </button>
                 <button
                   type="button"
                   title={`Print 2-Page GST Sec 143 Challan (${row.challanNo})`}
@@ -2031,6 +2211,7 @@ export const ProductionView: React.FC = () => {
         onClose={() => setChallanModalOpen(false)}
       />
       <ReceiveJobworkModal challan={receiveChallan} onClose={() => setReceiveChallan(null)} />
+      <GrnScOffsetModal challan={grnScChallan} onClose={() => setGrnScChallan(null)} />
       <ProcessMasterModal
         open={processModalOpen}
         editing={editingProcess}
@@ -2131,6 +2312,74 @@ export const ProductionView: React.FC = () => {
           </div>
         )}
       </Modal>
+      <Modal
+        open={bulkPoModalOpen}
+        onClose={() => !bulkPurchaseBusy && setBulkPoModalOpen(false)}
+        title={`Create Consolidated Bulk PO (${selectedMrpItems.length} Items)`}
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={bulkPurchaseBusy}
+              onClick={() => setBulkPoModalOpen(false)}
+              className="px-3 py-1.5 text-xs rounded border border-[var(--gvpl-border)]"
+            >
+              Cancel
+            </button>
+            <SaveActionButton
+              saving={bulkPurchaseBusy}
+              label="Confirm Bulk PO"
+              onClick={() => {
+                void (async () => {
+                  if (!bulkPoSupplier.trim()) {
+                    notify('Select or enter a Supplier name for Bulk PO.', 'error');
+                    return;
+                  }
+                  setBulkPurchaseBusy(true);
+                  try {
+                    const chosen = mrpRows.filter((r) => selectedMrpItems.includes(r.itemName));
+                    const docNo = await createBulkPurchaseFromMrp('PO', chosen, bulkPoSupplier.trim());
+                    if (docNo) {
+                      setSelectedMrpItems([]);
+                      setBulkPoModalOpen(false);
+                    }
+                  } finally {
+                    setBulkPurchaseBusy(false);
+                  }
+                })();
+              }}
+            />
+          </>
+        }
+      >
+        <div className="space-y-2 text-xs">
+          <SearchableSelect
+            label="Select Approved Supplier *"
+            value={bulkPoSupplier}
+            options={parties
+              .filter((p) => ['SUPPLIER', 'VENDOR', 'BOTH'].includes(p.partyType))
+              .map((p) => ({
+                value: p.companyName,
+                label: p.companyName,
+                sublabel: p.gstin || p.city || 'Supplier',
+              }))}
+            onChange={setBulkPoSupplier}
+            allowCustom
+            placeholder="Pick vendor..."
+          />
+          <div className="p-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+            Selected items: <strong>{selectedMrpItems.join(', ')}</strong>
+          </div>
+        </div>
+      </Modal>
+      <PrHistoryIntelligenceModal
+        open={historyItemName !== null}
+        onClose={() => setHistoryItemName(null)}
+        itemName={historyItemName || ''}
+        purchaseDocs={allPurchaseDocs}
+        storeTxns={allStoreTxns}
+      />
     </div>
   );
 };

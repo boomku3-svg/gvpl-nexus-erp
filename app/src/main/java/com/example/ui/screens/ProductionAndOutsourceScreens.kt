@@ -19,9 +19,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ConfigMasterRecord
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpDestination
 import com.example.data.ErpValidation
 import com.example.data.IbrEngine
@@ -53,8 +57,10 @@ import com.example.data.IbrPrefillDraft
 import com.example.data.IbrSubTab
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PrcRecord
+import com.example.data.ProcessLogEnterpriseMeta
 import com.example.data.ProductionCatalog
 import com.example.data.ProductionValidation
+import com.example.services.EnterprisePrintDossiers
 import com.example.services.PrintAndExportService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
@@ -192,22 +198,30 @@ fun ProductionScreen(
     var qrMachine by remember { mutableStateOf("") }
     var qrShift by remember { mutableStateOf("DAY SHIFT") }
     var qrReason by remember { mutableStateOf("") }
+    var qrStartTime by remember { mutableStateOf("09:00") }
+    var qrEndTime by remember { mutableStateOf("17:30") }
+    var qrWipHeatLot by remember { mutableStateOf("") }
     var qrRemark by remember { mutableStateOf("") }
     var qrErrorText by remember { mutableStateOf<String?>(null) }
 
     // Dialog states
+    var sopSplitPrc by remember { mutableStateOf<PrcRecord?>(null) }
     var editingPrc by remember { mutableStateOf<PrcRecord?>(null) }
     var showPrcDialog by remember { mutableStateOf(false) }
     var editingChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
     var prefillChallanPrc by remember { mutableStateOf<PrcRecord?>(null) }
     var showChallanDialog by remember { mutableStateOf(false) }
     var receiveChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
+    var grnScChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
     var editingProcess by remember { mutableStateOf<ConfigMasterRecord?>(null) }
     var showProcessDialog by remember { mutableStateOf(false) }
     var editingReason by remember { mutableStateOf<ConfigMasterRecord?>(null) }
     var showReasonDialog by remember { mutableStateOf(false) }
     var thermalPrcLabels by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
     var showVendorRatesDialog by remember { mutableStateOf(false) }
+    var selectedMrpItems by remember { mutableStateOf(setOf<String>()) }
+    var showBulkMrpDialog by remember { mutableStateOf(false) }
+    var mrpHistoryItemName by remember { mutableStateOf<String?>(null) }
     var toolingAddTrigger by remember { mutableStateOf(0) }
     var reqMaterialPrc by remember { mutableStateOf<PrcRecord?>(null) }
     var routePrc by remember { mutableStateOf<PrcRecord?>(null) }
@@ -492,6 +506,30 @@ fun ProductionScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    if (canWrite && selectedMrpItems.isNotEmpty()) {
+                        item {
+                            GvplCard(contentPadding = PaddingValues(10.dp), backgroundColor = t.accentContainer, borderColor = t.accentBorder) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "${selectedMrpItems.size} shortage item(s) selected",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = t.accentPrimary
+                                    )
+                                    Button(
+                                        onClick = { showBulkMrpDialog = true },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                                    ) {
+                                        Text("Bulk PR / PO")
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (filtered.isEmpty()) {
                         item {
                             EmptyStateCard(
@@ -501,19 +539,30 @@ fun ProductionScreen(
                         }
                     }
                     items(filtered, key = { it.id }) { row ->
+                        val eligibleBulk = canWrite && row.netShortage > 0.0 && row.itemType != "FINISH_GOODS"
                         GvplCard(modifier = Modifier.testTag("mrp_row_${row.id}")) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(row.itemName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        "${row.itemType.replace('_', ' ')} • ${row.materialGrade.ifBlank { row.itemCode }}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = t.textSecondary
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    if (eligibleBulk) {
+                                        Checkbox(
+                                            checked = row.itemName in selectedMrpItems,
+                                            onCheckedChange = { ck ->
+                                                selectedMrpItems = if (ck) selectedMrpItems + row.itemName else selectedMrpItems - row.itemName
+                                            }
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(row.itemName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "${row.itemType.replace('_', ' ')} • ${row.materialGrade.ifBlank { row.itemCode }}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = t.textSecondary
+                                        )
+                                    }
                                 }
                                 val netLabel = when {
                                     row.netBalance < -0.001 -> "NET -${ErpFormatters.qty(-row.netBalance)} ${row.uom}"
@@ -542,9 +591,17 @@ fun ProductionScreen(
                                 MetricPill("WIP", ErpFormatters.qty(row.wipStock), modifier = Modifier.weight(1f))
                                 MetricPill("PR/PO", "${row.prGenerated.toInt()}/${row.pendingPo.toInt()}", modifier = Modifier.weight(1f))
                             }
-                            if (canWrite) {
-                                Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = { mrpHistoryItemName = row.itemName },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.History, contentDescription = "PO and GRN history", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("History")
+                                }
+                                if (canWrite) {
                                     Button(
                                         onClick = {
                                             if (row.netShortage <= 0.0) {
@@ -563,18 +620,21 @@ fun ProductionScreen(
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
                                     ) {
-                                        Text("+ Create PRC")
+                                        Text("+ PRC")
                                     }
                                     Button(
                                         onClick = { viewModel.createPurchaseIndentFromMrp(row) },
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
                                     ) {
-                                        Text("+ Raise PR")
+                                        Text("+ PR")
                                     }
                                 }
                             }
                         }
+                    }
+                    item {
+                        EnterpriseOrderWiseMrpCard(viewModel = viewModel, canWrite = canWrite)
                     }
                 }
             }
@@ -760,6 +820,11 @@ fun ProductionScreen(
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("prc_set_route_${prc.prcNo}")
                                     ) { Text("Route", style = MaterialTheme.typography.labelSmall) }
+                                    OutlinedButton(
+                                        onClick = { sopSplitPrc = prc },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("prc_sop_split_${prc.prcNo}")
+                                    ) { Text("SOP Split", style = MaterialTheme.typography.labelSmall) }
                                 }
                                 if (canWrite && prc.status == "IN_PROGRESS") {
                                     Button(
@@ -782,6 +847,11 @@ fun ProductionScreen(
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) { Text("Route", style = MaterialTheme.typography.labelSmall) }
+                                    OutlinedButton(
+                                        onClick = { sopSplitPrc = prc },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("prc_sop_split_prog_${prc.prcNo}")
+                                    ) { Text("SOP Split", style = MaterialTheme.typography.labelSmall) }
                                 }
                                 if (canModify && prc.status == "IN_PROGRESS") {
                                     OutlinedButton(
@@ -1171,6 +1241,13 @@ fun ProductionScreen(
                                     testTag = "qr_reason_picker"
                                 )
                                 Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    ErpTextField(qrStartTime, { qrStartTime = it }, "Start Time", modifier = Modifier.weight(1f))
+                                    ErpTextField(qrEndTime, { qrEndTime = it }, "End Time", modifier = Modifier.weight(1f))
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                ErpTextField(qrWipHeatLot, { qrWipHeatLot = it }, "WIP Heat / Lot No.")
+                                Spacer(Modifier.height(8.dp))
                                 ErpTextField(qrRemark, { qrRemark = it }, "Shop-Floor Remark")
                                 if (!qrErrorText.isNullOrBlank()) {
                                     Spacer(Modifier.height(8.dp))
@@ -1208,6 +1285,14 @@ fun ProductionScreen(
                                                 return@Button
                                             }
                                             qrErrorText = null
+                                            val encodedRemark = EnterpriseUpgradeEngine.mergeProcessLogMeta(
+                                                plainRemark = qrRemark.ifBlank { if (qrActionTab == "CHALLAN_REQUEST") "Challan Request for $qrStage" else "" },
+                                                meta = ProcessLogEnterpriseMeta(
+                                                    startTime = qrStartTime.trim(),
+                                                    endTime = qrEndTime.trim(),
+                                                    wipHeatLot = qrWipHeatLot.trim()
+                                                )
+                                            )
                                             if (qrActionTab == "CHALLAN_REQUEST") {
                                                 viewModel.recordStageLogAndAdvance(
                                                     prc = selectedPrc,
@@ -1217,7 +1302,7 @@ fun ProductionScreen(
                                                     nextStage = qrNextStage,
                                                     operatorName = qrOperator,
                                                     machineName = qrMachine.ifBlank { "Outsource Request" },
-                                                    remark = qrRemark.ifBlank { "Challan Request for $qrStage" },
+                                                    remark = encodedRemark,
                                                     shiftName = qrShift,
                                                     stageNameOverride = qrStage
                                                 )
@@ -1236,7 +1321,7 @@ fun ProductionScreen(
                                                     nextStage = if (qrActionTab == "MOVEMENT") qrNextStage else selectedPrc.currentStage,
                                                     operatorName = qrOperator,
                                                     machineName = qrMachine,
-                                                    remark = qrRemark,
+                                                    remark = encodedRemark,
                                                     shiftName = qrShift,
                                                     reasonCode = rCode,
                                                     reasonText = rText,
@@ -1299,8 +1384,20 @@ fun ProductionScreen(
                             if (log.operatorName.isNotBlank() || log.machineName.isNotBlank()) {
                                 KeyValueLine("By", listOf(log.operatorName, log.machineName, log.shiftName).filter { it.isNotBlank() }.joinToString(" • "))
                             }
-                            if (log.reasonText.isNotBlank() || log.remark.isNotBlank()) {
-                                KeyValueLine("Note", listOf(log.reasonCode, log.reasonText, log.remark).filter { it.isNotBlank() }.joinToString(" — "))
+                            val pMeta = remember(log.id, log.remark) { EnterpriseUpgradeEngine.parseProcessLogMeta(log.remark) }
+                            val cleanNote = remember(log.id, log.remark) { EnterpriseUpgradeEngine.stripProcessLogMeta(log.remark) }
+                            if (pMeta.startTime.isNotBlank() || pMeta.wipHeatLot.isNotBlank()) {
+                                KeyValueLine(
+                                    "Shift / Lot",
+                                    listOfNotNull(
+                                        if (pMeta.startTime.isNotBlank() || pMeta.endTime.isNotBlank()) "${pMeta.startTime}-${pMeta.endTime}" else null,
+                                        pMeta.wipHeatLot.takeIf { it.isNotBlank() }?.let { "Lot: $it" }
+                                    ).joinToString(" • "),
+                                    isMono = true
+                                )
+                            }
+                            if (log.reasonText.isNotBlank() || cleanNote.isNotBlank()) {
+                                KeyValueLine("Note", listOf(log.reasonCode, log.reasonText, cleanNote).filter { it.isNotBlank() }.joinToString(" — "))
                             }
                         }
                     }
@@ -1357,6 +1454,7 @@ fun ProductionScreen(
                         }
                     }
                     items(filtered, key = { it.id }) { vc ->
+                        val scoMeta = remember(vc.id, vc.remark) { EnterpriseUpgradeEngine.parseOutsourceScoMeta(vc) }
                         GvplCard(modifier = Modifier.testTag("challan_card_${vc.challanNo}")) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(vc.challanNo, style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold), color = GvplRoyalBlue)
@@ -1366,8 +1464,9 @@ fun ProductionScreen(
                             Text(vc.vendorName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             KeyValueLine("PRC / Item", "${vc.prcNo} • ${vc.productName}")
                             KeyValueLine("Process / Date", "${vc.processName} • ${vc.challanDate}")
+                            KeyValueLine("SCO / DC / GRN-SC", "${scoMeta.scoNo.ifBlank { vc.challanNo }} | DC: ${scoMeta.dcNo.ifBlank { vc.challanNo }}${if (scoMeta.grnScNo.isNotBlank()) " | ${scoMeta.grnScNo}" else ""}", isMono = true)
                             KeyValueLine("Qty (OK/Rej/Pend)", "Sent ${vc.challanQty.toInt()} | ${vc.okQty.toInt()} OK / ${vc.rejQty.toInt()} Rej / ${vc.pendingQty.toInt()} Pend")
-                            KeyValueLine("Approx Value", "₹${ErpFormatters.qty(vc.materialValue)} • HSN ${vc.hsnCode.ifBlank { "73261990" }}")
+                            KeyValueLine("Approx Value", "₹${ErpFormatters.qty(vc.materialValue)} • HSN ${vc.hsnCode.ifBlank { "73261990" }} • SAC ${scoMeta.sacCode}")
                             Spacer(Modifier.height(8.dp))
                             HorizontalDivider()
                             Spacer(Modifier.height(6.dp))
@@ -1386,6 +1485,13 @@ fun ProductionScreen(
                                         Spacer(Modifier.width(4.dp))
                                         Text("Inward")
                                     }
+                                    OutlinedButton(
+                                        onClick = { grnScChallan = vc },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("grn_sc_btn_${vc.challanNo}"),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("GRN-SC", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                                 if (canWrite) {
                                     OutlinedButton(
@@ -1395,6 +1501,13 @@ fun ProductionScreen(
                                     ) {
                                         Text("Job-Work Bill", style = MaterialTheme.typography.labelSmall)
                                     }
+                                }
+                                OutlinedButton(
+                                    onClick = { EnterprisePrintDossiers.printReturnableSubcontractDc(context, vc, company) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("print_dc_${vc.challanNo}"),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text("DC", style = MaterialTheme.typography.labelSmall)
                                 }
                                 Spacer(Modifier.weight(1f))
                                 IconButton(
@@ -1609,6 +1722,46 @@ fun ProductionScreen(
         )
     }
 
+    sopSplitPrc?.let { activePrc ->
+        EnterpriseSopDeskSplitDialog(
+            prc = activePrc,
+            itemsList = itemsList,
+            bomDefinitions = bomDefinitions,
+            storeTxns = allStoreTxns,
+            processLogs = allProcessLogs,
+            outsourceChallans = allOutsourceChallans,
+            qcRecords = allQcRecords,
+            employees = employees,
+            parties = parties,
+            configMasters = configMasters,
+            stageOptions = stageOptions,
+            fy = fy,
+            today = today,
+            canWrite = canWrite,
+            onDismiss = { sopSplitPrc = null },
+            onAcceptSubmit = { stageName, actionType, okQty, rejQty, op, mc, sh, remarkEncoded ->
+                viewModel.recordStageLogAndAdvance(
+                    prc = activePrc,
+                    actionType = actionType,
+                    acceptedQty = okQty,
+                    rejectedQty = rejQty,
+                    nextStage = activePrc.currentStage,
+                    operatorName = op,
+                    machineName = mc,
+                    remark = remarkEncoded,
+                    shiftName = sh,
+                    stageNameOverride = stageName,
+                    logDate = today
+                )
+            },
+            onChallanSubmit = { challan -> viewModel.saveOutsourceChallan(challan) },
+            onJumpToMivIssue = { prc, itemName, qty ->
+                sopSplitPrc = null
+                viewModel.navigateToStoreIssue(prc, itemName, qty)
+            }
+        )
+    }
+
     if (showChallanDialog) {
         OutsourceChallanEditorDialog(
             initial = editingChallan,
@@ -1662,6 +1815,32 @@ fun ProductionScreen(
                     inwardDate = inwDate
                 )
                 receiveChallan = null
+            }
+        )
+    }
+
+    grnScChallan?.let { vc ->
+        GrnScOffsetDialog(
+            challan = vc,
+            existingStoreTxns = allStoreTxns,
+            fy = fy,
+            today = today,
+            onDismiss = { grnScChallan = null },
+            onConfirm = { grnScNo, dcNo, lotHeatNo, inwDate, procQty, unprocQty, scrapQty, cutQty, holdQuar, rem ->
+                viewModel.completeGrnScOffset(
+                    challan = vc,
+                    grnScNo = grnScNo,
+                    dcNo = dcNo,
+                    lotHeatNo = lotHeatNo,
+                    inwardDate = inwDate,
+                    processedQty = procQty,
+                    unprocessedQty = unprocQty,
+                    declaredScrapQty = scrapQty,
+                    cutSampleQty = cutQty,
+                    holdInQuarantine = holdQuar,
+                    remark = rem
+                )
+                grnScChallan = null
             }
         )
     }
@@ -1905,6 +2084,30 @@ fun ProductionScreen(
             dismissButton = {
                 TextButton(onClick = { confirmShortClosePrc = null }) { Text("No, Cancel") }
             }
+        )
+    }
+
+    if (showBulkMrpDialog) {
+        val chosenRows = mrpRows.filter { it.itemName in selectedMrpItems }
+        BulkMrpPurchaseDialog(
+            selectedRows = chosenRows,
+            parties = parties,
+            onDismiss = { showBulkMrpDialog = false },
+            onCreateBulk = { mode, supplierName ->
+                viewModel.createBulkPurchaseFromMrp(mode, chosenRows, supplierName) {
+                    selectedMrpItems = emptySet()
+                    showBulkMrpDialog = false
+                }
+            }
+        )
+    }
+
+    mrpHistoryItemName?.let { itemName ->
+        PrHistoryIntelligenceDialog(
+            itemName = itemName,
+            purchaseDocs = allPurchaseDocs,
+            storeTxns = allStoreTxns,
+            onDismiss = { mrpHistoryItemName = null }
         )
     }
 }

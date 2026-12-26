@@ -86,7 +86,7 @@ export function buildDefaultWorkbench(
     ? item.bomSummary
         .split(/\r?\n|;/)
         .map((l) => l.trim())
-        .filter((l) => l && !l.startsWith('META|') && !l.startsWith('@ENG_META::'))
+        .filter((l) => l && !l.startsWith('META|') && !l.startsWith('@ENG_META::') && !l.startsWith('@POL::'))
         .map((line) => {
           const [rawName, rawQty] = line.includes('::') ? line.split('::') : line.split('|');
           const name = (rawName || '').trim();
@@ -200,9 +200,10 @@ export function findWorkbenchBomForItem(
   bomDefinitions: BomDefinitionRecord[]
 ): BomDefinitionRecord | null {
   const nameLower = item.itemName.trim().toLowerCase();
+  const eng = bomDefinitions.filter((b) => String(b.drawingRev || '').trim().toUpperCase() !== 'MRP_RUN');
   return (
-    bomDefinitions.find((b) => b.parentItemId && b.parentItemId === item.id) ||
-    bomDefinitions.find((b) => b.parentItemName.trim().toLowerCase() === nameLower) ||
+    eng.find((b) => b.parentItemId && b.parentItemId === item.id) ||
+    eng.find((b) => b.parentItemName.trim().toLowerCase() === nameLower) ||
     null
   );
 }
@@ -237,13 +238,14 @@ export function resolveWorkbenchForProduct(
 ): ItemWorkbenchData | null {
   const target = (productName || '').trim().toLowerCase();
   if (!target) return null;
+  const eng = bomDefinitions.filter((b) => String(b.drawingRev || '').trim().toUpperCase() !== 'MRP_RUN');
   const item =
     allItems.find((i) => i.itemName.trim().toLowerCase() === target) ||
     allItems.find((i) => i.itemCode.trim().toLowerCase() === target) ||
     null;
   const bom =
-    (item ? findWorkbenchBomForItem(item, bomDefinitions) : null) ||
-    bomDefinitions.find((b) => b.parentItemName.trim().toLowerCase() === target) ||
+    (item ? findWorkbenchBomForItem(item, eng) : null) ||
+    eng.find((b) => b.parentItemName.trim().toLowerCase() === target) ||
     null;
   if (!item && !bom) return null;
   return parseItemWorkbench(

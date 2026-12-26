@@ -55,6 +55,7 @@ import com.example.data.BomLine
 import com.example.data.BomSerializer
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpConstants
 import com.example.data.GvplItemCatalog
 import com.example.data.GvplMaintenanceCatalog
@@ -62,11 +63,13 @@ import com.example.data.GvplValveEngineeringCatalog
 import com.example.data.ImageThumbHelper
 import com.example.data.ItemEngineeringMeta
 import com.example.data.ItemMasterSection
+import com.example.data.ItemPolicyMeta
 import com.example.data.ItemRecord
 import com.example.data.ItemValidation
 import com.example.data.MachineDowntimeRecord
 import com.example.data.PartyRecord
 import com.example.data.ValveRoutingStep
+import com.example.data.WarehouseBucket
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
@@ -166,6 +169,15 @@ fun ItemInventoryFormDialog(
     var bomLines by remember { mutableStateOf(BomSerializer.parse(initial.bomSummary)) }
     var selectedBomItem by remember { mutableStateOf("") }
     var bomLineQty by remember { mutableStateOf("1") }
+    var policy by remember(initial.id, initial.bomSummary, section) {
+        mutableStateOf(
+            if (initial.id.isNotBlank() || initial.bomSummary.isNotBlank()) {
+                EnterpriseUpgradeEngine.parseItemPolicyMeta(initial.copy(itemType = section.key))
+            } else {
+                EnterpriseUpgradeEngine.defaultPolicyForItemType(section.key)
+            }
+        )
+    }
 
     // Stacked inline popups (never close parent form)
     var editingKitGroup by remember { mutableStateOf<String?>(null) }
@@ -370,12 +382,13 @@ fun ItemInventoryFormDialog(
             } else null
 
             formError = null
+            val baseBomSummary = if (supportsBom) {
+                GvplValveEngineeringCatalog.serializeBomWithMeta(finalBomLines, builtEngMeta)
+            } else {
+                initial.bomSummary
+            }
             val builtRecord = liveValidation.normalized.copy(
-                bomSummary = if (supportsBom) {
-                    GvplValveEngineeringCatalog.serializeBomWithMeta(finalBomLines, builtEngMeta)
-                } else {
-                    initial.bomSummary
-                },
+                bomSummary = EnterpriseUpgradeEngine.mergeItemPolicyMeta(baseBomSummary, policy),
                 imageThumb = if (section == ItemMasterSection.FINISH_GOODS || section == ItemMasterSection.SEMI_FINISH) imageThumb else "",
                 remark = remark.trim()
             )
@@ -923,6 +936,68 @@ fun ItemInventoryFormDialog(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = t.headerSurface,
+                border = BorderStroke(1.dp, t.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Planning, Tracking & QC Policy Rules",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = t.textPrimary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpDropdownField(
+                            label = "Procurement",
+                            selectedValue = policy.procurementType,
+                            options = listOf("PURCHASE", "MANUFACTURE"),
+                            onSelect = { policy = policy.copy(procurementType = it) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpDropdownField(
+                            label = "Tracking Rule",
+                            selectedValue = policy.trackingRule,
+                            options = listOf("LOT_HEAT", "SERIALIZED", "NONE"),
+                            onSelect = { policy = policy.copy(trackingRule = it) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpDropdownField(
+                            label = "QC Policy",
+                            selectedValue = policy.qcPolicy,
+                            options = listOf("QC_REQUIRED", "SELF_CERTIFIED"),
+                            onSelect = { policy = policy.copy(qcPolicy = it) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpDropdownField(
+                            label = "Warehouse",
+                            selectedValue = policy.defaultSourceWarehouse.id,
+                            options = WarehouseBucket.SEVEN_BUCKETS.map { it.id },
+                            onSelect = { policy = policy.copy(defaultSourceWarehouse = WarehouseBucket.fromId(it)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpTextField(
+                            value = policy.lotPrefixRule,
+                            onValueChange = { policy = policy.copy(lotPrefixRule = it) },
+                            label = "Lot Prefix",
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpTextField(
+                            value = policy.leadTimeDays.toString(),
+                            onValueChange = { v -> policy = policy.copy(leadTimeDays = v.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0) },
+                            label = "Lead Time (Days)",
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }

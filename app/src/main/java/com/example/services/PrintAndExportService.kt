@@ -394,7 +394,9 @@ object PrintAndExportService {
             }
         }
 
-        val termsLines = po.termsText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val termsLines = po.termsText.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("@PGOV::") }
         val termsHtml = if (termsLines.isNotEmpty()) {
             "<div class=\"terms-list\">" + termsLines.joinToString("") { "<div>${escapeHtml(it)}</div>" } + "</div>"
         } else ""

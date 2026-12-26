@@ -339,9 +339,10 @@ object ItemValidation {
         if (lines.isEmpty()) errors += "Add at least one BOM component line."
 
         val selfId = raw.id.trim()
-        if (drawingNo.isNotBlank()) {
+        if (drawingNo.isNotBlank() && !drawingRev.equals("MRP_RUN", ignoreCase = true)) {
             val dupDwg = existingBoms.firstOrNull {
                 it.id != selfId &&
+                    !it.drawingRev.trim().equals("MRP_RUN", ignoreCase = true) &&
                     it.drawingNo.trim().equals(drawingNo, ignoreCase = true) &&
                     it.drawingRev.trim().equals(drawingRev, ignoreCase = true)
             }

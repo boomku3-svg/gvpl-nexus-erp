@@ -28,6 +28,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,11 +54,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BomDefinitionRecord
 import com.example.data.ItemRecord
 import com.example.data.ItemValidation
+import com.example.data.MrpAndBomTreeEngine
+import com.example.data.MultiLevelBomStep
 import com.example.data.Phase3Engines
 import com.example.data.PrcRecord
 import com.example.data.StoreTxnRecord
+import com.example.ui.components.ErpDropdownField
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 @Composable
@@ -79,9 +85,12 @@ fun ValveBomSectionContent(
     var showCreateBom by remember { mutableStateOf(false) }
     var explodeBom by remember { mutableStateOf<BomDefinitionRecord?>(null) }
     var workbenchBom by remember { mutableStateOf<BomDefinitionRecord?>(null) }
+    var treeBom by remember { mutableStateOf<BomDefinitionRecord?>(null) }
 
-    val filtered = remember(boms, searchQuery) {
-        boms.filter {
+    val engineeringBoms = remember(boms) { MrpAndBomTreeEngine.extractEngineeringBoms(boms) }
+
+    val filtered = remember(engineeringBoms, searchQuery) {
+        engineeringBoms.filter {
             searchQuery.isBlank() ||
                 it.parentItemName.contains(searchQuery, true) ||
                 it.parentItemCode.contains(searchQuery, true) ||
@@ -168,11 +177,20 @@ fun ValveBomSectionContent(
                         Text("+ ${lines.size - 4} more BOM components...", style = MaterialTheme.typography.labelSmall, color = extras.textMeta)
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         OutlinedButton(onClick = { explodeBom = bom }, modifier = Modifier.heightIn(min = 48.dp).testTag("explode_bom_${bom.id}")) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Explode for PRC", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Explode for PRC")
+                            Text("Explode")
+                        }
+                        OutlinedButton(onClick = { treeBom = bom }, modifier = Modifier.heightIn(min = 48.dp).testTag("tree_bom_${bom.id}")) {
+                            Icon(Icons.Default.AccountTree, contentDescription = "Multi-level BOM tree", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Tree")
                         }
                         OutlinedButton(onClick = { workbenchBom = bom }, modifier = Modifier.heightIn(min = 48.dp).testTag("workbench_bom_${bom.id}")) {
                             Icon(Icons.Default.Build, contentDescription = "Open 6-tab item workbench", modifier = Modifier.size(15.dp))
@@ -199,7 +217,7 @@ fun ValveBomSectionContent(
         BomEditorDialog(
             initial = editingBom,
             items = items,
-            existingBoms = boms,
+            existingBoms = engineeringBoms,
             onDismiss = {
                 showCreateBom = false
                 editingBom = null
@@ -251,6 +269,15 @@ fun ValveBomSectionContent(
             onDismiss = { workbenchBom = null }
         )
     }
+
+    treeBom?.let { bom ->
+        MultiLevelBomTreeDialog(
+            rootItemName = bom.parentItemName,
+            items = items,
+            bomDefinitions = boms,
+            onDismiss = { treeBom = null }
+        )
+    }
 }
 
 @Composable
@@ -285,11 +312,29 @@ private fun BomEditorDialog(
     }
 
     var newPartName by remember { mutableStateOf("") }
+    var newChildBomId by remember { mutableStateOf("") }
     var newGrade by remember { mutableStateOf("") }
     var newQty by remember { mutableStateOf("1") }
     var newCost by remember { mutableStateOf("") }
     var newStage by remember { mutableStateOf("Assembly") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val initialHeaderMeta = remember(initial) { MrpAndBomTreeEngine.parseMultiLevelHeaderMeta(initial) }
+    var bomNumber by remember { mutableStateOf(initialHeaderMeta.bomNumber) }
+    var bomType by remember { mutableStateOf(initialHeaderMeta.bomType) }
+    var qapRef by remember { mutableStateOf(initialHeaderMeta.qapRef) }
+    var leadTimeText by remember { mutableStateOf(initialHeaderMeta.leadTimeDays.toString()) }
+    val routingSteps = remember {
+        mutableStateListOf<MultiLevelBomStep>().apply {
+            val matchedItem = initial?.let { b -> items.firstOrNull { it.itemName.equals(b.parentItemName, true) } }
+            addAll(MrpAndBomTreeEngine.extractRoutingStepsFromBom(initial, matchedItem, items))
+        }
+    }
+    var newStepName by remember { mutableStateOf("") }
+    var newStepExec by remember { mutableStateOf("INSIDE") }
+    var newStepLt by remember { mutableStateOf("1") }
+    var newStepCost by remember { mutableStateOf("0") }
+    var newStepQc by remember { mutableStateOf(false) }
 
     val candidateRecord = (initial ?: BomDefinitionRecord()).copy(
         parentItemCode = productCode,
@@ -368,6 +413,19 @@ private fun BomEditorDialog(
                     OutlinedTextField(value = newQty, onValueChange = { newQty = it; errorMsg = null }, label = { Text("Qty") }, singleLine = true, modifier = Modifier.weight(0.6f))
                     OutlinedTextField(value = newCost, onValueChange = { newCost = it; errorMsg = null }, label = { Text("Rate") }, singleLine = true, modifier = Modifier.weight(0.8f))
                 }
+                val childCandidates = remember(existingBoms, initial) {
+                    existingBoms.filter { it.id != initial?.id && it.status != "OBSOLETE" }
+                }
+                if (childCandidates.isNotEmpty()) {
+                    ErpDropdownField(
+                        label = "Child Sub-Assembly BOM (Optional)",
+                        selectedValue = childCandidates.firstOrNull { it.id == newChildBomId }?.let { "${it.parentItemName} (${it.drawingNo})" } ?: "Direct Purchase / None",
+                        options = listOf("Direct Purchase / None") + childCandidates.map { "${it.parentItemName} (${it.drawingNo})" },
+                        onSelect = { label ->
+                            newChildBomId = childCandidates.firstOrNull { "${it.parentItemName} (${it.drawingNo})" == label }?.id.orEmpty()
+                        }
+                    )
+                }
                 OutlinedButton(
                     onClick = {
                         val part = newPartName.trim()
@@ -384,23 +442,87 @@ private fun BomEditorDialog(
                                     Phase3Engines.BomLine(
                                         partCode = matched?.itemCode?.ifBlank { "PRT-${lines.size + 1}" } ?: "PRT-${lines.size + 1}",
                                         partName = part,
-                                        componentType = matched?.itemType ?: "RAW_MATERIAL",
+                                        componentType = matched?.itemType ?: if (newChildBomId.isNotBlank()) "SEMI_FINISH" else "RAW_MATERIAL",
                                         materialGrade = newGrade.trim().ifBlank { matched?.materialGrade.orEmpty() },
                                         qtyPerValve = qty,
                                         uom = matched?.uom?.ifBlank { "NOS" } ?: "NOS",
                                         unitCost = rate,
-                                        stageUsed = newStage
+                                        stageUsed = newStage,
+                                        childBomId = newChildBomId
                                     )
                                 )
                                 newPartName = ""
+                                newChildBomId = ""
                                 newGrade = ""
                                 newQty = "1"
                                 newCost = ""
                                 errorMsg = null
                             }
                         }
-                    }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("+ Add Component Line") }
+
+                HorizontalDivider()
+                Text("Multi-Level BOM Governance & Lead Time", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = bomNumber, onValueChange = { bomNumber = it.uppercase() }, label = { Text("BOM No") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = leadTimeText, onValueChange = { leadTimeText = it }, label = { Text("LT Days") }, singleLine = true, modifier = Modifier.weight(0.6f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("MAIN_VALVE", "SUB_ASSEMBLY", "MACHINING").forEach { bt ->
+                        FilterChip(selected = bomType == bt, onClick = { bomType = bt }, label = { Text(bt) })
+                    }
+                }
+                OutlinedTextField(value = qapRef, onValueChange = { qapRef = it }, label = { Text("GAD / QAP Ref") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                HorizontalDivider()
+                Text("Process Routing Steps (${routingSteps.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                routingSteps.forEachIndexed { idx, st ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("${st.processNo}: ${st.processName} [${st.executionType}, ${st.leadTimeDays}d]", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { routingSteps.removeAt(idx) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Remove Routing Step ${st.processName}", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                OutlinedTextField(value = newStepName, onValueChange = { newStepName = it }, label = { Text("Operation (e.g. CNC Turning)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(selected = newStepExec == "INSIDE", onClick = { newStepExec = "INSIDE" }, label = { Text("INSIDE") })
+                    FilterChip(selected = newStepExec == "SUBCONTRACT", onClick = { newStepExec = "SUBCONTRACT" }, label = { Text("SUBCONTRACT") })
+                    OutlinedTextField(value = newStepLt, onValueChange = { newStepLt = it }, label = { Text("Days") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = newStepCost, onValueChange = { newStepCost = it }, label = { Text("Cost") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = newStepQc, onCheckedChange = { newStepQc = it })
+                        Text("QC Gate", style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val op = newStepName.trim()
+                            if (op.isNotBlank()) {
+                                val nextIdx = routingSteps.size + 1
+                                routingSteps.add(
+                                    MultiLevelBomStep(
+                                        seq = nextIdx,
+                                        processNo = "OP-${nextIdx.toString().padStart(2, '0')}",
+                                        processName = op,
+                                        workCenter = if (newStepExec == "SUBCONTRACT") "Approved Subcontractor" else "In-House Machine Shop",
+                                        executionType = newStepExec,
+                                        requiresQcInspection = newStepQc,
+                                        leadTimeDays = (newStepLt.toIntOrNull() ?: 1).coerceAtLeast(1),
+                                        processCost = (newStepCost.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                                    )
+                                )
+                                newStepName = ""
+                                newStepCost = "0"
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("+ Add Op") }
+                }
+
                 OutlinedTextField(value = remark, onValueChange = { remark = it }, label = { Text("Engineering Notes") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
@@ -412,13 +534,41 @@ private fun BomEditorDialog(
                         return@Button
                     }
                     val matchedParent = items.firstOrNull { it.itemName.equals(validation.normalized.parentItemName, true) }
+                    val wbObj = runCatching {
+                        if (initial?.workbenchJson.isNullOrBlank()) JSONObject() else JSONObject(initial!!.workbenchJson)
+                    }.getOrDefault(JSONObject())
+                    wbObj.put("multiLevelHeader", JSONObject().apply {
+                        put("bomNumber", bomNumber.trim().ifBlank { "BOM-${validation.normalized.drawingNo}" })
+                        put("bomType", bomType)
+                        put("effectiveFromDate", initialHeaderMeta.effectiveFromDate)
+                        put("effectiveToDate", initialHeaderMeta.effectiveToDate)
+                        put("gadRef", initialHeaderMeta.gadRef.ifBlank { validation.normalized.drawingNo })
+                        put("qapRef", qapRef.trim())
+                        put("leadTimeDays", (leadTimeText.toIntOrNull() ?: 7).coerceAtLeast(1))
+                    })
+                    wbObj.put("routingSteps", JSONArray().apply {
+                        routingSteps.forEachIndexed { idx, s ->
+                            put(JSONObject().apply {
+                                put("seq", idx + 1)
+                                put("processNo", s.processNo)
+                                put("processName", s.processName)
+                                put("workCenter", s.workCenter)
+                                put("executionType", s.executionType)
+                                put("requiresQcInspection", s.requiresQcInspection)
+                                put("leadTimeDays", s.leadTimeDays)
+                                put("processCost", s.processCost)
+                            })
+                        }
+                    })
                     onSave(
                         validation.normalized.copy(
                             parentItemId = matchedParent?.id ?: (initial?.parentItemId ?: ""),
-                            parentItemCode = validation.normalized.parentItemCode.ifBlank { matchedParent?.itemCode ?: "" }
+                            parentItemCode = validation.normalized.parentItemCode.ifBlank { matchedParent?.itemCode ?: "" },
+                            workbenchJson = wbObj.toString().take(63500)
                         )
                     )
-                }
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
             ) { Text("Save Valve BOM") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

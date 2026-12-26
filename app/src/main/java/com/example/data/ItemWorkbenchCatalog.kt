@@ -89,8 +89,9 @@ object ItemWorkbenchCatalog {
     }
 
     fun findBomForItem(item: ItemRecord, boms: List<BomDefinitionRecord>): BomDefinitionRecord? {
-        return boms.firstOrNull { it.parentItemId.isNotBlank() && it.parentItemId == item.id }
-            ?: boms.firstOrNull { it.parentItemName.equals(item.itemName.trim(), ignoreCase = true) }
+        val eng = boms.filterNot { it.drawingRev.trim().equals("MRP_RUN", ignoreCase = true) }
+        return eng.firstOrNull { it.parentItemId.isNotBlank() && it.parentItemId == item.id }
+            ?: eng.firstOrNull { it.parentItemName.equals(item.itemName.trim(), ignoreCase = true) }
     }
 
     fun buildDefault(

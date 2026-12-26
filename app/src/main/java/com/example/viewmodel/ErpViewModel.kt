@@ -172,6 +172,8 @@ import com.example.data.ScreenContextBuilder
 import com.example.data.ScreenContextSnapshot
 import com.example.data.ScreenCopilotLanguage
 import com.example.data.ScreenCopilotMessage
+import com.example.data.SerialSf7AndTraceEngine
+import com.example.data.SerialSf7Meta
 import com.example.data.SharedAiConfig
 import com.example.data.ShiftAttendanceRecord
 import com.example.data.StoreCatalog
@@ -179,6 +181,7 @@ import com.example.data.StoreLineItem
 import com.example.data.StoreStockCheckLine
 import com.example.data.StoreTxnRecord
 import com.example.data.StoreValidation
+import com.example.data.StoreWarehouseMeta
 import com.example.data.AlertTriageEntry
 import com.example.data.SmartAlertsEngine
 import com.example.data.TeamChatEngine
@@ -198,6 +201,14 @@ import com.example.data.IbrRemarkItem
 import com.example.data.IbrSubTab
 import com.example.data.CollectionWindowMeta
 import com.example.data.ErpRollupRecord
+import com.example.data.AppSettingsState
+import com.example.data.ApprovalInboxItem
+import com.example.data.ApprovalStateValues
+import com.example.data.EnterpriseUpgradeEngine
+import com.example.data.MrpAndBomTreeEngine
+import com.example.data.MrpRunSnapshot
+import com.example.data.PurchaseGovernanceMeta
+import com.example.data.WarehouseBucket
 import com.example.data.ValveSerialRecord
 import com.example.data.WorkspaceSession
 import com.example.data.toCreateMap
@@ -239,6 +250,12 @@ data class StageWorkload(
     val pendingQty: Double,
     val stockQty: Double,
     val prcCount: Int
+)
+
+data class StoreIssuePrefillDraft(
+    val prc: PrcRecord?,
+    val itemName: String,
+    val qty: Double
 )
 
 data class DashboardKpis(
@@ -337,6 +354,11 @@ class ErpViewModel(
 
     val aiProviderSettings: StateFlow<AiProviderSettings> = aiProviderRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AiProviderSettings())
+
+    private val appSettingsRepository = AppSettingsRepository(aiRepository.appContext)
+
+    val appSettings: StateFlow<AppSettingsState> = appSettingsRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettingsState())
 
     private val _nvidiaTestResult = MutableStateFlow<NvidiaConnectionTestResult?>(null)
     val nvidiaTestResult: StateFlow<NvidiaConnectionTestResult?> = _nvidiaTestResult.asStateFlow()
@@ -1705,6 +1727,9 @@ class ErpViewModel(
     private val _pendingIbrPrefill = MutableStateFlow<IbrPrefillDraft?>(null)
     val pendingIbrPrefill: StateFlow<IbrPrefillDraft?> = _pendingIbrPrefill.asStateFlow()
 
+    private val _pendingStoreIssueDraft = MutableStateFlow<StoreIssuePrefillDraft?>(null)
+    val pendingStoreIssueDraft: StateFlow<StoreIssuePrefillDraft?> = _pendingStoreIssueDraft.asStateFlow()
+
     private val _agentDraftAction = MutableStateFlow<AgentAction?>(null)
     val agentDraftAction: StateFlow<AgentAction?> = _agentDraftAction.asStateFlow()
 
@@ -2090,6 +2115,18 @@ class ErpViewModel(
         _pendingIbrPrefill.value = draft
         _pendingSubSection.value = "IBR"
         _activeDestination.value = ErpDestination.QUALITY_NDT
+    }
+
+    fun navigateToStoreIssue(prc: PrcRecord?, itemName: String, qty: Double) {
+        _pendingStoreIssueDraft.value = StoreIssuePrefillDraft(prc = prc, itemName = itemName, qty = qty)
+        _pendingSubSection.value = "RM_SF_ISSUE"
+        _activeDestination.value = ErpDestination.STORE
+    }
+
+    fun consumePendingStoreIssueDraft(): StoreIssuePrefillDraft? {
+        val draft = _pendingStoreIssueDraft.value
+        _pendingStoreIssueDraft.value = null
+        return draft
     }
 
     fun consumeAgentDraftAction(): AgentAction? {
@@ -3552,6 +3589,10 @@ class ErpViewModel(
         val isStoreReqIndent = doc.docType.equals("INDENT", ignoreCase = true) &&
             (doc.refNo.trim().equals("STORE_REQ", ignoreCase = true) ||
                 doc.partyName.trim().uppercase().contains("STORE"))
+        val isMrpPurchaseDoc = (doc.docType.equals("INDENT", ignoreCase = true) &&
+            (doc.partyName.trim().equals("MRP AUTO INDENT", ignoreCase = true) ||
+                doc.termsText.contains("@PGOV::"))) ||
+            (doc.docType.equals("PO", ignoreCase = true) && doc.termsText.contains("@PGOV::"))
         val permOk = when {
             allowApproveAction -> {
                 GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'A') ||
@@ -3560,6 +3601,11 @@ class ErpViewModel(
             isStoreReqIndent -> {
                 val act = if (doc.id.isBlank()) 'W' else 'M'
                 GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", act) ||
+                    requireModuleAction("Purchase", act)
+            }
+            isMrpPurchaseDoc -> {
+                val act = if (doc.id.isBlank()) 'W' else 'M'
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", act) ||
                     requireModuleAction("Purchase", act)
             }
             else -> requireModuleAction("Purchase", if (doc.id.isBlank()) 'W' else 'M')
@@ -4392,7 +4438,8 @@ class ErpViewModel(
         scrapQty: Double = 0.0,
         transDate: String = "",
         location: String = "",
-        adminOverride: Boolean = false
+        adminOverride: Boolean = false,
+        lineItemsText: String? = null
     ) {
         if (!requireModuleAction("Store", 'M')) return
         viewModelScope.launch {
@@ -4408,7 +4455,8 @@ class ErpViewModel(
                 location = location,
                 adminOverride = adminOverride,
                 syncPairedInwardQc = true,
-                extraQcOverride = null
+                extraQcOverride = null,
+                lineItemsText = lineItemsText
             )
         }
     }
@@ -4425,7 +4473,8 @@ class ErpViewModel(
         location: String = "",
         adminOverride: Boolean = false,
         syncPairedInwardQc: Boolean = true,
-        extraQcOverride: List<QcRecord>? = null
+        extraQcOverride: List<QcRecord>? = null,
+        lineItemsText: String? = null
     ): Boolean {
         val wasCompleted = txn.status.equals("COMPLETED", ignoreCase = true) ||
             txn.status.equals("VERIFIED", ignoreCase = true)
@@ -4469,6 +4518,7 @@ class ErpViewModel(
             showMessage("Valid Inspection Transaction Date is required.")
             return false
         }
+        val resolvedLineItems = lineItemsText?.takeIf { it.isNotBlank() }
         val updatedTxn = txn.copy(
             txnDate = resolvedDate,
             acceptedQty = acceptedQty,
@@ -4477,24 +4527,27 @@ class ErpViewModel(
             scrapQty = scrapQty.coerceAtLeast(0.0),
             location = resolvedLocation,
             rack = resolvedRack,
+            lineItemsText = resolvedLineItems ?: txn.lineItemsText,
             status = "COMPLETED",
             remark = remark.trim()
         )
+        val primaryPatch = buildMap<String, Any> {
+            put("txnDate", updatedTxn.txnDate)
+            put("acceptedQty", updatedTxn.acceptedQty)
+            put("rejectedQty", updatedTxn.rejectedQty)
+            put("missedQty", updatedTxn.missedQty)
+            put("scrapQty", updatedTxn.scrapQty)
+            put("location", updatedTxn.location)
+            put("rack", updatedTxn.rack)
+            put("status", updatedTxn.status)
+            put("remark", updatedTxn.remark)
+            if (resolvedLineItems != null) put("lineItemsText", resolvedLineItems)
+        }
         val primaryRes = repository.saveDocument(
             "store_transactions",
             updatedTxn.id.ifBlank { null },
             { u, m -> updatedTxn.toCreateMap(u, m) },
-            mapOf(
-                "txnDate" to updatedTxn.txnDate,
-                "acceptedQty" to updatedTxn.acceptedQty,
-                "rejectedQty" to updatedTxn.rejectedQty,
-                "missedQty" to updatedTxn.missedQty,
-                "scrapQty" to updatedTxn.scrapQty,
-                "location" to updatedTxn.location,
-                "rack" to updatedTxn.rack,
-                "status" to updatedTxn.status,
-                "remark" to updatedTxn.remark
-            )
+            primaryPatch
         )
         if (primaryRes.isFailure) {
             showMessage("Store inspection failed: ${primaryRes.exceptionOrNull()?.localizedMessage ?: "Cloud write error"}")
@@ -4511,23 +4564,26 @@ class ErpViewModel(
                 scrapQty = scrapQty.coerceAtLeast(0.0),
                 location = resolvedLocation.ifBlank { linkedGrn.location },
                 rack = resolvedRack.ifBlank { linkedGrn.rack },
+                lineItemsText = resolvedLineItems ?: linkedGrn.lineItemsText,
                 status = "COMPLETED",
                 remark = remark.trim()
             )
+            val grnPatch = buildMap<String, Any> {
+                put("acceptedQty", updatedGrn.acceptedQty)
+                put("rejectedQty", updatedGrn.rejectedQty)
+                put("missedQty", updatedGrn.missedQty)
+                put("scrapQty", updatedGrn.scrapQty)
+                put("location", updatedGrn.location)
+                put("rack", updatedGrn.rack)
+                put("status", updatedGrn.status)
+                put("remark", updatedGrn.remark)
+                if (resolvedLineItems != null) put("lineItemsText", resolvedLineItems)
+            }
             val grnRes = repository.saveDocument(
                 "store_transactions",
                 updatedGrn.id,
                 { u, m -> updatedGrn.toCreateMap(u, m) },
-                mapOf(
-                    "acceptedQty" to updatedGrn.acceptedQty,
-                    "rejectedQty" to updatedGrn.rejectedQty,
-                    "missedQty" to updatedGrn.missedQty,
-                    "scrapQty" to updatedGrn.scrapQty,
-                    "location" to updatedGrn.location,
-                    "rack" to updatedGrn.rack,
-                    "status" to updatedGrn.status,
-                    "remark" to updatedGrn.remark
-                )
+                grnPatch
             )
             if (grnRes.isFailure) {
                 showMessage("Linked GRN sync failed: ${grnRes.exceptionOrNull()?.localizedMessage}")
@@ -5205,11 +5261,30 @@ class ErpViewModel(
             val computedMatVal = (vc.challanQty * vc.materialWeight * vc.materialPrice) + approxRate + vc.preProcessCost
             val matVal = if (vc.materialValue > 0.0 && computedMatVal <= 0.0) vc.materialValue else computedMatVal
             val status = if (pending <= 0.0 && vc.challanQty > 0.0) "COMPLETED" else "PENDING"
+            val scoMeta = EnterpriseUpgradeEngine.parseOutsourceScoMeta(vc)
+            val cfg = appSettings.value
+            val actor = _session.value.member?.displayName?.ifBlank { "Production" } ?: "Production"
+            val approval = EnterpriseUpgradeEngine.resolveTransactionApproval(
+                strictMakerCheckerEnabled = cfg.strictMakerCheckerEnabled,
+                operatorMode = cfg.activeOperatorMode,
+                actorName = actor,
+                nowStamp = nowDisplayStamp()
+            )
+            val effectiveSco = scoMeta.copy(
+                scoNo = scoMeta.scoNo.ifBlank { vc.challanNo },
+                dcNo = scoMeta.dcNo.ifBlank { vc.challanNo },
+                approvalState = if (status == "COMPLETED") ApprovalStateValues.COMPLETED else approval.approvalState
+            )
+            val governedRemark = EnterpriseUpgradeEngine.mergeOutsourceScoMeta(
+                EnterpriseUpgradeEngine.stripOutsourceScoMeta(vc.remark),
+                effectiveSco
+            )
             val computed = vc.copy(
                 pendingQty = pending,
                 approxRate = approxRate,
                 materialValue = matVal,
-                status = status
+                status = status,
+                remark = governedRemark
             )
             val updates = mapOf(
                 "challanNo" to computed.challanNo,
@@ -14304,6 +14379,928 @@ class ErpViewModel(
                 currentPlan = currentPlan.copy(status = NexusPlanStatus.COMPLETED, diagnosis = null)
                 updateNexusPlanInMessage(msgId) { currentPlan }
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // ENTERPRISE UPGRADE: SETTINGS, ORDER-WISE MRP RUN, BULK PR/PO & INBOX
+    // -------------------------------------------------------------------------
+
+    fun updateEnterpriseSettings(
+        strictMakerChecker: Boolean? = null,
+        operatorMode: String? = null,
+        defaultInvoicePrefix: String? = null
+    ) {
+        viewModelScope.launch {
+            appSettingsRepository.update { cur ->
+                cur.copy(
+                    strictMakerCheckerEnabled = strictMakerChecker ?: cur.strictMakerCheckerEnabled,
+                    activeOperatorMode = when (operatorMode?.uppercase(Locale.US)) {
+                        "APPROVER" -> "APPROVER"
+                        "MAKER" -> "MAKER"
+                        else -> cur.activeOperatorMode
+                    },
+                    defaultInvoicePrefix = defaultInvoicePrefix?.trim()?.ifBlank { "GVPL/INV/" } ?: cur.defaultInvoicePrefix
+                )
+            }
+        }
+    }
+
+    private fun nowDisplayStamp(): String =
+        SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date())
+
+    fun saveMrpRun(
+        run: MrpRunSnapshot,
+        existingId: String? = null,
+        onSaved: ((String) -> Unit)? = null
+    ) {
+        if (!requireModuleAction("Production", if (existingId.isNullOrBlank()) 'W' else 'M')) return
+        viewModelScope.launch {
+            val actor = _session.value.member?.displayName?.ifBlank { "Planner" } ?: "Planner"
+            val cfg = appSettings.value
+            val approval = EnterpriseUpgradeEngine.resolveTransactionApproval(
+                strictMakerCheckerEnabled = cfg.strictMakerCheckerEnabled,
+                operatorMode = cfg.activeOperatorMode,
+                actorName = actor,
+                nowStamp = nowDisplayStamp()
+            )
+            val governedRun = if (
+                run.released ||
+                run.approvalState == ApprovalStateValues.RELEASED ||
+                run.approvalState == ApprovalStateValues.REJECTED
+            ) {
+                run
+            } else {
+                run.copy(
+                    approvalState = if (run.approvalState == ApprovalStateValues.APPROVED && !cfg.strictMakerCheckerEnabled) {
+                        ApprovalStateValues.APPROVED
+                    } else approval.approvalState,
+                    approvedBy = approval.approvedBy.ifBlank { run.approvedBy },
+                    approvedAt = approval.approvedAt.ifBlank { run.approvedAt }
+                )
+            }
+            val rec = MrpAndBomTreeEngine.serializeMrpRunToBomRecord(governedRun)
+            val updates = mapOf(
+                "parentItemId" to rec.parentItemId,
+                "parentItemCode" to rec.parentItemCode,
+                "parentItemName" to rec.parentItemName,
+                "drawingNo" to rec.drawingNo,
+                "drawingRev" to rec.drawingRev,
+                "revisionDate" to rec.revisionDate,
+                "bomLinesJson" to rec.bomLinesJson,
+                "workbenchJson" to rec.workbenchJson,
+                "totalEstCost" to rec.totalEstCost,
+                "status" to rec.status,
+                "remark" to rec.remark
+            )
+            repository.saveDocument("bom_definitions", existingId?.ifBlank { null }, { u, m -> rec.toCreateMap(u, m) }, updates)
+                .fold(
+                    onSuccess = { savedId ->
+                        showMessage("Saved MRP Run ${governedRun.mrpNo} (${governedRun.approvalState}).")
+                        onSaved?.invoke(savedId)
+                    },
+                    onFailure = { showMessage("MRP Run save failed: ${it.localizedMessage}") }
+                )
+        }
+    }
+
+    fun releaseMrpRun(
+        run: MrpRunSnapshot,
+        existingId: String? = null,
+        onResult: ((prNos: List<String>, prcNos: List<String>, skippedCount: Int) -> Unit)? = null
+    ) {
+        if (!requireModuleAction("Production", 'W')) return
+        if (run.approvalState == ApprovalStateValues.REJECTED) {
+            showMessage("MRP Run ${run.mrpNo} was rejected and cannot be released.")
+            return
+        }
+        val cfg = appSettings.value
+        if (
+            cfg.strictMakerCheckerEnabled &&
+            cfg.activeOperatorMode.equals("MAKER", ignoreCase = true) &&
+            run.approvalState != ApprovalStateValues.APPROVED &&
+            run.approvalState != ApprovalStateValues.RELEASED
+        ) {
+            saveMrpRun(run.copy(approvalState = ApprovalStateValues.PENDING_APPROVAL), existingId)
+            showMessage("MRP Run ${run.mrpNo} submitted to Approvals Inbox. Switch to Approver to release.")
+            return
+        }
+        viewModelScope.launch {
+            val actor = _session.value.member?.displayName?.ifBlank { "Planner" } ?: "Planner"
+            val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+            val todayIso = GvplSalesCatalog.todayIso()
+            val todayDmy = todayStr()
+            val comp = companyInfo.value
+            val workingPoDocs = allPurchaseDocs.value.toMutableList()
+            val workingPrcs = allPrcs.value.toMutableList()
+            val prNos = run.releasedPrNos.toMutableList()
+            val prcNos = run.releasedPrcNos.toMutableList()
+            var skippedCount = 0
+
+            val poCandidates = run.plannedLines.filter { it.segregation == "PO" && it.netShortageQty > 0.0 && it.releasedDocNo.isBlank() }
+            val prByLineId = mutableMapOf<String, String>()
+            poCandidates.groupBy { it.salesOrderRef.ifBlank { "CONSOLIDATED" } }.forEach { (soKey, group) ->
+                val indentNo = GvplPurchaseCatalog.nextPurchaseDocNo(workingPoDocs, "INDENT", fy)
+                val lineItems = group.mapIndexed { idx, ln ->
+                    val matched = items.value.firstOrNull { it.itemName.trim().equals(ln.itemName.trim(), ignoreCase = true) }
+                    PurchaseLineItem(
+                        id = "ln_${idx + 1}",
+                        itemType = when (matched?.itemType) {
+                            "SEMI_FINISH" -> "Semi Finish"
+                            "CONSUMABLE" -> "Consumable"
+                            "PACKING_MATERIAL" -> "Packing Material"
+                            else -> "Raw Material"
+                        },
+                        itemName = ln.itemName,
+                        hsnCode = matched?.hsnCode.orEmpty(),
+                        materialGrade = matched?.materialGrade.orEmpty(),
+                        uom = ln.uom.ifBlank { matched?.uom ?: "NOS" },
+                        qty = StoreCatalog.round3(ln.netShortageQty),
+                        receiveQty = 0.0,
+                        rate = GvplPurchaseCatalog.round2(if (ln.unitCost > 0.0) ln.unitCost else (matched?.price ?: 0.0)),
+                        discountPercent = 0.0,
+                        gstPercent = matched?.gstPercent ?: 18.0,
+                        deliveryDate = ln.requiredDate.ifBlank { todayIso },
+                        remark = "MRP ${run.mrpNo} | Start: ${ln.plannedStartDate}"
+                    )
+                }
+                val totals = GvplPurchaseCatalog.calculatePurchaseTotals(lineItems, false, 0.0, 0.0)
+                val termsText = EnterpriseUpgradeEngine.mergePurchaseGovernanceMeta(
+                    "Auto-released from Backward MRP Run ${run.mrpNo} (SO: $soKey).",
+                    PurchaseGovernanceMeta(
+                        salesOrderRef = if (soKey == "CONSOLIDATED") "" else soKey,
+                        mrpRef = run.mrpNo,
+                        preDispatchMtcRequired = true,
+                        approvalState = ApprovalStateValues.APPROVED,
+                        approvedBy = actor,
+                        approvedAt = nowDisplayStamp()
+                    )
+                )
+                val poRec = PurchaseDocRecord(
+                    docType = "INDENT",
+                    docNo = indentNo,
+                    docDate = todayIso,
+                    deliveryDate = group.firstOrNull()?.requiredDate.orEmpty().ifBlank { todayIso },
+                    partyName = "MRP AUTO INDENT",
+                    refNo = if (soKey == "CONSOLIDATED") run.mrpNo else soKey,
+                    refDate = todayIso,
+                    indentRefNo = indentNo,
+                    deliveryAddress = comp.deliveryAddress.ifBlank { comp.address },
+                    deliveryPincode = comp.deliveryPincode.ifBlank { comp.pincode },
+                    itemName = GvplPurchaseCatalog.summarizeLineItemName(lineItems),
+                    uom = lineItems.firstOrNull()?.uom ?: "NOS",
+                    orderQty = totals.totalQty,
+                    pendingQty = totals.totalQty,
+                    rate = lineItems.firstOrNull()?.rate ?: 0.0,
+                    discount = totals.discountTotal,
+                    cgstPercent = totals.effectiveCgstPercent,
+                    sgstPercent = totals.effectiveSgstPercent,
+                    igstPercent = totals.effectiveIgstPercent,
+                    roundOff = totals.roundOff,
+                    subTotal = totals.subTotal,
+                    netAmount = totals.netAmount,
+                    leadTimeDays = group.firstOrNull()?.leadTimeDays ?: 7,
+                    moq = 1.0,
+                    feasible = "YES",
+                    termsText = termsText,
+                    status = "PENDING",
+                    lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(lineItems),
+                    remark = "MRP Release ${run.mrpNo} | ${group.size} items",
+                    createdByName = actor,
+                    updatedByName = actor
+                )
+                val saved = repository.saveDocument("purchase_orders", null, { u, m -> poRec.toCreateMap(u, m) }, emptyMap())
+                if (saved.isSuccess) {
+                    workingPoDocs.add(0, poRec.copy(id = saved.getOrNull().orEmpty()))
+                    prNos += indentNo
+                    group.forEach { ln -> prByLineId[ln.id] = indentNo }
+                }
+            }
+
+            val mfgCandidates = run.plannedLines.filter { it.segregation == "MFG" && it.netShortageQty > 0.0 && it.releasedDocNo.isBlank() }
+            val prcByLineId = mutableMapOf<String, String>()
+            mfgCandidates.forEach { ln ->
+                val dup = workingPrcs.any { p ->
+                    p.status != "SHORT_CLOSED" &&
+                        p.productName.trim().equals(ln.itemName.trim(), ignoreCase = true) &&
+                        ln.salesOrderRef.isNotBlank() &&
+                        p.soNo.trim().equals(ln.salesOrderRef.trim(), ignoreCase = true)
+                }
+                if (dup) {
+                    skippedCount++
+                    return@forEach
+                }
+                val matched = items.value.firstOrNull { it.itemName.trim().equals(ln.itemName.trim(), ignoreCase = true) }
+                val prcNo = ProductionCatalog.nextPrcNumber(workingPrcs, fy)
+                val draft = PrcRecord(
+                    prcNo = prcNo,
+                    prcDate = todayDmy,
+                    targetDate = ln.requiredDate.ifBlank { todayDmy },
+                    customerName = ln.customerName.ifBlank { "GVPL Stock Order" },
+                    soNo = ln.salesOrderRef,
+                    productName = ln.itemName,
+                    valveCategory = matched?.category?.ifBlank { "Valve" } ?: "Valve",
+                    mfgRoute = if (ln.executionType == "SUBCONTRACT") "SUBCONTRACT" else "IN_HOUSE",
+                    prcType = if (ln.demandCategory == "DEPENDENT") "SUB_ASSEMBLY" else "STANDARD",
+                    batchNo = "B-$prcNo",
+                    qty = StoreCatalog.round3(ln.netShortageQty),
+                    currentStage = "Cutting",
+                    status = "PLANNING",
+                    revisionNo = "R0",
+                    instruction = "MRP ${run.mrpNo} | Planned Start: ${ln.plannedStartDate}",
+                    remark = "Auto-released from MRP ${run.mrpNo}",
+                    orderValue = GvplPurchaseCatalog.round2(ln.estTotalCost)
+                )
+                val mats = ProductionCatalog.buildDefaultPrcMaterials(draft, items.value, bomDefinitions.value)
+                val steps = ProductionCatalog.buildDefaultPrcRoute(draft, items.value, bomDefinitions.value, configMasters.value)
+                val finalPrc = draft.copy(
+                    currentStage = steps.firstOrNull()?.processName?.ifBlank { "Cutting" } ?: "Cutting",
+                    requiredMaterialsJson = ProductionCatalog.serializePrcRequiredMaterials(mats),
+                    processRouteJson = ProductionCatalog.serializePrcProcessRoute(steps)
+                )
+                val saved = repository.saveDocument("prcs", null, { u, m -> finalPrc.toCreateMap(u, m) }, emptyMap())
+                if (saved.isSuccess) {
+                    workingPrcs.add(0, finalPrc.copy(id = saved.getOrNull().orEmpty()))
+                    prcNos += prcNo
+                    prcByLineId[ln.id] = prcNo
+                }
+            }
+
+            val updatedRun = run.copy(
+                approvalState = ApprovalStateValues.RELEASED,
+                approvedBy = run.approvedBy.ifBlank { actor },
+                approvedAt = run.approvedAt.ifBlank { nowDisplayStamp() },
+                released = true,
+                releasedPrNos = prNos.distinct(),
+                releasedPrcNos = prcNos.distinct(),
+                plannedLines = run.plannedLines.map { ln ->
+                    val rel = prByLineId[ln.id] ?: prcByLineId[ln.id] ?: ln.releasedDocNo
+                    ln.copy(releasedDocNo = rel)
+                }
+            )
+            val rec = MrpAndBomTreeEngine.serializeMrpRunToBomRecord(updatedRun)
+            val updates = mapOf(
+                "parentItemId" to rec.parentItemId,
+                "parentItemCode" to rec.parentItemCode,
+                "parentItemName" to rec.parentItemName,
+                "drawingNo" to rec.drawingNo,
+                "drawingRev" to rec.drawingRev,
+                "revisionDate" to rec.revisionDate,
+                "bomLinesJson" to rec.bomLinesJson,
+                "workbenchJson" to rec.workbenchJson,
+                "totalEstCost" to rec.totalEstCost,
+                "status" to rec.status,
+                "remark" to rec.remark
+            )
+            repository.saveDocument("bom_definitions", existingId?.ifBlank { null }, { u, m -> rec.toCreateMap(u, m) }, updates)
+            showMessage("Released MRP ${run.mrpNo}: ${prNos.size} Indent(s), ${prcNos.size} PRC(s)${if (skippedCount > 0) ", $skippedCount skipped" else ""}.")
+            onResult?.invoke(prNos.distinct(), prcNos.distinct(), skippedCount)
+        }
+    }
+
+    fun createBulkPurchaseFromMrp(
+        mode: String, // "PR" | "PO"
+        rows: List<ProductionCatalog.MrpForecastRow>,
+        supplierName: String = "",
+        customQtys: Map<String, Double> = emptyMap(),
+        onCreated: ((String) -> Unit)? = null
+    ) {
+        if (!requireModuleAction("Production", 'W')) return
+        val eligible = rows.filter { r ->
+            val q = customQtys[r.itemName] ?: r.netShortage
+            q > 0.0 && r.itemType != "FINISH_GOODS"
+        }
+        if (eligible.isEmpty()) {
+            showMessage("No eligible shortage lines selected for Bulk Purchase.")
+            return
+        }
+        val actor = _session.value.member?.displayName?.ifBlank { "Planner" } ?: "Planner"
+        val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+        val todayIso = GvplSalesCatalog.todayIso()
+        val isPo = mode.equals("PO", ignoreCase = true)
+        val docType = if (isPo) "PO" else "INDENT"
+        val docNo = GvplPurchaseCatalog.nextPurchaseDocNo(allPurchaseDocs.value, docType, fy)
+        val party = if (isPo) parties.value.firstOrNull { it.companyName.trim().equals(supplierName.trim(), ignoreCase = true) } else null
+        val comp = companyInfo.value
+        val isInter = if (party != null) GvplPurchaseCatalog.isInterstateTransaction(comp.gstin, party.gstin) else false
+
+        val lineItems = eligible.mapIndexed { idx, row ->
+            val matched = items.value.firstOrNull { it.itemName.trim().equals(row.itemName.trim(), ignoreCase = true) }
+            val qty = StoreCatalog.round3(customQtys[row.itemName] ?: row.netShortage)
+            PurchaseLineItem(
+                id = "ln_${idx + 1}",
+                itemType = when (matched?.itemType) {
+                    "SEMI_FINISH" -> "Semi Finish"
+                    "CONSUMABLE" -> "Consumable"
+                    "PACKING_MATERIAL" -> "Packing Material"
+                    else -> "Raw Material"
+                },
+                itemName = row.itemName,
+                hsnCode = row.hsnCode.ifBlank { matched?.hsnCode.orEmpty() },
+                materialGrade = row.materialGrade.ifBlank { matched?.materialGrade.orEmpty() },
+                uom = row.uom.ifBlank { matched?.uom ?: "NOS" },
+                qty = qty,
+                receiveQty = 0.0,
+                rate = GvplPurchaseCatalog.round2(if (row.price > 0.0) row.price else (matched?.price ?: 0.0)),
+                discountPercent = 0.0,
+                gstPercent = matched?.gstPercent ?: 18.0,
+                deliveryDate = todayIso,
+                remark = "Bulk MRP $mode"
+            )
+        }
+        val totals = GvplPurchaseCatalog.calculatePurchaseTotals(lineItems, isInter, 0.0, 0.0)
+        val cfg = appSettings.value
+        val approval = EnterpriseUpgradeEngine.resolveTransactionApproval(
+            strictMakerCheckerEnabled = cfg.strictMakerCheckerEnabled,
+            operatorMode = cfg.activeOperatorMode,
+            actorName = actor,
+            nowStamp = nowDisplayStamp(),
+            highValueRequiresApproval = isPo && totals.netAmount > 50000.0
+        )
+        val soRefs = eligible.flatMap { it.demandBreakdown.map { d -> d.refDoc } }.filter { it.isNotBlank() }.distinct().take(5).joinToString(", ")
+        val termsText = EnterpriseUpgradeEngine.mergePurchaseGovernanceMeta(
+            "Bulk ${if (isPo) "Purchase Order" else "Purchase Indent"} created from MRP shortage matrix (${eligible.size} items).",
+            PurchaseGovernanceMeta(
+                salesOrderRef = soRefs,
+                mrpRef = "MRP_BULK",
+                preDispatchMtcRequired = true,
+                approvalState = approval.approvalState,
+                approvedBy = approval.approvedBy,
+                approvedAt = approval.approvedAt
+            )
+        )
+        val status = if (isPo && approval.approvalState == ApprovalStateValues.APPROVED) "APPROVED" else "PENDING"
+        savePurchaseDoc(
+            PurchaseDocRecord(
+                docType = docType,
+                docNo = docNo,
+                docDate = todayIso,
+                deliveryDate = todayIso,
+                partyName = if (isPo) (party?.companyName ?: supplierName.ifBlank { "APPROVED VENDOR" }) else "MRP AUTO INDENT",
+                gstin = party?.gstin.orEmpty(),
+                refNo = soRefs.ifBlank { "MRP_BULK" },
+                refDate = todayIso,
+                indentRefNo = if (!isPo) docNo else "",
+                deliveryAddress = comp.deliveryAddress.ifBlank { comp.address },
+                deliveryPincode = comp.deliveryPincode.ifBlank { comp.pincode },
+                itemName = GvplPurchaseCatalog.summarizeLineItemName(lineItems),
+                uom = lineItems.firstOrNull()?.uom ?: "NOS",
+                orderQty = totals.totalQty,
+                pendingQty = totals.totalQty,
+                rate = lineItems.firstOrNull()?.rate ?: 0.0,
+                discount = totals.discountTotal,
+                cgstPercent = totals.effectiveCgstPercent,
+                sgstPercent = totals.effectiveSgstPercent,
+                igstPercent = totals.effectiveIgstPercent,
+                roundOff = totals.roundOff,
+                subTotal = totals.subTotal,
+                netAmount = totals.netAmount,
+                leadTimeDays = 7,
+                moq = 1.0,
+                feasible = "YES",
+                termsText = termsText,
+                status = status,
+                lineItemsText = GvplPurchaseCatalog.serializePurchaseLineItems(lineItems),
+                remark = "Bulk MRP $mode (${eligible.size} items)",
+                createdByName = actor,
+                updatedByName = actor
+            )
+        )
+        onCreated?.invoke(docNo)
+    }
+
+    fun approveInboxItem(item: ApprovalInboxItem, reason: String = "") {
+        viewModelScope.launch {
+            val actor = _session.value.member?.displayName?.ifBlank { "Approver" } ?: "Approver"
+            val stamp = nowDisplayStamp()
+            val todayIso = GvplSalesCatalog.todayIso()
+            when (item.category) {
+                "SALES_ORDER" -> {
+                    val so = allSalesDocs.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val meta = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(so)
+                    val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
+                        so.termsAndConditions,
+                        meta.copy(approvalState = ApprovalStateValues.APPROVED, approvedBy = actor, approvedAt = stamp, rejectedReason = "")
+                    )
+                    repository.updateFields("sales_docs", so.id, mapOf("status" to "APPROVED", "approvedBy" to actor, "approvedDate" to todayIso, "termsAndConditions" to nextTerms, "updatedByName" to actor))
+                }
+                "MRP_RUN" -> {
+                    val mrp = bomDefinitions.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val nextWb = runCatching {
+                        JSONObject(mrp.workbenchJson.ifBlank { "{}" }).apply {
+                            put("approvalState", ApprovalStateValues.APPROVED)
+                            put("approvedBy", actor)
+                            put("approvedAt", stamp)
+                        }.toString()
+                    }.getOrDefault(mrp.workbenchJson)
+                    repository.updateFields("bom_definitions", mrp.id, mapOf("status" to "ACTIVE", "workbenchJson" to nextWb, "remark" to "Approved by $actor${if (reason.isNotBlank()) ": $reason" else ""}".take(390)))
+                }
+                "PURCHASE" -> {
+                    val po = allPurchaseDocs.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val meta = EnterpriseUpgradeEngine.parsePurchaseGovernanceMeta(po)
+                    val nextTerms = EnterpriseUpgradeEngine.mergePurchaseGovernanceMeta(
+                        po.termsText,
+                        meta.copy(approvalState = ApprovalStateValues.APPROVED, approvedBy = actor, approvedAt = stamp, rejectedReason = "")
+                    )
+                    repository.updateFields("purchase_orders", po.id, mapOf("status" to "APPROVED", "termsText" to nextTerms, "updatedByName" to actor))
+                }
+                "MR_MIV", "GRN_IQC" -> {
+                    val txn = allStoreTxns.value.firstOrNull { it.id == item.id }
+                    if (txn != null) {
+                        val wh = EnterpriseUpgradeEngine.parseStoreWarehouseMeta(txn)
+                        val isGrn = txn.txnType == "GRN"
+                        val nextBucket = if (isGrn) {
+                            if (wh.grnScNo.isNotBlank()) WarehouseBucket.SFG else WarehouseBucket.RAW
+                        } else wh.warehouseBucket
+                        val nextLine = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(
+                            txn.lineItemsText,
+                            wh.copy(warehouseBucket = nextBucket, approvalState = ApprovalStateValues.APPROVED, approvedBy = actor, approvedAt = stamp, rejectedReason = "")
+                        )
+                        val patch = mutableMapOf<String, Any>(
+                            "status" to if (isGrn) "COMPLETED" else "ISSUED",
+                            "location" to nextBucket.id,
+                            "lineItemsText" to nextLine
+                        )
+                        if (isGrn) patch["acceptedQty"] = if (txn.acceptedQty > 0.0) txn.acceptedQty else txn.qty
+                        repository.updateFields("store_transactions", txn.id, patch)
+                    } else if (item.category == "GRN_IQC") {
+                        val qc = allQcRecords.value.firstOrNull { it.id == item.id } ?: return@launch
+                        val nextDetails = runCatching {
+                            JSONObject(qc.detailsJson.ifBlank { "{}" }).apply {
+                                put("approvalState", ApprovalStateValues.APPROVED)
+                                put("approvedBy", actor)
+                                put("approvedAt", stamp)
+                            }.toString()
+                        }.getOrDefault(qc.detailsJson)
+                        repository.updateFields("qc_records", qc.id, mapOf("result" to "PASS", "acceptedQty" to (if (qc.acceptedQty > 0.0) qc.acceptedQty else qc.inspectedQty), "detailsJson" to nextDetails))
+                    }
+                }
+                "SUBCONTRACT" -> {
+                    val ch = allOutsourceChallans.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val meta = EnterpriseUpgradeEngine.parseOutsourceScoMeta(ch)
+                    val nextRemark = EnterpriseUpgradeEngine.mergeOutsourceScoMeta(ch.remark, meta.copy(approvalState = ApprovalStateValues.APPROVED))
+                    repository.updateFields("outsource_challans", ch.id, mapOf("remark" to nextRemark))
+                }
+                "QC_SERIAL" -> {
+                    val qc = allQcRecords.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val nextDetails = runCatching {
+                        JSONObject(qc.detailsJson.ifBlank { "{}" }).apply {
+                            put("approvalState", ApprovalStateValues.APPROVED)
+                            put("approvedBy", actor)
+                            put("approvedAt", stamp)
+                        }.toString()
+                    }.getOrDefault(qc.detailsJson)
+                    repository.updateFields("qc_records", qc.id, mapOf("result" to "PASS", "acceptedQty" to (if (qc.acceptedQty > 0.0) qc.acceptedQty else qc.inspectedQty), "detailsJson" to nextDetails))
+                }
+                "SALES_INVOICE" -> {
+                    val inv = allFinanceVouchers.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val meta = EnterpriseUpgradeEngine.parseInvoiceGovernanceMeta(inv)
+                    val nextCrates = EnterpriseUpgradeEngine.mergeInvoiceGovernanceMeta(
+                        inv.packingCratesJson,
+                        meta.copy(approvalState = ApprovalStateValues.APPROVED, approvedBy = actor, approvedAt = stamp, rejectedReason = "")
+                    )
+                    repository.updateFields("finance_vouchers", inv.id, mapOf("status" to if (inv.status == "DRAFT") "PENDING" else inv.status, "packingCratesJson" to nextCrates))
+                }
+            }
+            showMessage("Approved ${item.docNo}.")
+        }
+    }
+
+    fun rejectInboxItem(item: ApprovalInboxItem, reason: String) {
+        viewModelScope.launch {
+            val cleanReason = reason.trim().ifBlank { "Rejected by Approver" }
+            val actor = _session.value.member?.displayName?.ifBlank { "Approver" } ?: "Approver"
+            val stamp = nowDisplayStamp()
+            when (item.category) {
+                "SALES_ORDER" -> {
+                    val so = allSalesDocs.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val meta = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(so)
+                    val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
+                        so.termsAndConditions,
+                        meta.copy(approvalState = ApprovalStateValues.REJECTED, approvedBy = actor, approvedAt = stamp, rejectedReason = cleanReason)
+                    )
+                    repository.updateFields("sales_docs", so.id, mapOf("status" to "CANCELLED", "termsAndConditions" to nextTerms, "remark" to "Rejected: $cleanReason".take(390)))
+                }
+                "MRP_RUN" -> {
+                    val mrp = bomDefinitions.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val nextWb = runCatching {
+                        JSONObject(mrp.workbenchJson.ifBlank { "{}" }).apply {
+                            put("approvalState", ApprovalStateValues.REJECTED)
+                            put("approvedBy", actor)
+                            put("approvedAt", stamp)
+                            put("rejectedReason", cleanReason)
+                        }.toString()
+                    }.getOrDefault(mrp.workbenchJson)
+                    repository.updateFields("bom_definitions", mrp.id, mapOf("status" to "OBSOLETE", "workbenchJson" to nextWb, "remark" to "Rejected: $cleanReason".take(390)))
+                }
+                "PURCHASE" -> {
+                    val po = allPurchaseDocs.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val meta = EnterpriseUpgradeEngine.parsePurchaseGovernanceMeta(po)
+                    val nextTerms = EnterpriseUpgradeEngine.mergePurchaseGovernanceMeta(
+                        po.termsText,
+                        meta.copy(approvalState = ApprovalStateValues.REJECTED, approvedBy = actor, approvedAt = stamp, rejectedReason = cleanReason)
+                    )
+                    repository.updateFields("purchase_orders", po.id, mapOf("status" to "REJECTED", "termsText" to nextTerms, "updatedByName" to actor, "remark" to "Rejected: $cleanReason".take(390)))
+                }
+                "MR_MIV", "GRN_IQC" -> {
+                    val txn = allStoreTxns.value.firstOrNull { it.id == item.id }
+                    if (txn != null) {
+                        val wh = EnterpriseUpgradeEngine.parseStoreWarehouseMeta(txn)
+                        val isGrn = txn.txnType == "GRN"
+                        val nextBucket = if (isGrn) WarehouseBucket.REJECTION else wh.warehouseBucket
+                        val nextLine = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(
+                            txn.lineItemsText,
+                            wh.copy(warehouseBucket = nextBucket, approvalState = ApprovalStateValues.REJECTED, approvedBy = actor, approvedAt = stamp, rejectedReason = cleanReason)
+                        )
+                        val patch = mutableMapOf<String, Any>(
+                            "status" to "REJECTED",
+                            "location" to nextBucket.id,
+                            "lineItemsText" to nextLine,
+                            "remark" to "Rejected: $cleanReason".take(390)
+                        )
+                        if (isGrn) {
+                            patch["rejectedQty"] = txn.qty
+                            patch["acceptedQty"] = 0.0
+                        }
+                        repository.updateFields("store_transactions", txn.id, patch)
+                    } else if (item.category == "GRN_IQC") {
+                        val qc = allQcRecords.value.firstOrNull { it.id == item.id } ?: return@launch
+                        val nextDetails = runCatching {
+                            JSONObject(qc.detailsJson.ifBlank { "{}" }).apply {
+                                put("approvalState", ApprovalStateValues.REJECTED)
+                                put("rejectedReason", cleanReason)
+                            }.toString()
+                        }.getOrDefault(qc.detailsJson)
+                        repository.updateFields("qc_records", qc.id, mapOf("result" to "FAIL", "acceptedQty" to 0.0, "rejectedQty" to qc.inspectedQty, "detailsJson" to nextDetails, "remarks" to "Rejected: $cleanReason".take(400)))
+                    }
+                }
+                "SUBCONTRACT" -> {
+                    val ch = allOutsourceChallans.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val meta = EnterpriseUpgradeEngine.parseOutsourceScoMeta(ch)
+                    val nextRemark = EnterpriseUpgradeEngine.mergeOutsourceScoMeta("Rejected: $cleanReason", meta.copy(approvalState = ApprovalStateValues.REJECTED))
+                    repository.updateFields("outsource_challans", ch.id, mapOf("remark" to nextRemark))
+                }
+                "QC_SERIAL" -> {
+                    val qc = allQcRecords.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val nextDetails = runCatching {
+                        JSONObject(qc.detailsJson.ifBlank { "{}" }).apply {
+                            put("approvalState", ApprovalStateValues.REJECTED)
+                            put("rejectedReason", cleanReason)
+                        }.toString()
+                    }.getOrDefault(qc.detailsJson)
+                    repository.updateFields("qc_records", qc.id, mapOf("result" to "FAIL", "acceptedQty" to 0.0, "rejectedQty" to qc.inspectedQty, "detailsJson" to nextDetails, "remarks" to "Rejected: $cleanReason".take(400)))
+                }
+                "SALES_INVOICE" -> {
+                    val inv = allFinanceVouchers.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val meta = EnterpriseUpgradeEngine.parseInvoiceGovernanceMeta(inv)
+                    val nextCrates = EnterpriseUpgradeEngine.mergeInvoiceGovernanceMeta(
+                        inv.packingCratesJson,
+                        meta.copy(approvalState = ApprovalStateValues.REJECTED, approvedBy = actor, approvedAt = stamp, rejectedReason = cleanReason)
+                    )
+                    repository.updateFields("finance_vouchers", inv.id, mapOf("status" to "CANCELLED", "packingCratesJson" to nextCrates))
+                }
+            }
+            showMessage("Rejected ${item.docNo}.")
+        }
+    }
+
+    fun completeGrnScOffset(
+        challan: OutsourceChallanRecord,
+        grnScNo: String,
+        dcNo: String,
+        lotHeatNo: String,
+        inwardDate: String,
+        processedQty: Double,
+        unprocessedQty: Double,
+        declaredScrapQty: Double,
+        cutSampleQty: Double,
+        holdInQuarantine: Boolean,
+        remark: String
+    ) {
+        if (!requireModuleAction("Production", 'W')) return
+        val already = challan.okQty + challan.rejQty + challan.wpReturnQty
+        val eval = SerialSf7AndTraceEngine.evaluateGrnScOffset(
+            sentQty = challan.challanQty,
+            alreadyReceivedQty = already,
+            processedQty = processedQty,
+            unprocessedQty = unprocessedQty,
+            declaredScrapQty = declaredScrapQty,
+            cutSampleQty = cutSampleQty
+        )
+        if (!eval.ok) {
+            showMessage(eval.errorMessage)
+            return
+        }
+        viewModelScope.launch {
+            val actor = _session.value.member?.displayName?.ifBlank { "GVPL Store" } ?: "GVPL Store"
+            val cfg = appSettings.value
+            val appr = EnterpriseUpgradeEngine.resolveTransactionApproval(
+                strictMakerCheckerEnabled = cfg.strictMakerCheckerEnabled,
+                operatorMode = cfg.activeOperatorMode,
+                actorName = actor,
+                nowStamp = nowDisplayStamp()
+            )
+            val scoMeta = EnterpriseUpgradeEngine.parseOutsourceScoMeta(challan)
+            val matchedItem = items.value.firstOrNull { it.itemName.trim().equals(challan.productName.trim(), ignoreCase = true) }
+            val effectiveBucket = if (holdInQuarantine) WarehouseBucket.QUARANTINE else WarehouseBucket.SFG
+            val whMeta = StoreWarehouseMeta(
+                warehouseBucket = effectiveBucket,
+                receiverType = "SUBCONTRACTOR",
+                salesOrderRef = scoMeta.salesOrderRef,
+                mrpRef = scoMeta.mrpRef,
+                scoNo = scoMeta.scoNo.ifBlank { challan.challanNo },
+                dcNo = dcNo.trim().ifBlank { challan.challanNo },
+                grnScNo = grnScNo.trim(),
+                approvalState = appr.approvalState,
+                approvedBy = appr.approvedBy,
+                approvedAt = appr.approvedAt,
+                processedQty = processedQty,
+                unprocessedQty = unprocessedQty,
+                declaredScrapQty = declaredScrapQty,
+                cutSampleQty = cutSampleQty
+            )
+            val baseLineText = StoreCatalog.serializeStoreLineItems(
+                listOf(
+                    StoreLineItem(
+                        id = "grnsc_1",
+                        itemName = challan.productName,
+                        itemCategory = matchedItem?.itemType ?: "SEMI_FINISH",
+                        uom = matchedItem?.uom ?: "NOS",
+                        poNo = whMeta.scoNo,
+                        location = if (holdInQuarantine) "IQC Hold Bay" else "SFG Store",
+                        rack = "GRN-SC",
+                        heatBatchNo = lotHeatNo.trim().ifBlank { challan.batchNo },
+                        qty = eval.totalAccountedQty,
+                        price = if (challan.materialPrice > 0.0) challan.materialPrice else (matchedItem?.price ?: 0.0),
+                        remark = "SCO ${whMeta.scoNo} | Proc:$processedQty Unproc:$unprocessedQty Scrap:$declaredScrapQty Sample:$cutSampleQty"
+                    )
+                )
+            )
+            val lineItemsWithWh = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(baseLineText, whMeta)
+            val effDate = inwardDate.trim().ifBlank { todayStr() }
+            val grnRec = StoreTxnRecord(
+                txnType = "GRN",
+                docNo = grnScNo.trim(),
+                txnDate = effDate,
+                grnType = "Subcontract Return",
+                partyName = challan.vendorName,
+                poNo = whMeta.scoNo,
+                prcNo = challan.prcNo,
+                challanInvNo = whMeta.dcNo,
+                challanInvDate = challan.challanDate.ifBlank { effDate },
+                itemName = challan.productName,
+                itemCategory = matchedItem?.category ?: "Semi-Finished",
+                uom = matchedItem?.uom ?: "NOS",
+                location = if (holdInQuarantine) "IQC Hold Bay" else "SFG Store",
+                rack = "GRN-SC",
+                heatBatchNo = lotHeatNo.trim().ifBlank { challan.batchNo },
+                qty = eval.totalAccountedQty,
+                returnQty = unprocessedQty,
+                acceptedQty = if (holdInQuarantine) 0.0 else processedQty,
+                rejectedQty = declaredScrapQty + cutSampleQty,
+                scrapQty = declaredScrapQty,
+                returnedDate = effDate,
+                stockBefore = matchedItem?.stockQty ?: 0.0,
+                price = if (challan.materialPrice > 0.0) challan.materialPrice else (matchedItem?.price ?: 0.0),
+                finalStore = !holdInQuarantine,
+                issuedTo = challan.prcNo,
+                lineItemsText = lineItemsWithWh,
+                status = if (holdInQuarantine) "PENDING" else "COMPLETED",
+                remark = remark.trim().ifBlank {
+                    "GRN-SC 4-Bucket Offset for ${whMeta.scoNo} (Proc:$processedQty, Unproc:$unprocessedQty, Scrap:$declaredScrapQty, Sample:$cutSampleQty)"
+                }.take(480)
+            )
+            val storeRes = repository.saveDocument("store_transactions", null, { u, m -> grnRec.toCreateMap(u, m) }, emptyMap())
+            if (storeRes.isFailure) {
+                showMessage("GRN-SC post failed: ${storeRes.exceptionOrNull()?.localizedMessage}")
+                return@launch
+            }
+            val nextOk = challan.okQty + processedQty
+            val nextWp = challan.wpReturnQty + unprocessedQty
+            val nextRej = challan.rejQty + declaredScrapQty + cutSampleQty
+            val nextPending = kotlin.math.max(0.0, kotlin.math.round((challan.challanQty - nextOk - nextWp - nextRej) * 1000.0) / 1000.0)
+            val nextRemark = EnterpriseUpgradeEngine.mergeOutsourceScoMeta(
+                EnterpriseUpgradeEngine.stripOutsourceScoMeta(challan.remark),
+                scoMeta.copy(
+                    dcNo = whMeta.dcNo,
+                    grnScNo = grnScNo.trim(),
+                    processedQty = scoMeta.processedQty + processedQty,
+                    unprocessedQty = scoMeta.unprocessedQty + unprocessedQty,
+                    declaredScrapQty = scoMeta.declaredScrapQty + declaredScrapQty,
+                    cutSampleQty = scoMeta.cutSampleQty + cutSampleQty,
+                    lotHeatNo = lotHeatNo.trim().ifBlank { scoMeta.lotHeatNo },
+                    approvalState = if (nextPending <= 0.0) ApprovalStateValues.COMPLETED else appr.approvalState
+                )
+            )
+            val chUpdates = mapOf(
+                "okQty" to nextOk,
+                "wpReturnQty" to nextWp,
+                "rejQty" to nextRej,
+                "pendingQty" to nextPending,
+                "status" to if (nextPending <= 0.0) "COMPLETED" else "PENDING",
+                "remark" to nextRemark
+            )
+            repository.updateFields("outsource_challans", challan.id, chUpdates)
+            showMessage("GRN-SC ${grnScNo.trim()} posted (${eval.totalAccountedQty} NOS across 4 buckets; Remaining DC: ${eval.remainingDcAfterOffset}).")
+        }
+    }
+
+    fun advanceSerialsSf7Stage(
+        prc: PrcRecord,
+        serials: List<ValveSerialRecord>,
+        targetBitIndex: Int,
+        result: String,
+        gaugeId: String,
+        gaugeValidTill: String,
+        blastingStd: String,
+        paintDftMicrons: Double,
+        tpiStampNo: String,
+        defectReason: String,
+        overrideReason: String
+    ) {
+        if (!requireModuleAction("Quality & NDT", 'M')) return
+        if (serials.isEmpty()) {
+            showMessage("Select at least one valve serial number to advance.")
+            return
+        }
+        val isAdmin = _session.value.isAdmin
+        if (result == "PASS") {
+            val blockers = serials.flatMap { s ->
+                SerialSf7AndTraceEngine.evaluateSerialStageGate(
+                    serial = s,
+                    targetStageBitIndex = targetBitIndex,
+                    salesDocs = allSalesDocs.value,
+                    qcRecords = allQcRecords.value,
+                    qaRecords = qaComplianceRecords.value
+                ).blockers
+            }
+            if (blockers.isNotEmpty() && (!isAdmin || overrideReason.isBlank())) {
+                showMessage(if (isAdmin) "Stage gate blocked. Enter Admin Override reason or resolve blockers." else blockers.first())
+                return
+            }
+        }
+        viewModelScope.launch {
+            val actor = _session.value.member?.displayName?.ifBlank { "QA Engineer" } ?: "QA Engineer"
+            val todayIso = GvplSalesCatalog.todayIso()
+            val cfg = appSettings.value
+            val appr = EnterpriseUpgradeEngine.resolveTransactionApproval(
+                strictMakerCheckerEnabled = cfg.strictMakerCheckerEnabled,
+                operatorMode = cfg.activeOperatorMode,
+                actorName = actor,
+                nowStamp = nowDisplayStamp()
+            )
+            val stageDef = SerialSf7AndTraceEngine.SF7_STAGE_DEFS.getOrElse(targetBitIndex) { SerialSf7AndTraceEngine.SF7_STAGE_DEFS[1] }
+            val existingReports = allQcRecords.value.map { it.reportNo }.toMutableSet()
+            var qcSeq = allQcRecords.value.size + 1
+            val prcSuffix = prc.prcNo.filter { it.isLetterOrDigit() }.takeLast(6).ifBlank { "PRC" }
+
+            serials.forEach { s ->
+                val curSf7 = EnterpriseUpgradeEngine.inferSf7FromSerial(s)
+                val curDone = SerialSf7AndTraceEngine.completedStagesFromSfCode(curSf7.sfCode)
+                val nextDone = if (result == "PASS") kotlin.math.max(curDone, targetBitIndex + 1) else curDone
+                val nextSfCode = SerialSf7AndTraceEngine.sfCodeFromCompletedCount(nextDone)
+                val nextWh = when (result) {
+                    "FAIL" -> WarehouseBucket.REJECTION
+                    "PASS" -> stageDef.defaultWarehouseAfter
+                    else -> curSf7.warehouse
+                }
+
+                if (stageDef.requiresQcDocPerSerial) {
+                    var repNo = "QC-SF7-$prcSuffix-${qcSeq.toString().padStart(3, '0')}"
+                    while (repNo in existingReports) {
+                        qcSeq++
+                        repNo = "QC-SF7-$prcSuffix-${qcSeq.toString().padStart(3, '0')}"
+                    }
+                    existingReports += repNo
+                    qcSeq++
+                    val combinedReason = listOfNotNull(
+                        defectReason.trim().takeIf { it.isNotBlank() },
+                        overrideReason.trim().takeIf { it.isNotBlank() }?.let { "Override: $it" }
+                    ).joinToString(" | ")
+                    val qcRec = SerialSf7AndTraceEngine.buildPerSerialQcRecordPayload(
+                        serial = s,
+                        stageDef = stageDef,
+                        inspectorName = actor,
+                        inspectionDate = todayIso,
+                        reportNo = repNo,
+                        salesOrderRef = s.soNo.ifBlank { curSf7.salesOrderRef }.ifBlank { prc.soNo },
+                        mrpRef = curSf7.mrpRef,
+                        result = result,
+                        paintDftMicrons = paintDftMicrons,
+                        blastingStandard = blastingStd,
+                        calibrationGaugeId = gaugeId.trim(),
+                        calibrationValidTill = gaugeValidTill.trim(),
+                        tpiStampNo = tpiStampNo.trim(),
+                        defectReason = combinedReason,
+                        approvalState = if (appr.approvalState == ApprovalStateValues.PENDING_APPROVAL) ApprovalStateValues.PENDING_APPROVAL else ApprovalStateValues.APPROVED
+                    )
+                    repository.saveDocument("qc_records", null, { u, m -> qcRec.toCreateMap(u, m) }, emptyMap())
+                }
+
+                val nextRemark = EnterpriseUpgradeEngine.mergeSf7Meta(
+                    existingRemark = s.remark,
+                    meta = SerialSf7Meta(
+                        sfCode = nextSfCode,
+                        warehouse = nextWh,
+                        salesOrderRef = s.soNo.ifBlank { curSf7.salesOrderRef }.ifBlank { prc.soNo },
+                        mrpRef = curSf7.mrpRef
+                    )
+                )
+                val nextHydro = if (targetBitIndex == 1) (if (result == "HOLD") "PENDING" else result) else s.hydroResult
+                val nextNdt = if (targetBitIndex == 2 && result == "PASS" && (s.ndtStatus == "PENDING" || s.ndtStatus.isBlank())) "PASS" else s.ndtStatus
+                val nextFinal = if (targetBitIndex >= 5 && (result == "PASS" || result == "FAIL")) result else s.finalResult
+                val nextPacking = if (targetBitIndex == 6 && result == "PASS") s.packingNo.ifBlank { "FG-${prc.prcNo}" } else s.packingNo
+                repository.updateFields(
+                    "valve_serials",
+                    s.id,
+                    mapOf(
+                        "hydroResult" to nextHydro,
+                        "ndtStatus" to nextNdt,
+                        "finalResult" to nextFinal,
+                        "packingNo" to nextPacking,
+                        "inspectorName" to actor,
+                        "remark" to nextRemark
+                    )
+                )
+            }
+            showMessage("Updated ${serials.size} serial(s) at ${stageDef.shortLabel} (${stageDef.sfCode}) -> $result.")
+        }
+    }
+
+    fun syncDispatchedSerialsForInvoice(
+        invoiceNo: String,
+        dcNo: String,
+        soNo: String,
+        pickedSerialNos: List<String>
+    ) {
+        if (pickedSerialNos.isEmpty()) return
+        val wanted = pickedSerialNos.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        if (wanted.isEmpty()) return
+        val matches = allValveSerials.value.filter { it.serialNo in wanted }
+        if (matches.isEmpty()) return
+        viewModelScope.launch {
+            matches.forEach { s ->
+                val cur = EnterpriseUpgradeEngine.inferSf7FromSerial(s)
+                val nextRemark = EnterpriseUpgradeEngine.mergeSf7Meta(
+                    existingRemark = s.remark,
+                    meta = SerialSf7Meta(
+                        sfCode = "1111111",
+                        warehouse = WarehouseBucket.DISPATCHED,
+                        salesOrderRef = soNo.ifBlank { s.soNo }.ifBlank { cur.salesOrderRef },
+                        mrpRef = cur.mrpRef
+                    )
+                )
+                repository.updateFields(
+                    "valve_serials",
+                    s.id,
+                    mapOf(
+                        "invoiceNo" to invoiceNo.trim(),
+                        "dcNo" to dcNo.trim().ifBlank { s.dcNo },
+                        "soNo" to soNo.trim().ifBlank { s.soNo },
+                        "remark" to nextRemark
+                    )
+                )
+            }
+            showMessage("Linked ${matches.size} serial(s) to Invoice $invoiceNo (DISPATCHED).")
+        }
+    }
+
+    fun loadEnterpriseDemoScenario() {
+        if (!_session.value.isAdmin) {
+            showMessage("Only an Admin can load the Dual Enterprise Demo Scenarios.")
+            return
+        }
+        viewModelScope.launch {
+            val actor = _session.value.member?.displayName?.ifBlank { "GVPL Admin" } ?: "GVPL Admin"
+            val fy = selectedFinancialYear.value.ifBlank { "26-27" }
+            val bundle = SerialSf7AndTraceEngine.buildDualEnterpriseDemoBundle(fy, actor)
+            var count = 0
+            suspend fun <T> saveGroup(
+                col: String,
+                rows: List<Pair<String, T>>,
+                toMap: T.(String, List<String>) -> Map<String, Any>
+            ) {
+                rows.forEach { (docId, rec) ->
+                    val res = repository.saveDocument(
+                        collectionName = col,
+                        docId = docId,
+                        createPayload = { u, m -> rec.toMap(u, m) },
+                        updateFields = emptyMap()
+                    )
+                    if (res.isSuccess) count++
+                }
+            }
+            saveGroup("items", bundle.items) { u, m -> toCreateMap(u, m) }
+            saveGroup("bom_definitions", bundle.boms) { u, m -> toCreateMap(u, m) }
+            saveGroup("sales_docs", bundle.salesDocs) { u, m -> toCreateMap(u, m) }
+            saveGroup("purchase_orders", bundle.purchaseDocs) { u, m -> toCreateMap(u, m) }
+            saveGroup("store_transactions", bundle.storeTxns) { u, m -> toCreateMap(u, m) }
+            saveGroup("outsource_challans", bundle.outsourceChallans) { u, m -> toCreateMap(u, m) }
+            saveGroup("prcs", bundle.prcs) { u, m -> toCreateMap(u, m) }
+            saveGroup("valve_serials", bundle.serials) { u, m -> toCreateMap(u, m) }
+            saveGroup("qc_records", bundle.qcRecords) { u, m -> toCreateMap(u, m) }
+            saveGroup("qa_compliance_records", bundle.qaRecords) { u, m -> toCreateMap(u, m) }
+            showMessage("Loaded Dual Enterprise Demo Scenarios ($count records ensured across 10 collections).")
         }
     }
 }

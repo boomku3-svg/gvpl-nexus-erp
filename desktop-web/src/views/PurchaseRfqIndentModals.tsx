@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Edit2, FileText, Plus, Trash2 } from 'lucide-react';
+import { Check, Edit2, FileText, History, Plus, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
+import { PrHistoryIntelligenceModal } from '../components/PrHistoryIntelligenceModal';
 import {
   Field,
   InlineFormError,
@@ -60,10 +61,11 @@ export const PurchaseIndentModal: React.FC<{
   prefill?: IndentPrefillDraft | null;
   onClose: () => void;
 }> = ({ open, editing, prefill, onClose }) => {
-  const { allPurchaseDocs, items, parties, companyInfo, isAdmin, financialYear, currentMember, user, saveRecord, notify } = useErp();
+  const { allPurchaseDocs, allStoreTxns, items, parties, companyInfo, isAdmin, financialYear, currentMember, user, saveRecord, notify } = useErp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const [docNo, setDocNo] = useState('');
   const [docDate, setDocDate] = useState(todayIsoDate());
@@ -307,6 +309,17 @@ export const PurchaseIndentModal: React.FC<{
         <Field label="Req. Qty *" value={reqQty} onChange={setReqQty} type="number" />
         <Field label="Required Delivery Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
       </div>
+      {itemName.trim().length > 0 && (
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-violet-400/50 bg-violet-500/10 text-violet-700 dark:text-violet-300 text-xs font-semibold hover:bg-violet-500/20"
+          >
+            <History className="w-3.5 h-3.5" /> View PO / GRN Details for {itemName.trim()}
+          </button>
+        </div>
+      )}
       <TextAreaField label="Remark" value={remark} onChange={setRemark} rows={2} />
       </Modal>
       <ItemQuickAddModal
@@ -318,6 +331,13 @@ export const PurchaseIndentModal: React.FC<{
           if (found?.uom) setUom(found.uom);
           setQuickAddTarget(null);
         }}
+      />
+      <PrHistoryIntelligenceModal
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        itemName={itemName.trim()}
+        purchaseDocs={allPurchaseDocs}
+        storeTxns={allStoreTxns}
       />
     </>
   );

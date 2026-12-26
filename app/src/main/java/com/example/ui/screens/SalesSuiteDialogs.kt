@@ -41,6 +41,8 @@ import com.example.data.ChallanBatchRow
 import com.example.data.ComponentAvailabilityRow
 import com.example.data.ConfigMasterRecord
 import com.example.data.DispatchRecord
+import com.example.data.ApprovalStateValues
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpValidation
 import com.example.data.FinanceVoucherRecord
 import com.example.data.GvplSalesCatalog
@@ -51,6 +53,7 @@ import com.example.data.PackingBatchRow
 import com.example.data.PackingDispatchEngine
 import com.example.data.ComplianceGateResult
 import com.example.data.QaComplianceRecord
+import com.example.data.SalesGovernanceMeta
 import com.example.data.SalesQapMeta
 import com.example.data.Stage8DispatchMeta
 import com.example.data.ValveLifecycleEngine
@@ -286,6 +289,9 @@ fun SalesDocumentFormDialog(
     allFinanceVouchers: List<FinanceVoucherRecord> = emptyList(),
     allDispatches: List<DispatchRecord> = emptyList(),
     isAdmin: Boolean = false,
+    strictMakerCheckerEnabled: Boolean = false,
+    operatorMode: String = "APPROVER",
+    actorName: String = "Sales",
     fyShort: String,
     onSaveConfig: (ConfigMasterRecord) -> Unit,
     onSaveItem: (ItemRecord) -> Unit,
@@ -337,12 +343,24 @@ fun SalesDocumentFormDialog(
     var clientSuppliedItems by remember { mutableStateOf(initialOrderMeta.clientSuppliedItems) }
     var autoActionNotice by remember { mutableStateOf<String?>(null) }
 
+    val initialGovMeta = remember(seedDoc?.termsAndConditions, seedDoc?.status, seedDoc?.docNo) {
+        EnterpriseUpgradeEngine.parseSalesGovernanceMeta(seedDoc ?: SalesDocRecord())
+    }
+    var govSubVoucherType by remember { mutableStateOf(initialGovMeta.subVoucherType) }
+    var govIncoterms by remember { mutableStateOf(initialGovMeta.incoterms) }
+    var govPaymentTerms by remember { mutableStateOf(initialGovMeta.paymentTerms) }
+    var govShipVia by remember { mutableStateOf(initialGovMeta.shipVia) }
+    var govCpcCode by remember { mutableStateOf(initialGovMeta.cpcCode) }
+    var govIsIbrOrder by remember { mutableStateOf(initialGovMeta.isIbrOrder) }
+
     var terms by remember {
         mutableStateOf(
             SalesFeasibilityEngine.stripOrderMeta(
-                initial?.termsAndConditions?.ifBlank {
-                    if (docType == "ENQUIRY") "" else GvplSalesCatalog.DEFAULT_QUOTATION_TERMS
-                } ?: if (docType == "ENQUIRY") "" else (prefillSource?.termsAndConditions?.ifBlank { GvplSalesCatalog.DEFAULT_QUOTATION_TERMS } ?: GvplSalesCatalog.DEFAULT_QUOTATION_TERMS)
+                EnterpriseUpgradeEngine.stripSalesGovernanceMeta(
+                    initial?.termsAndConditions?.ifBlank {
+                        if (docType == "ENQUIRY") "" else GvplSalesCatalog.DEFAULT_QUOTATION_TERMS
+                    } ?: if (docType == "ENQUIRY") "" else (prefillSource?.termsAndConditions?.ifBlank { GvplSalesCatalog.DEFAULT_QUOTATION_TERMS } ?: GvplSalesCatalog.DEFAULT_QUOTATION_TERMS)
+                )
             )
         )
     }
@@ -443,10 +461,43 @@ fun SalesDocumentFormDialog(
             }
             val plainFinalRemark = listOf(ValveLifecycleEngine.stripSalesQapMeta(remark.trim()), creditTag).filter { it.isNotBlank() }.joinToString(" | ")
             val finalRemark = ValveLifecycleEngine.mergeSalesQapMeta(plainFinalRemark, qapMeta)
-            val finalStatus = if (breached && !(isAdmin && creditOverrideApproved)) {
-                "PENDING"
+            val approval = EnterpriseUpgradeEngine.resolveTransactionApproval(
+                strictMakerCheckerEnabled = strictMakerCheckerEnabled,
+                operatorMode = operatorMode,
+                actorName = actorName,
+                nowStamp = GvplSalesCatalog.todayIso()
+            )
+            val finalStatus = when {
+                breached && !(isAdmin && creditOverrideApproved) -> "PENDING"
+                docType == "SALES_ORDER" && initial == null && approval.approvalState == ApprovalStateValues.PENDING_APPROVAL -> "PENDING"
+                docType == "SALES_ORDER" && initial == null && approval.approvalState == ApprovalStateValues.APPROVED && !strictMakerCheckerEnabled -> "APPROVED"
+                else -> initial?.status?.ifBlank { "PENDING" } ?: "PENDING"
+            }
+            val nextGovMeta = SalesGovernanceMeta(
+                subVoucherType = if (govIsIbrOrder) "IBR_ORDER" else govSubVoucherType,
+                incoterms = govIncoterms.trim().ifBlank { "EXW" },
+                paymentTerms = govPaymentTerms.trim().ifBlank { "30 Days Net" },
+                shipVia = govShipVia.trim().ifBlank { "Road Transport" },
+                cpcCode = govCpcCode.trim(),
+                isIbrOrder = govIsIbrOrder || govSubVoucherType == "IBR_ORDER",
+                closeShortQty = initialGovMeta.closeShortQty,
+                approvalState = if (initial != null && initial.status == "APPROVED") {
+                    initialGovMeta.approvalState
+                } else if (finalStatus == "APPROVED") {
+                    ApprovalStateValues.APPROVED
+                } else {
+                    ApprovalStateValues.PENDING_APPROVAL
+                },
+                approvedBy = if (finalStatus == "APPROVED") initial?.approvedBy?.ifBlank { approval.approvedBy } ?: approval.approvedBy else "",
+                approvedAt = if (finalStatus == "APPROVED") initial?.approvedDate?.ifBlank { approval.approvedAt } ?: approval.approvedAt else "",
+                rejectedReason = initialGovMeta.rejectedReason,
+                salesOrderRef = docNo.trim()
+            )
+            val termsWithOrderMeta = SalesFeasibilityEngine.serializeTermsWithMeta(terms, metaWithLead)
+            val finalTerms = if (docType == "SALES_ORDER") {
+                EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(termsWithOrderMeta, nextGovMeta)
             } else {
-                initial?.status?.ifBlank { "PENDING" } ?: "PENDING"
+                termsWithOrderMeta
             }
             val record = (initial ?: SalesDocRecord()).copy(
                 docType = docType,
@@ -473,7 +524,9 @@ fun SalesDocumentFormDialog(
                 igstAmount = taxSummary.igstAmount,
                 roundOffAmount = taxSummary.roundOffAmount,
                 netAmount = taxSummary.netAmount,
-                termsAndConditions = SalesFeasibilityEngine.serializeTermsWithMeta(terms, metaWithLead),
+                termsAndConditions = finalTerms,
+                approvedBy = nextGovMeta.approvedBy,
+                approvedDate = nextGovMeta.approvedAt,
                 remark = finalRemark
             )
             val valRes = SalesValidation.validateSalesDocSave(
@@ -578,6 +631,62 @@ fun SalesDocumentFormDialog(
                 ErpTextField(refDate, { refDate = it }, "Cust. PO Date", placeholder = "yyyy-MM-dd", modifier = Modifier.weight(0.9f))
             }
             ErpTextField(deliveryDate, { deliveryDate = it }, "Target Delivery Date", placeholder = "yyyy-MM-dd")
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = t.headerSurface,
+                border = BorderStroke(1.dp, t.accentBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "SO Governance, Incoterms & IBR Boiler Mandate",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = t.accentPrimary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpDropdownField(
+                            label = "Sub Voucher Type",
+                            selectedValue = govSubVoucherType,
+                            options = listOf("DOMESTIC", "EXPORT", "IBR_ORDER"),
+                            onSelect = {
+                                govSubVoucherType = it
+                                if (it == "IBR_ORDER") govIsIbrOrder = true
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpDropdownField(
+                            label = "Incoterms",
+                            selectedValue = govIncoterms,
+                            options = listOf("EXW", "FOB", "CIF", "DDP", "DAP", "FCA"),
+                            onSelect = { govIncoterms = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpTextField(govPaymentTerms, { govPaymentTerms = it }, "Payment Terms", modifier = Modifier.weight(1f))
+                        ErpTextField(govShipVia, { govShipVia = it }, "Ship Via", modifier = Modifier.weight(1f))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ErpTextField(govCpcCode, { govCpcCode = it }, "CPC / Boiler Code", modifier = Modifier.weight(1f))
+                        Spacer(Modifier.size(8.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("IBR Order", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+                            Switch(
+                                checked = govIsIbrOrder,
+                                onCheckedChange = {
+                                    govIsIbrOrder = it
+                                    if (it) govSubVoucherType = "IBR_ORDER"
+                                },
+                                modifier = Modifier.testTag("so_gov_ibr_switch")
+                            )
+                        }
+                    }
+                }
+            }
         } else if (docType == "QUOTATION") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpTextField(refNo, { refNo = it }, "Your Reference", modifier = Modifier.weight(1.1f))

@@ -31,6 +31,7 @@ import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import { DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
 import { addDaysDmy, openEmailShare, openWhatsAppShare } from '../lib/enterpriseEngines';
+import { mergeSalesGovernanceMeta, parseSalesGovernanceMeta } from '../lib/enterpriseUpgradeEngine';
 import { matchDispatchIbrStatus, safeLower } from '../lib/cloudSanitizer';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import {
@@ -489,6 +490,26 @@ export const SalesSuiteView: React.FC = () => {
       if (!ok) return;
     }
     const { id, ...rest } = doc;
+    const prevGov = parseSalesGovernanceMeta(doc);
+    const nextGov = {
+      ...prevGov,
+      salesOrderRef: doc.docNo,
+      approvalState:
+        nextStatus === 'APPROVED'
+          ? ('APPROVED' as const)
+          : nextStatus === 'CANCELLED' || nextStatus === 'REGRETTED'
+            ? ('REJECTED' as const)
+            : nextStatus === 'SHORT_CLOSED' || nextStatus === 'COMPLETED'
+              ? ('COMPLETED' as const)
+              : ('PENDING_APPROVAL' as const),
+      approvedBy:
+        nextStatus === 'APPROVED' ? currentMember?.displayName || 'GVPL Approver' : prevGov.approvedBy,
+      approvedAt: nextStatus === 'APPROVED' ? todayIsoDate() : prevGov.approvedAt,
+    };
+    const nextTerms =
+      doc.docType === 'SALES_ORDER'
+        ? mergeSalesGovernanceMeta(doc.termsAndConditions || '', nextGov)
+        : doc.termsAndConditions;
     const approvalMeta =
       nextStatus === 'APPROVED'
         ? {
@@ -499,7 +520,7 @@ export const SalesSuiteView: React.FC = () => {
     await saveRecord(
       FIRESTORE_COLLECTIONS.SALES_DOCS,
       id,
-      { ...rest, ...approvalMeta, status: nextStatus },
+      { ...rest, ...approvalMeta, termsAndConditions: nextTerms, status: nextStatus },
       label,
       doc.docNo
     );

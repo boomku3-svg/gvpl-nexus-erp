@@ -396,10 +396,11 @@ export function validateValveBom(params: {
   if (lines.length === 0) hardErrors.push('Add at least one BOM component line.');
 
   const selfId = editingId || '';
-  if (cleanDwg) {
+  if (cleanDwg && cleanRev.toUpperCase() !== 'MRP_RUN') {
     const dupDwg = existingBoms.find(
       (b) =>
         b.id !== selfId &&
+        b.drawingRev.trim().toUpperCase() !== 'MRP_RUN' &&
         b.drawingNo.trim().toUpperCase() === cleanDwg &&
         b.drawingRev.trim().toLowerCase() === cleanRev.toLowerCase()
     );

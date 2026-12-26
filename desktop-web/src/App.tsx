@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  ClipboardCheck,
   ClipboardList,
   Copy,
   Download,
@@ -53,6 +54,8 @@ import { LinkedRecordsBlockerModal } from './components/LinkedRecordsBlockerModa
 import { UniversalQrLookupModal } from './components/UniversalQrLookupModal';
 import { AiCommandPaletteModal } from './components/AiCommandPaletteModal';
 import { TrainAiModal } from './components/TrainAiModal';
+import { ApprovalsInboxModal } from './components/ApprovalsInboxModal';
+import { buildApprovalsInboxItems } from './lib/enterpriseUpgradeEngine';
 
 const DashboardView = lazy(() => import('./views/DashboardAndChatViews').then((m) => ({ default: m.DashboardView })));
 const SmartAlertsView = lazy(() => import('./views/DashboardAndChatViews').then((m) => ({ default: m.SmartAlertsView })));
@@ -207,6 +210,13 @@ const ErpWorkspaceShell: React.FC = () => {
     updateWebAppSettings,
     isPinLocked,
     unlockApp,
+    allSalesDocs,
+    bomDefinitions,
+    allPurchaseDocs,
+    allStoreTxns,
+    allOutsourceChallans,
+    allQcRecords,
+    allFinanceVouchers,
   } = useErp();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -216,8 +226,23 @@ const ErpWorkspaceShell: React.FC = () => {
   const [storeMenuExpanded, setStoreMenuExpanded] = useState(false);
   const [productionMenuExpanded, setProductionMenuExpanded] = useState(true);
   const [trainAiOpen, setTrainAiOpen] = useState(false);
+  const [approvalsInboxOpen, setApprovalsInboxOpen] = useState(false);
   const [dataHealthDismissed, setDataHealthDismissed] = useState(false);
   const [qrLookupOpen, setQrLookupOpen] = useState(false);
+
+  const inboxPendingCount = useMemo(
+    () =>
+      buildApprovalsInboxItems({
+        salesDocs: allSalesDocs,
+        bomDefinitions,
+        purchaseDocs: allPurchaseDocs,
+        storeTxns: allStoreTxns,
+        outsourceChallans: allOutsourceChallans,
+        qcRecords: allQcRecords,
+        financeVouchers: allFinanceVouchers,
+      }).length,
+    [allSalesDocs, bomDefinitions, allPurchaseDocs, allStoreTxns, allOutsourceChallans, allQcRecords, allFinanceVouchers]
+  );
   const [syncDiagOpen, setSyncDiagOpen] = useState(false);
   const [syncDiagCopied, setSyncDiagCopied] = useState(false);
   const [dismissedSyncBannerSignature, setDismissedSyncBannerSignature] = useState<string | null>(null);
@@ -739,6 +764,38 @@ const ErpWorkspaceShell: React.FC = () => {
 
             <button
               type="button"
+              onClick={() =>
+                updateWebAppSettings({
+                  activeOperatorMode: webAppSettings.activeOperatorMode === 'APPROVER' ? 'MAKER' : 'APPROVER',
+                })
+              }
+              title={`Operator Mode (${webAppSettings.activeOperatorMode}) — Click to switch between MAKER & APPROVER`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-bold ${
+                webAppSettings.activeOperatorMode === 'APPROVER'
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              <span>{webAppSettings.activeOperatorMode === 'APPROVER' ? 'APPROVER' : 'MAKER'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setApprovalsInboxOpen(true)}
+              title="Open Maker-Checker Approvals Inbox"
+              className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
+              <span className="hidden xl:inline">Approvals</span>
+              {inboxPendingCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-bold">
+                  {inboxPendingCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setDestination('AI_ASSISTANT')}
               title="Open AI ERP Agent & Auto-Fix"
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold ${
@@ -1102,6 +1159,8 @@ const ErpWorkspaceShell: React.FC = () => {
       )}
 
       <UniversalQrLookupModal open={qrLookupOpen} onClose={() => setQrLookupOpen(false)} />
+
+      <ApprovalsInboxModal open={approvalsInboxOpen} onClose={() => setApprovalsInboxOpen(false)} />
 
       <ExplainSectionModal
         open={explainGuideOpen}

@@ -135,7 +135,12 @@ data class AppSettingsState(
     val driveLinked: Boolean = false,
     val driveAccountEmail: String = "",
     val driveFolderId: String = "",
-    val driveFolderUrl: String = ""
+    val driveFolderUrl: String = "",
+
+    // 8. Enterprise Maker-Checker & Invoicing Governance
+    val strictMakerCheckerEnabled: Boolean = false,
+    val activeOperatorMode: String = "MAKER", // MAKER | APPROVER
+    val defaultInvoicePrefix: String = "GVPL/INV/"
 )
 
 class AppSettingsRepository(private val context: Context) {
@@ -222,6 +227,10 @@ class AppSettingsRepository(private val context: Context) {
         private val K_DRIVE_EMAIL = stringPreferencesKey("drive_account_email")
         private val K_DRIVE_FOLDER_ID = stringPreferencesKey("drive_folder_id")
         private val K_DRIVE_FOLDER_URL = stringPreferencesKey("drive_folder_url")
+
+        private val K_STRICT_MAKER_CHECKER = booleanPreferencesKey("strict_maker_checker_enabled")
+        private val K_OPERATOR_MODE = stringPreferencesKey("active_operator_mode")
+        private val K_DEFAULT_INV_PREFIX = stringPreferencesKey("default_invoice_prefix")
 
         fun hashPin(pin: String): String {
             val bytes = MessageDigest.getInstance("SHA-256")
@@ -312,7 +321,10 @@ class AppSettingsRepository(private val context: Context) {
             driveLinked = p[K_DRIVE_LINKED] ?: false,
             driveAccountEmail = p[K_DRIVE_EMAIL] ?: "",
             driveFolderId = p[K_DRIVE_FOLDER_ID] ?: "",
-            driveFolderUrl = p[K_DRIVE_FOLDER_URL] ?: ""
+            driveFolderUrl = p[K_DRIVE_FOLDER_URL] ?: "",
+            strictMakerCheckerEnabled = p[K_STRICT_MAKER_CHECKER] ?: false,
+            activeOperatorMode = (p[K_OPERATOR_MODE] ?: "MAKER").let { if (it == "APPROVER") "APPROVER" else "MAKER" },
+            defaultInvoicePrefix = (p[K_DEFAULT_INV_PREFIX] ?: "GVPL/INV/").ifBlank { "GVPL/INV/" }
         )
     }
 
@@ -402,6 +414,9 @@ class AppSettingsRepository(private val context: Context) {
             p[K_DRIVE_EMAIL] = updated.driveAccountEmail.trim()
             p[K_DRIVE_FOLDER_ID] = updated.driveFolderId.trim()
             p[K_DRIVE_FOLDER_URL] = updated.driveFolderUrl.trim()
+            p[K_STRICT_MAKER_CHECKER] = updated.strictMakerCheckerEnabled
+            p[K_OPERATOR_MODE] = if (updated.activeOperatorMode == "APPROVER") "APPROVER" else "MAKER"
+            p[K_DEFAULT_INV_PREFIX] = updated.defaultInvoicePrefix.trim().ifBlank { "GVPL/INV/" }
         }
     }
 

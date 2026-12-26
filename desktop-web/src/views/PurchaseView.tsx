@@ -6,6 +6,7 @@ import {
   Database,
   Edit2,
   FileSpreadsheet,
+  History,
   Mail,
   MessageCircle,
   PackageCheck,
@@ -15,6 +16,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { PrHistoryIntelligenceModal } from '../components/PrHistoryIntelligenceModal';
 import { useErp } from '../context/ErpContext';
 import { DataGrid, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
@@ -58,6 +60,8 @@ interface PoExpandedRow {
 export const PurchaseView: React.FC = () => {
   const {
     purchaseDocs,
+    allPurchaseDocs,
+    allStoreTxns,
     parties,
     companyInfo,
     purchaseSubSection,
@@ -103,6 +107,7 @@ export const PurchaseView: React.FC = () => {
   const [indentModalOpen, setIndentModalOpen] = useState(false);
   const [editingIndent, setEditingIndent] = useState<PurchaseDocRecord | null>(null);
   const [indentPrefill, setIndentPrefill] = useState<IndentPrefillDraft | null>(null);
+  const [historyItemName, setHistoryItemName] = useState<string | null>(null);
 
   useEffect(() => {
     if (pendingIndentPrefill) {
@@ -633,6 +638,14 @@ export const PurchaseView: React.FC = () => {
                 )}
                 <button
                   type="button"
+                  title="PO / GRN Details History"
+                  onClick={() => setHistoryItemName(row.itemName)}
+                  className="p-1.5 rounded-full bg-violet-500/15 text-violet-600 hover:bg-violet-500/25"
+                >
+                  <History className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
                   title="Print Purchase Indent"
                   onClick={() => handlePrintPo(row)}
                   className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
@@ -1069,6 +1082,13 @@ export const PurchaseView: React.FC = () => {
         open={receiveTarget !== null}
         doc={receiveTarget}
         onClose={() => setReceiveTarget(null)}
+      />
+      <PrHistoryIntelligenceModal
+        open={historyItemName !== null}
+        onClose={() => setHistoryItemName(null)}
+        itemName={historyItemName || ''}
+        purchaseDocs={allPurchaseDocs}
+        storeTxns={allStoreTxns}
       />
     </div>
   );

@@ -26,7 +26,7 @@ export function parseBomLines(raw: string | undefined | null): BomLineItem[] {
   return trimmed
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => Boolean(line) && !line.startsWith('@ENG_META::'))
+    .filter((line) => Boolean(line) && !line.startsWith('@ENG_META::') && !line.startsWith('@POL::'))
     .map((line) => {
       if (line.includes('::')) {
         const [itemName, qty] = line.split('::').map((s) => s.trim());

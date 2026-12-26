@@ -422,6 +422,12 @@ export const HydroNdtLifecyclePanel: React.FC<{
             Flange Drilling & Dimensions Verified
           </label>
         </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <Field label="Calibration Gauge ID" value={details.calibrationGaugeId || ''} mono placeholder="PG-API-01" onChange={(v) => onChange({ calibrationGaugeId: v })} />
+          <Field label="Cal. Valid Till" value={details.calibrationValidTill || ''} type="date" onChange={(v) => onChange({ calibrationValidTill: v })} />
+          <SelectField label="Blasting Std (Sa)" value={details.blastingStandard || ''} options={['', ...BLASTING_STANDARDS]} onChange={(v) => onChange({ blastingStandard: v })} />
+          <Field label="Paint DFT (microns)" type="number" value={details.paintDftMicrons ?? 0} onChange={(v) => onChange({ paintDftMicrons: Number(v) || 0 })} />
+        </div>
         <div className="space-y-1">
           <div className="text-[11px] font-semibold text-[var(--gvpl-text-sec)]">Special Processes Completed</div>
           <div className="flex flex-wrap gap-1.5">

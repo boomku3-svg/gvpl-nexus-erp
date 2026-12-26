@@ -110,6 +110,14 @@ import {
   type Stage8DispatchMeta,
 } from '../lib/valveLifecycleEngine';
 import { printSsNameplateWeb } from '../lib/valveLifecyclePrint';
+import {
+  DEFAULT_SALES_GOV_META,
+  mergeSalesGovernanceMeta,
+  parseSalesGovernanceMeta,
+  resolveTransactionApproval,
+  stripSalesGovernanceMeta,
+  type SalesGovernanceMeta,
+} from '../lib/enterpriseUpgradeEngine';
 import { FIRESTORE_COLLECTIONS, type DispatchRecord, type PrcRecord, type PurchaseDocRecord, type SalesDocRecord } from '../types/erp';
 
 type SalesDocMode = 'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER';
@@ -449,6 +457,7 @@ export const SalesDocumentModal: React.FC<{
     canDeleteModule,
     financialYear,
     currentMember,
+    webAppSettings,
     saveRecord,
     notify,
   } = useErp();
@@ -494,6 +503,7 @@ export const SalesDocumentModal: React.FC<{
   const [customSpecNote, setCustomSpecNote] = useState('');
   const [clientSuppliedItems, setClientSuppliedItems] = useState('');
   const [qapMeta, setQapMeta] = useState<SalesQapMeta>({ ...EMPTY_SALES_QAP_META });
+  const [govMeta, setGovMeta] = useState<SalesGovernanceMeta>({ ...DEFAULT_SALES_GOV_META });
   const [qapGateModal, setQapGateModal] = useState<{
     gate: ComplianceGateResult;
     pendingAction: (overrideReason?: string) => Promise<void>;
@@ -543,9 +553,10 @@ export const SalesDocumentModal: React.FC<{
         specialReqs: parsedMeta.specialRequirements,
         customSpecNote: parsedMeta.customSpecNote,
         clientSuppliedItems: parsedMeta.clientSuppliedItems,
-        termsText: stripSalesOrderMeta(initial.termsAndConditions) || DEFAULT_GVPL_QUOTATION_TERMS,
+        termsText: stripSalesOrderMeta(stripSalesGovernanceMeta(initial.termsAndConditions)) || DEFAULT_GVPL_QUOTATION_TERMS,
         remark: stripSalesQapMeta(initial.remark || ''),
         qapMeta: parseSalesQapMeta(initial.remark),
+        govMeta: parseSalesGovernanceMeta(initial),
         lines: parseSalesLines(initial.itemsJson),
       };
     }
@@ -574,6 +585,7 @@ export const SalesDocumentModal: React.FC<{
       termsText: mode === 'QUOTATION' ? DEFAULT_GVPL_QUOTATION_TERMS : '',
       remark: '',
       qapMeta: { ...EMPTY_SALES_QAP_META },
+      govMeta: { ...DEFAULT_SALES_GOV_META, salesOrderRef: defaultDocNo },
       lines: [] as SalesLineItem[],
     };
   }, [initial, defaultDocNo, mode, currentMember]);
@@ -603,6 +615,7 @@ export const SalesDocumentModal: React.FC<{
     setTermsText(v.termsText);
     setRemark(v.remark);
     setQapMeta(v.qapMeta || { ...EMPTY_SALES_QAP_META });
+    setGovMeta(v.govMeta || { ...DEFAULT_SALES_GOV_META });
     setLines(v.lines);
   }, []);
 
@@ -799,7 +812,50 @@ export const SalesDocumentModal: React.FC<{
           : '[CREDIT HOLD — PENDING ADMIN APPROVAL]';
     const plainFinalRemark = [stripSalesQapMeta(remark.trim()), creditTag].filter(Boolean).join(' | ');
     const finalRemark = mergeSalesQapMeta(plainFinalRemark, qapMeta);
-    const finalStatus = breached && !(isAdmin && creditOverride) ? 'PENDING' : status;
+    const makerGate = resolveTransactionApproval({
+      strictMakerCheckerEnabled: webAppSettings.strictMakerCheckerEnabled,
+      operatorMode: webAppSettings.activeOperatorMode,
+      isAdmin,
+      actorName: currentMember?.displayName || 'GVPL User',
+      todayIso: todayIsoDate(),
+    });
+    const gatedByMaker = mode === 'SALES_ORDER' && !initial?.id && makerGate.approvalState === 'PENDING_APPROVAL';
+    const finalStatus =
+      (breached && !(isAdmin && creditOverride)) || gatedByMaker
+        ? 'PENDING'
+        : !initial?.id && mode === 'SALES_ORDER' && makerGate.approvalState === 'APPROVED' && status === 'PENDING'
+          ? 'APPROVED'
+          : status;
+    const nextGovMeta: SalesGovernanceMeta = {
+      ...govMeta,
+      isIbrOrder: govMeta.isIbrOrder || govMeta.subVoucherType === 'IBR_ORDER',
+      salesOrderRef: docNo.trim(),
+      approvalState:
+        finalStatus === 'APPROVED'
+          ? 'APPROVED'
+          : finalStatus === 'CANCELLED' || finalStatus === 'REGRETTED'
+            ? 'REJECTED'
+            : finalStatus === 'SHORT_CLOSED'
+              ? 'COMPLETED'
+              : 'PENDING_APPROVAL',
+      approvedBy:
+        finalStatus === 'APPROVED'
+          ? initial?.approvedBy || makerGate.approvedBy || currentMember?.displayName || ''
+          : initial?.approvedBy || '',
+      approvedAt:
+        finalStatus === 'APPROVED'
+          ? initial?.approvedDate || makerGate.approvedAt || todayIsoDate()
+          : initial?.approvedDate || '',
+    };
+    const termsWithOrderMeta = serializeTermsWithOrderMeta(termsText, {
+      ...currentOrderMeta,
+      estMinDays: feasibility.minTotalDays,
+      estMaxDays: feasibility.maxTotalDays,
+      estMinDate: feasibility.minDeliveryDate,
+      estMaxDate: feasibility.maxDeliveryDate,
+    });
+    const finalTermsWithGov =
+      mode === 'SALES_ORDER' ? mergeSalesGovernanceMeta(termsWithOrderMeta, nextGovMeta) : termsWithOrderMeta;
 
     const validation = validateSalesDocSave({
       doc: {
@@ -856,15 +912,9 @@ export const SalesDocumentModal: React.FC<{
           igstAmount: taxSummary.igstAmount,
           roundOffAmount: taxSummary.roundOffAmount,
           netAmount: taxSummary.netAmount,
-          termsAndConditions: serializeTermsWithOrderMeta(termsText, {
-            ...currentOrderMeta,
-            estMinDays: feasibility.minTotalDays,
-            estMaxDays: feasibility.maxTotalDays,
-            estMinDate: feasibility.minDeliveryDate,
-            estMaxDate: feasibility.maxDeliveryDate,
-          }),
-          approvedBy: initial?.approvedBy || '',
-          approvedDate: initial?.approvedDate || '',
+          termsAndConditions: finalTermsWithGov,
+          approvedBy: nextGovMeta.approvedBy,
+          approvedDate: nextGovMeta.approvedAt,
           createdByName: salesExecutive.trim() || currentMember?.displayName || '',
           updatedByName: currentMember?.displayName || salesExecutive.trim() || '',
           remark: finalRemark,
@@ -1102,6 +1152,79 @@ export const SalesDocumentModal: React.FC<{
             )}
             <Field label="Delivery / Valid Date" value={deliveryDate} onChange={setDeliveryDate} type="date" />
           </div>
+
+          {mode === 'SALES_ORDER' && (
+            <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-[var(--gvpl-text)]">
+                  SO Governance, Incoterms &amp; IBR Boiler Mandate
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer text-[var(--gvpl-accent)]">
+                  <input
+                    type="checkbox"
+                    checked={govMeta.isIbrOrder}
+                    onChange={(e) =>
+                      setGovMeta((prev) => ({
+                        ...prev,
+                        isIbrOrder: e.target.checked,
+                        subVoucherType: e.target.checked ? 'IBR_ORDER' : prev.subVoucherType === 'IBR_ORDER' ? 'DOMESTIC' : prev.subVoucherType,
+                      }))
+                    }
+                  />
+                  IBR Statutory Order (Enforce Form III-C + Boiler Inspector Witness)
+                </label>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <SelectField
+                  label="SO Voucher Type"
+                  value={govMeta.subVoucherType}
+                  onChange={(v) =>
+                    setGovMeta((prev) => ({
+                      ...prev,
+                      subVoucherType: v as SalesGovernanceMeta['subVoucherType'],
+                      isIbrOrder: v === 'IBR_ORDER' ? true : prev.isIbrOrder,
+                    }))
+                  }
+                  options={[
+                    { value: 'DOMESTIC', label: 'Domestic SO' },
+                    { value: 'EXPORT', label: 'Export SO' },
+                    { value: 'IBR_ORDER', label: 'IBR Statutory SO' },
+                  ]}
+                />
+                <SelectField
+                  label="Incoterms"
+                  value={govMeta.incoterms}
+                  onChange={(v) => setGovMeta((prev) => ({ ...prev, incoterms: v }))}
+                  options={[
+                    { value: 'EXW', label: 'EXW' },
+                    { value: 'FOR', label: 'FOR Works' },
+                    { value: 'FOB', label: 'FOB' },
+                    { value: 'CIF', label: 'CIF' },
+                    { value: 'DDP', label: 'DDP' },
+                  ]}
+                />
+                <Field
+                  label="Payment Terms"
+                  value={govMeta.paymentTerms}
+                  onChange={(v) => setGovMeta((prev) => ({ ...prev, paymentTerms: v }))}
+                  placeholder="30 Days Net"
+                />
+                <Field
+                  label="Ship Via"
+                  value={govMeta.shipVia}
+                  onChange={(v) => setGovMeta((prev) => ({ ...prev, shipVia: v }))}
+                  placeholder="Road / Sea"
+                />
+                <Field
+                  label="CPC / Project Code"
+                  value={govMeta.cpcCode}
+                  onChange={(v) => setGovMeta((prev) => ({ ...prev, cpcCode: v }))}
+                  mono
+                  placeholder="e.g. IBR-BLR-06"
+                />
+              </div>
+            </div>
+          )}
 
           {/* Line Items Table */}
           <div className="rounded-lg border border-[var(--gvpl-border)] overflow-hidden">

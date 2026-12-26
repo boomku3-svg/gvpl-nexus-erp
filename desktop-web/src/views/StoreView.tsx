@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightCircle,
   CheckCircle2,
@@ -68,6 +68,8 @@ import {
   StorePurchaseRequestModal,
 } from './StoreOtherModals';
 import { StorePhase4Tab } from './StorePhase4Tabs';
+import { SevenWarehouseLedgerPanel } from '../components/EnterpriseSopAndWarehouse';
+import { parseStoreWarehouseMeta } from '../lib/enterpriseUpgradeEngine';
 
 const Badge: React.FC<{ tone?: 'emerald' | 'amber' | 'rose' | 'blue' | 'slate'; children: React.ReactNode }> = ({
   tone = 'slate',
@@ -145,6 +147,8 @@ export const StoreView: React.FC = () => {
     notify,
     setDestination,
     setPurchaseSubSection,
+    setAgentDraftAction,
+    agentDraftAction,
     navigateToIbr,
   } = useErp();
 
@@ -181,7 +185,27 @@ export const StoreView: React.FC = () => {
   const [issueModalOpen, setIssueModalOpen] = useState(false);
   const [issueMode, setIssueMode] = useState<'RM_ISSUE' | 'TOOL_ISSUE'>('RM_ISSUE');
   const [issueForPrc, setIssueForPrc] = useState<PrcRecord | null>(null);
+  const [issuePrefillItemName, setIssuePrefillItemName] = useState<string | null>(null);
+  const [issuePrefillQty, setIssuePrefillQty] = useState<number | null>(null);
   const [returnTarget, setReturnTarget] = useState<StoreTxnRecord | null>(null);
+
+  useEffect(() => {
+    if (!agentDraftAction || agentDraftAction.type !== 'OPEN_STORE_ISSUE') return;
+    const p = agentDraftAction.payload || {};
+    const prcNoStr = typeof p.prcNo === 'string' ? p.prcNo : '';
+    const itemStr = typeof p.itemName === 'string' ? p.itemName : '';
+    const qtyNum = Number(p.qty || 0);
+    const matchedPrc = prcNoStr
+      ? allPrcOrders.find((o) => o.prcNo.trim().toLowerCase() === prcNoStr.trim().toLowerCase()) || null
+      : null;
+    setStoreSubSection('RM_ISSUE');
+    setIssueMode('RM_ISSUE');
+    setIssueForPrc(matchedPrc);
+    setIssuePrefillItemName(itemStr || null);
+    setIssuePrefillQty(qtyNum > 0 ? qtyNum : null);
+    setIssueModalOpen(true);
+    setAgentDraftAction(null);
+  }, [agentDraftAction, allPrcOrders, setAgentDraftAction, setStoreSubSection]);
 
   const [inspectTarget, setInspectTarget] = useState<StoreTxnRecord | null>(null);
   const [prModalOpen, setPrModalOpen] = useState(false);
@@ -466,6 +490,9 @@ export const StoreView: React.FC = () => {
           </button>
         )}
       </div>
+
+      {/* ======================== 0. 7-WAREHOUSE ENTERPRISE LEDGER ======================== */}
+      {storeSubSection === 'WAREHOUSE_LEDGER' && <SevenWarehouseLedgerPanel />}
 
       {/* ======================== 1. STORE LOCATION ======================== */}
       {storeSubSection === 'STORE_LOCATION' && (
@@ -865,6 +892,7 @@ export const StoreView: React.FC = () => {
                     )
                     .map((g, idx) => {
                       const lines = parseStoreLineItems(g);
+                      const whMeta = parseStoreWarehouseMeta(g);
                       return (
                         <tr key={g.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
                           <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
@@ -872,6 +900,12 @@ export const StoreView: React.FC = () => {
                             <div className="font-mono font-bold text-[var(--gvpl-accent)]">{g.docNo}</div>
                             <div className="text-[11px] text-[var(--gvpl-text-meta)]">
                               {g.txnDate} • {g.grnType || 'Purchase'}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap gap-1">
+                              <Badge tone={whMeta.warehouseBucket === 'QUARANTINE' ? 'amber' : 'emerald'}>
+                                {whMeta.warehouseBucket}
+                              </Badge>
+                              {whMeta.testCertNo && <Badge tone="blue">MTC: {whMeta.testCertNo}</Badge>}
                             </div>
                           </td>
                           <td className="px-3 py-2">
@@ -1044,6 +1078,8 @@ export const StoreView: React.FC = () => {
                   onClick={() => {
                     setIssueMode('RM_ISSUE');
                     setIssueForPrc(null);
+                    setIssuePrefillItemName(null);
+                    setIssuePrefillQty(null);
                     setIssueModalOpen(true);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
@@ -1124,12 +1160,20 @@ export const StoreView: React.FC = () => {
                       (t) =>
                         !q || `${t.docNo} ${t.prcNo} ${t.itemName} ${t.issuedTo} ${t.heatBatchNo}`.toLowerCase().includes(q)
                     )
-                    .map((t, idx) => (
+                    .map((t, idx) => {
+                      const whMeta = parseStoreWarehouseMeta(t);
+                      const isMrPending = t.status === 'PENDING' || Boolean(whMeta.mrNo && !whMeta.mivNo);
+                      return (
                       <tr key={t.id} className="border-t border-[var(--gvpl-border)] hover:bg-[var(--gvpl-bg)]/60">
                         <td className="px-3 py-2 text-center font-mono">{idx + 1}</td>
                         <td className="px-3 py-2">
                           <div className="font-mono font-bold text-[var(--gvpl-accent)]">{t.docNo}</div>
                           <div className="text-[11px] text-[var(--gvpl-text-meta)]">{t.txnDate}</div>
+                          <div className="mt-0.5 flex flex-wrap gap-1">
+                            {whMeta.mrNo && <Badge tone="amber">MR: {whMeta.mrNo}</Badge>}
+                            {whMeta.mivNo && <Badge tone="emerald">MIV: {whMeta.mivNo}</Badge>}
+                            <Badge tone="blue">{whMeta.receiverType || whMeta.warehouseBucket}</Badge>
+                          </div>
                         </td>
                         <td className="px-3 py-2">
                           <div className="font-semibold">{t.issuedTo || '-'}</div>
@@ -1144,7 +1188,7 @@ export const StoreView: React.FC = () => {
                         <td className="px-3 py-2 text-right font-mono font-bold">{Number(t.qty || 0).toFixed(3)}</td>
                         <td className="px-3 py-2 text-right font-mono text-emerald-600">{Number(t.returnQty || 0).toFixed(3)}</td>
                         <td className="px-3 py-2 text-center">
-                          <Badge tone={t.status === 'PENDING_RETURN' ? 'amber' : 'emerald'}>{t.status}</Badge>
+                          <Badge tone={t.status === 'PENDING_RETURN' || isMrPending ? 'amber' : 'emerald'}>{t.status}</Badge>
                         </td>
                         <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1">
@@ -1170,7 +1214,8 @@ export const StoreView: React.FC = () => {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                 </tbody>
               </table>
               {rmIssues.length === 0 && (
@@ -2143,7 +2188,18 @@ export const StoreView: React.FC = () => {
       <StoreLocationModal open={locModalOpen} editing={editingLoc} onClose={() => setLocModalOpen(false)} />
       <ItemHistoryModal item={historyItem} onClose={() => setHistoryItem(null)} />
       <StoreGrnFormModal open={grnModalOpen} editing={editingGrn} fromPo={grnFromPo} onClose={() => setGrnModalOpen(false)} />
-      <StoreIssueFormModal open={issueModalOpen} mode={issueMode} forPrc={issueForPrc} onClose={() => setIssueModalOpen(false)} />
+      <StoreIssueFormModal
+        open={issueModalOpen}
+        mode={issueMode}
+        forPrc={issueForPrc}
+        prefillItemName={issuePrefillItemName}
+        prefillQty={issuePrefillQty}
+        onClose={() => {
+          setIssueModalOpen(false);
+          setIssuePrefillItemName(null);
+          setIssuePrefillQty(null);
+        }}
+      />
       <StoreReturnModal target={returnTarget} onClose={() => setReturnTarget(null)} />
       <StoreInspectionModal target={inspectTarget} onClose={() => setInspectTarget(null)} />
       <StorePurchaseRequestModal open={prModalOpen} onClose={() => setPrModalOpen(false)} />

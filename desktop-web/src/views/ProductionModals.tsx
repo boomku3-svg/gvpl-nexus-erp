@@ -44,6 +44,13 @@ import {
   type OutsourceChallanRecord,
   type PrcRecord,
 } from '../types/erp';
+import {
+  DEFAULT_OUTSOURCE_SCO_META,
+  mergeOutsourceScoMeta,
+  parseOutsourceScoMeta,
+  resolveTransactionApproval,
+  stripOutsourceScoMeta,
+} from '../lib/enterpriseUpgradeEngine';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 
 // ---------------- 1. NEW / EDIT PRC MODAL ----------------
@@ -578,6 +585,9 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
     vendorRates,
     configMasters,
     financialYear,
+    webAppSettings,
+    currentMember,
+    user,
     saveRecord,
     navigateToMasterCreator,
     notify,
@@ -594,6 +604,15 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
   const [transportName, setTransportName] = useState('CHAUDHARY PARCEL');
   const [vehicleNo, setVehicleNo] = useState('');
   const [remark, setRemark] = useState('');
+  const [scoNo, setScoNo] = useState('');
+  const [dcNo, setDcNo] = useState('');
+  const [sacCode, setSacCode] = useState('998821');
+  const [gstPercent, setGstPercent] = useState('18');
+  const [conversionFactor, setConversionFactor] = useState('1');
+  const [salesOrderRef, setSalesOrderRef] = useState('');
+  const [mrpRef, setMrpRef] = useState('');
+  const [lotHeatNo, setLotHeatNo] = useState('');
+  const [includeCost, setIncludeCost] = useState(true);
   const [lines, setLines] = useState<ChallanDraftLine[]>([]);
   const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
   const initSessionRef = useRef<string | null>(null);
@@ -692,6 +711,8 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
   };
 
   const resetCleanOutsourceForm = useCallback(() => {
+    const parsedSco = editing ? parseOutsourceScoMeta(editing) : null;
+    const initChallanNo = editing?.challanNo || nextOutsourceChallanNumber(allOutsourceChallans, financialYear);
     const init = editing
       ? {
           challanNo: editing.challanNo,
@@ -700,7 +721,16 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
           vendorName: editing.vendorName || '',
           transportName: editing.transportName || 'CHAUDHARY PARCEL',
           vehicleNo: editing.vehicleNo || '',
-          remark: editing.remark || '',
+          remark: stripOutsourceScoMeta(editing.remark),
+          scoNo: parsedSco?.scoNo || editing.challanNo,
+          dcNo: parsedSco?.dcNo || editing.challanNo,
+          sacCode: parsedSco?.sacCode || '998821',
+          gstPercent: String(parsedSco?.gstPercent ?? 18),
+          conversionFactor: String(parsedSco?.conversionFactor ?? 1),
+          salesOrderRef: parsedSco?.salesOrderRef || '',
+          mrpRef: parsedSco?.mrpRef || '',
+          lotHeatNo: parsedSco?.lotHeatNo || editing.batchNo || '',
+          includeCost: parsedSco?.includeCost ?? true,
           lines: [
             {
               prcNo: editing.prcNo || '',
@@ -719,13 +749,22 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
           ],
         }
       : {
-          challanNo: nextOutsourceChallanNumber(allOutsourceChallans, financialYear),
+          challanNo: initChallanNo,
           challanDate: todayIsoDate(),
           deliveryDate: todayIsoDate(),
           vendorName: '',
           transportName: 'CHAUDHARY PARCEL',
           vehicleNo: '',
           remark: '',
+          scoNo: initChallanNo,
+          dcNo: initChallanNo,
+          sacCode: '998821',
+          gstPercent: '18',
+          conversionFactor: '1',
+          salesOrderRef: prefillPrc?.soNo || '',
+          mrpRef: '',
+          lotHeatNo: prefillPrc?.heatNo || prefillPrc?.batchNo || '',
+          includeCost: true,
           lines: [makeLineFromPrc(prefillPrc || null)],
         };
     setChallanNo(init.challanNo);
@@ -735,6 +774,15 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
     setTransportName(init.transportName);
     setVehicleNo(init.vehicleNo);
     setRemark(init.remark);
+    setScoNo(init.scoNo);
+    setDcNo(init.dcNo);
+    setSacCode(init.sacCode);
+    setGstPercent(init.gstPercent);
+    setConversionFactor(init.conversionFactor);
+    setSalesOrderRef(init.salesOrderRef);
+    setMrpRef(init.mrpRef);
+    setLotHeatNo(init.lotHeatNo);
+    setIncludeCost(init.includeCost);
     setLines(init.lines);
     setDraftRestoredAt(null);
     baselineRef.current = JSON.stringify(init);
@@ -819,6 +867,8 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
       excludeChallanId: editing?.id,
     });
     const contract = resolveVendorContractRate(vendorName, suggestedProcess, prc.productName, vendorRates);
+    if (prc.soNo && !salesOrderRef) setSalesOrderRef(prc.soNo);
+    if ((prc.heatNo || prc.batchNo) && !lotHeatNo) setLotHeatNo(prc.heatNo || prc.batchNo);
     updateLine(idx, {
       prcNo: prc.prcNo,
       productName: prc.productName,
@@ -895,6 +945,26 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
         const rej = editing ? editing.rejQty || 0 : 0;
         const wpRet = editing ? editing.wpReturnQty || 0 : 0;
         const pending = Math.max(0, Number((qtyNum - ok - rej - wpRet).toFixed(3)));
+        const existingSco = editing ? parseOutsourceScoMeta(editing) : DEFAULT_OUTSOURCE_SCO_META;
+        const appr = resolveTransactionApproval({
+          strictMakerCheckerEnabled: webAppSettings.strictMakerCheckerEnabled,
+          operatorMode: webAppSettings.activeOperatorMode,
+          actorName: currentMember?.displayName || user?.displayName || 'Outsource Desk',
+          nowStamp: new Date().toISOString().slice(0, 16),
+        });
+        const mergedScoRemark = mergeOutsourceScoMeta(remark.trim(), {
+          ...existingSco,
+          scoNo: scoNo.trim() || lineChallanNo,
+          dcNo: dcNo.trim() || lineChallanNo,
+          sacCode: sacCode.trim() || '998821',
+          gstPercent: Number(gstPercent) || 18,
+          conversionFactor: Number(conversionFactor) || 1,
+          includeCost,
+          salesOrderRef: salesOrderRef.trim(),
+          mrpRef: mrpRef.trim(),
+          lotHeatNo: lotHeatNo.trim() || ln.batchNo.trim(),
+          approvalState: pending <= 0 ? 'COMPLETED' : appr.approvalState,
+        });
 
         await saveRecord(
           FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
@@ -931,7 +1001,7 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
             transportName: transportName.trim(),
             vehicleNo: vehicleNo.trim(),
             status: pending <= 0 ? 'COMPLETED' : 'PENDING',
-            remark: remark.trim(),
+            remark: mergedScoRemark,
           },
           'Outsource',
           lineChallanNo
@@ -1125,6 +1195,26 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
             </div>
           );
         })}
+      </div>
+
+      <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-header)]/60 space-y-2">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--gvpl-text-sec)]">
+          Subcontract Order (SCO) &amp; Returnable DC Governance
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <Field label="SCO Ref No." value={scoNo} onChange={setScoNo} mono placeholder={challanNo} />
+          <Field label="Returnable DC No." value={dcNo} onChange={setDcNo} mono placeholder={challanNo} />
+          <Field label="SAC Code" value={sacCode} onChange={setSacCode} mono />
+          <Field label="GST %" value={gstPercent} onChange={setGstPercent} type="number" mono />
+          <Field label="Conversion Factor" value={conversionFactor} onChange={setConversionFactor} type="number" mono />
+          <Field label="Sales Order Ref" value={salesOrderRef} onChange={setSalesOrderRef} mono />
+          <Field label="MRP Run Ref" value={mrpRef} onChange={setMrpRef} mono />
+          <Field label="Lot / Heat No." value={lotHeatNo} onChange={setLotHeatNo} mono />
+        </div>
+        <label className="flex items-center gap-2 text-xs font-semibold text-[var(--gvpl-text)] cursor-pointer">
+          <input type="checkbox" checked={includeCost} onChange={(e) => setIncludeCost(e.target.checked)} />
+          <span>Include job-work conversion cost in WIP / SFG landed valuation</span>
+        </label>
       </div>
 
       <TextAreaField label="Challan Remark" value={remark} onChange={setRemark} rows={2} placeholder="Special jobwork instructions..." />

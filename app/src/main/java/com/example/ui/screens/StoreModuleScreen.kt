@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.EnterpriseEngines
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpDestination
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.IbrEngine
@@ -102,6 +103,11 @@ fun StoreModuleScreen(
     val canDeleteStore = remember(session) { viewModel.canCurrentUserDelete("Store") }
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
+    val pendingStoreIssueDraft by viewModel.pendingStoreIssueDraft.collectAsStateWithLifecycle()
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val valveSerials by viewModel.valveSerials.collectAsStateWithLifecycle()
+    val outsourceChallans by viewModel.outsourceChallans.collectAsStateWithLifecycle()
+    val financeVouchers by viewModel.financeVouchers.collectAsStateWithLifecycle()
     val gateAndAuditRecords by viewModel.gateAndAuditRecords.collectAsStateWithLifecycle()
     val windowMetaMap by viewModel.collectionWindowMeta.collectAsStateWithLifecycle()
 
@@ -147,6 +153,8 @@ fun StoreModuleScreen(
     var grnFromPo by remember { mutableStateOf<PurchaseDocRecord?>(null) }
     var showIssueMode by remember { mutableStateOf<String?>(null) }
     var issueForPrc by remember { mutableStateOf<PrcRecord?>(null) }
+    var issuePrefillItem by remember { mutableStateOf<String?>(null) }
+    var issuePrefillQty by remember { mutableStateOf<Double?>(null) }
     var returnTarget by remember { mutableStateOf<StoreTxnRecord?>(null) }
     var inspectTarget by remember { mutableStateOf<StoreTxnRecord?>(null) }
     var showPrDialog by remember { mutableStateOf(false) }
@@ -154,6 +162,16 @@ fun StoreModuleScreen(
     var simpleEntryType by remember { mutableStateOf<String?>(null) }
     var editingSimple by remember { mutableStateOf<StoreTxnRecord?>(null) }
     var thermalLabels by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
+
+    LaunchedEffect(pendingStoreIssueDraft) {
+        val draft = pendingStoreIssueDraft ?: return@LaunchedEffect
+        viewModel.consumePendingStoreIssueDraft()
+        section = "RM_SF_ISSUE"
+        issueForPrc = draft.prc
+        issuePrefillItem = draft.itemName
+        issuePrefillQty = draft.qty
+        showIssueMode = "RM_ISSUE"
+    }
 
     val clientForgingRows = remember(allTxns, allPrcs, dispatches, search) {
         EnterpriseEngines.computeClientForgingLedger(allTxns, allPrcs, dispatches).filter {
@@ -260,8 +278,8 @@ fun StoreModuleScreen(
                     when (section) {
                         "STORE_LOCATION" -> { editingLoc = null; showLocDialog = true }
                         "GRN" -> { editingGrn = null; grnFromPo = null; showGrnDialog = true }
-                        "RM_SF_ISSUE" -> { issueForPrc = null; showIssueMode = "RM_ISSUE" }
-                        "TOOL_ISSUE" -> { issueForPrc = null; showIssueMode = "TOOL_ISSUE" }
+                        "RM_SF_ISSUE" -> { issueForPrc = null; issuePrefillItem = null; issuePrefillQty = null; showIssueMode = "RM_ISSUE" }
+                        "TOOL_ISSUE" -> { issueForPrc = null; issuePrefillItem = null; issuePrefillQty = null; showIssueMode = "TOOL_ISSUE" }
                         "PURCHASE_REQUEST" -> showPrDialog = true
                         "MANUAL_REJECTION", "OUT_CHALLAN" -> { editingSimple = null; simpleEntryType = section }
                         "GATE_CONTROL", "PHYSICAL_AUDIT", "SCRAP_REGISTER" -> phase4AddTrigger++
@@ -554,10 +572,15 @@ fun StoreModuleScreen(
                     val list = grns.filter { if (grnSubTab == "PENDING") it.status == "PENDING" else it.status != "PENDING" }
                         .filter { search.isBlank() || it.docNo.contains(search, true) || it.itemName.contains(search, true) || it.partyName.contains(search, true) || it.heatBatchNo.contains(search, true) }
                     items(list, key = { it.id }) { g ->
+                        val whMeta = remember(g.id, g.lineItemsText, g.status) { EnterpriseUpgradeEngine.parseStoreWarehouseMeta(g) }
                         GvplCard(contentPadding = PaddingValues(14.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("${g.docNo} • ${g.txnDate}", style = MonoCodeStyle, color = GvplRoyalBlue)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("${g.docNo} • ${g.txnDate}", style = MonoCodeStyle, color = GvplRoyalBlue)
+                                        StatusBadge(whMeta.warehouseBucket.shortLabel, if (whMeta.warehouseBucket.name == "QUARANTINE") BadgeTone.WARNING else BadgeTone.SUCCESS)
+                                        if (whMeta.testCertNo.isNotBlank()) StatusBadge("MTC ${whMeta.testCertNo}", BadgeTone.INFO)
+                                    }
                                     Text(g.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                     Text("${g.partyName} • Batch: ${g.heatBatchNo.ifBlank { "-" }} • Qty: ${ErpFormatters.qty(g.qty)} ${g.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                 }
@@ -663,7 +686,7 @@ fun StoreModuleScreen(
                                 }
                                 if (canWriteStore) {
                                     Button(
-                                        onClick = { issueForPrc = prc; showIssueMode = "RM_ISSUE" },
+                                        onClick = { issueForPrc = prc; issuePrefillItem = null; issuePrefillQty = null; showIssueMode = "RM_ISSUE" },
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) { Text("Issue RM") }
                                 }
@@ -926,6 +949,21 @@ fun StoreModuleScreen(
                 }
             }
 
+            "WAREHOUSE_LEDGER" -> {
+                item {
+                    EnterpriseWarehouseLedgerSection(
+                        items = itemsList,
+                        storeTxns = allTxns,
+                        prcs = allPrcs,
+                        outsourceChallans = outsourceChallans,
+                        valveSerials = valveSerials,
+                        financeVouchers = financeVouchers,
+                        company = company,
+                        searchQuery = search
+                    )
+                }
+            }
+
             "GATE_CONTROL", "PHYSICAL_AUDIT", "SCRAP_REGISTER" -> {
                 item {
                     StorePhase4Section(
@@ -984,6 +1022,11 @@ fun StoreModuleScreen(
             purchaseDocs = allPurchaseDocs,
             txns = allTxns,
             configMasters = configMasters,
+            fy = selectedFy,
+            autoGenDocNumbers = appSettings.autoGenerateDocNumbers,
+            strictMakerChecker = appSettings.strictMakerCheckerEnabled,
+            operatorMode = appSettings.activeOperatorMode,
+            actorName = session.member?.displayName ?: "Storekeeper",
             onQuickAddItem = { viewModel.saveItem(it) },
             onQuickAddParty = { viewModel.saveParty(it) },
             onQuickAddConfig = { viewModel.saveConfigMaster(it) },
@@ -1008,15 +1051,23 @@ fun StoreModuleScreen(
             bomDefinitions = bomDefinitions,
             parties = parties,
             configMasters = configMasters,
+            prefillItemName = issuePrefillItem,
+            prefillQty = issuePrefillQty,
+            fy = selectedFy,
+            strictMakerChecker = appSettings.strictMakerCheckerEnabled,
+            operatorMode = appSettings.activeOperatorMode,
+            actorName = session.member?.displayName ?: "Storekeeper",
             onQuickAddItem = { viewModel.saveItem(it) },
             onQuickAddParty = { viewModel.saveParty(it) },
             onQuickAddConfig = { viewModel.saveConfigMaster(it) },
             onNavigateToCreator = { label, dest, sub ->
                 showIssueMode = null
+                issuePrefillItem = null
+                issuePrefillQty = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = section)
             },
-            onDismiss = { showIssueMode = null },
-            onSave = { viewModel.saveStoreTxn(it); showIssueMode = null }
+            onDismiss = { showIssueMode = null; issuePrefillItem = null; issuePrefillQty = null },
+            onSave = { viewModel.saveStoreTxn(it); showIssueMode = null; issuePrefillItem = null; issuePrefillQty = null }
         )
     }
     returnTarget?.let { target ->
@@ -1036,7 +1087,7 @@ fun StoreModuleScreen(
             company = company,
             isAdmin = session.isAdmin,
             onDismiss = { inspectTarget = null },
-            onComplete = { ok, rej, rk, rem, miss, scr, dt, loc, andPrintTag, adminOverride ->
+            onComplete = { ok, rej, rk, rem, miss, scr, dt, loc, andPrintTag, adminOverride, updatedLinesText ->
                 viewModel.completeStoreInspection(
                     txn = target,
                     acceptedQty = ok,
@@ -1047,7 +1098,8 @@ fun StoreModuleScreen(
                     scrapQty = scr,
                     transDate = dt,
                     location = loc,
-                    adminOverride = adminOverride
+                    adminOverride = adminOverride,
+                    lineItemsText = updatedLinesText
                 )
                 if (andPrintTag) {
                     val printRec = target.copy(
@@ -1143,6 +1195,7 @@ private fun StoreTxnSummaryCard(
     onDelete: (() -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
+    val txnWh = remember(txn.id, txn.lineItemsText, txn.status) { EnterpriseUpgradeEngine.parseStoreWarehouseMeta(txn) }
     GvplCard(contentPadding = PaddingValues(14.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -1157,6 +1210,8 @@ private fun StoreTxnSummaryCard(
                             else -> BadgeTone.INFO
                         }
                     )
+                    if (txnWh.mrNo.isNotBlank()) StatusBadge("MR", BadgeTone.WARNING)
+                    else if (txnWh.mivNo.isNotBlank()) StatusBadge("MIV", BadgeTone.INFO)
                 }
                 Text(txn.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
             }

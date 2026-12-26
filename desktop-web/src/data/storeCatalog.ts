@@ -16,7 +16,8 @@ export type StoreSection =
   | 'CLIENT_FORGING'
   | 'GATE_CONTROL'
   | 'PHYSICAL_AUDIT'
-  | 'SCRAP_REGISTER';
+  | 'SCRAP_REGISTER'
+  | 'WAREHOUSE_LEDGER';
 
 export interface StoreSectionDef {
   id: StoreSection;
@@ -27,6 +28,7 @@ export interface StoreSectionDef {
 export const STORE_SECTIONS: StoreSectionDef[] = [
   { id: 'STORE_LOCATION', label: 'Store Location', shortLabel: 'Store Location' },
   { id: 'STOCK_REGISTER', label: 'Stock Register', shortLabel: 'Stock Register' },
+  { id: 'WAREHOUSE_LEDGER', label: '7-Warehouse Ledger', shortLabel: '7-Warehouse' },
   { id: 'GRN', label: 'GRN', shortLabel: 'GRN' },
   { id: 'RM_ISSUE', label: 'RM/SF Issue', shortLabel: 'RM/SF Issue' },
   { id: 'TOOL_ISSUE', label: 'Tool Issue', shortLabel: 'Tool Issue' },
@@ -97,9 +99,14 @@ export interface ItemHistoryRow {
 }
 
 export function parseStoreLineItems(txn: StoreTxnRecord): StoreLineItem[] {
-  if (txn.lineItemsText && txn.lineItemsText.trim().startsWith('[')) {
+  const cleanLineItemsText = (txn.lineItemsText || '')
+    .split(/\r?\n/)
+    .filter((l) => !l.trim().startsWith('@WH::'))
+    .join('\n')
+    .trim();
+  if (cleanLineItemsText.startsWith('[')) {
     try {
-      const parsed = JSON.parse(txn.lineItemsText);
+      const parsed = JSON.parse(cleanLineItemsText);
       if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed.map((raw, idx) => ({
           id: String(raw.id || `sln_${idx + 1}`),
@@ -355,6 +362,7 @@ export function computeBatchStockForItem(
       return;
     }
     if (t.txnType === 'RM_ISSUE' || t.txnType === 'TOOL_ISSUE') {
+      if (statusUpper === 'PENDING' || statusUpper === 'PENDING_APPROVAL' || statusUpper === 'REJECTED' || statusUpper === 'CANCELLED') return;
       const lines = parseStoreLineItems(t);
       let remainingReturn = Number(t.returnQty || 0);
       lines.forEach((ln) => {
@@ -486,6 +494,7 @@ export function computeItemHistoryLedger(
       return;
     }
     if (t.txnType === 'RM_ISSUE' || t.txnType === 'TOOL_ISSUE') {
+      if (statusUpper === 'PENDING' || statusUpper === 'PENDING_APPROVAL' || statusUpper === 'REJECTED' || statusUpper === 'CANCELLED') return;
       const lines = parseStoreLineItems(t);
       let remainingReturn = Number(t.returnQty || 0);
       lines.forEach((ln, idx) => {

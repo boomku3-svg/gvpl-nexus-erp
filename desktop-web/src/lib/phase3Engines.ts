@@ -31,6 +31,7 @@ export interface BomLine {
   unitCost: number;
   stageUsed: string;
   remark: string;
+  childBomId?: string;
 }
 
 export interface BomExplosionRow {
@@ -673,6 +674,7 @@ export function parseBomLines(json?: string): BomLine[] {
         unitCost: Number(o?.unitCost || 0) || 0,
         stageUsed: String(o?.stageUsed || 'Cutting'),
         remark: String(o?.remark || ''),
+        childBomId: o?.childBomId ? String(o.childBomId) : '',
       }))
       .filter((l) => l.partName.trim().length > 0);
   } catch {
@@ -713,8 +715,14 @@ export function explodeBomForPrc(bom: BomDefinitionRecord, prcQty: number, items
 
 export function parseExportCrates(json?: string): ExportCrateLine[] {
   if (!json) return [];
+  const cleanJson = json
+    .split(/\r?\n/)
+    .filter((l) => !l.trim().startsWith('@INVGOV::'))
+    .join('\n')
+    .trim();
+  if (!cleanJson) return [];
   try {
-    const arr = JSON.parse(json);
+    const arr = JSON.parse(cleanJson);
     if (!Array.isArray(arr)) return [];
     return arr.map((o, idx) => ({
       crateNo: String(o?.crateNo || `CRATE-${idx + 1}`),

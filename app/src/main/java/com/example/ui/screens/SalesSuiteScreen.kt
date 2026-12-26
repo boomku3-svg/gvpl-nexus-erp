@@ -47,8 +47,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ApprovalStateValues
 import com.example.data.CompanyInfo
 import com.example.data.DispatchRecord
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.GvplSalesCatalog
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.IbrEngine
@@ -123,6 +125,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
     val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
     val allBoms by viewModel.bomDefinitions.collectAsStateWithLifecycle()
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     var crmAddTrigger by remember { mutableStateOf(0) }
 
     val fyShort = remember(selectedFy) { selectedFy.takeLast(5).ifBlank { "26-27" } }
@@ -702,7 +705,19 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (canModify && so.status == "PENDING") {
                                             Button(
-                                                onClick = { viewModel.saveSalesDoc(so.copy(status = "APPROVED", approvedBy = actorName, approvedDate = GvplSalesCatalog.todayIso())) },
+                                                onClick = {
+                                                    val today = GvplSalesCatalog.todayIso()
+                                                    val gov = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(so)
+                                                    val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
+                                                        so.termsAndConditions,
+                                                        gov.copy(
+                                                            approvalState = ApprovalStateValues.APPROVED,
+                                                            approvedBy = actorName,
+                                                            approvedAt = today
+                                                        )
+                                                    )
+                                                    viewModel.saveSalesDoc(so.copy(status = "APPROVED", approvedBy = actorName, approvedDate = today, termsAndConditions = nextTerms))
+                                                },
                                                 colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
                                                 modifier = Modifier.testTag("so_approve_$idx")
                                             ) { Text("Approve") }
@@ -731,7 +746,15 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                                     confirmLabel = "Yes, Short Close",
                                                     cancelLabel = "No, Cancel",
                                                     tone = com.example.viewmodel.ConfirmTone.DANGER,
-                                                    onConfirm = { viewModel.saveSalesDoc(so.copy(status = "SHORT_CLOSED")) }
+                                                    onConfirm = {
+                                                        val gov = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(so)
+                                                        val orderQty = GvplSalesCatalog.parseSalesLines(so.itemsJson).sumOf { it.qty }
+                                                        val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
+                                                            so.termsAndConditions,
+                                                            gov.copy(closeShortQty = maxOf(gov.closeShortQty, orderQty))
+                                                        )
+                                                        viewModel.saveSalesDoc(so.copy(status = "SHORT_CLOSED", termsAndConditions = nextTerms))
+                                                    }
                                                 )
                                             }) {
                                                 Text("Short Close")
@@ -1229,6 +1252,9 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             allFinanceVouchers = allFinanceVouchers,
             allDispatches = dispPool,
             isAdmin = isAdmin,
+            strictMakerCheckerEnabled = appSettings.strictMakerCheckerEnabled,
+            operatorMode = appSettings.activeOperatorMode,
+            actorName = actorName,
             fyShort = fyShort,
             onSaveConfig = viewModel::saveConfigMaster,
             onSaveItem = viewModel::saveItem,

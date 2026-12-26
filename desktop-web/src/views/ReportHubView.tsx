@@ -36,6 +36,8 @@ import { sharedWebObservability } from '../lib/observability';
 import { openOfficialReportPrint } from '../lib/reportPrintTemplates';
 import { exportToCsv } from '../lib/csv';
 import { computePrcJobCosting, type PrcJobCostRow } from '../lib/enterpriseEngines';
+import { build360TraceabilityDossier } from '../lib/serialSf7AndTraceEngine';
+import { print360TraceabilityDossier } from '../lib/enterprisePrintDossiers';
 import { DataGrid, KpiCard, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 
@@ -135,6 +137,10 @@ export const ReportHubView: React.FC = () => {
     allSalesDocs,
     allMachineDowntime,
     allFinanceVouchers,
+    allValveSerials,
+    qaComplianceRecords,
+    ibrMtcs,
+    ibrLogs,
     configMasters,
     permissionTargetKey,
     setPermissionTargetKey,
@@ -153,7 +159,43 @@ export const ReportHubView: React.FC = () => {
     [accessibleModules]
   );
 
-  const [hubMode, setHubMode] = useState<'REGISTERS' | 'COSTING'>('REGISTERS');
+  const [hubMode, setHubMode] = useState<'REGISTERS' | 'COSTING' | 'TRACE360'>('REGISTERS');
+  const [traceQuery, setTraceQuery] = useState('');
+  const traceDossier = useMemo(
+    () =>
+      build360TraceabilityDossier({
+        rawQuery: traceQuery,
+        salesDocs: allSalesDocs,
+        purchaseDocs: allPurchaseDocs,
+        storeTxns: allStoreTxns,
+        prcOrders: allPrcOrders,
+        processLogs: allProcessLogs,
+        outsourceChallans: allOutsourceChallans,
+        qcRecords: allQcRecords,
+        qaComplianceRecords,
+        valveSerials: allValveSerials,
+        dispatchRecords: allDispatchRecords,
+        financeVouchers: allFinanceVouchers,
+        ibrMtcs,
+        ibrLogs,
+      }),
+    [
+      traceQuery,
+      allSalesDocs,
+      allPurchaseDocs,
+      allStoreTxns,
+      allPrcOrders,
+      allProcessLogs,
+      allOutsourceChallans,
+      allQcRecords,
+      qaComplianceRecords,
+      allValveSerials,
+      allDispatchRecords,
+      allFinanceVouchers,
+      ibrMtcs,
+      ibrLogs,
+    ]
+  );
   const [selectedReportKey, setSelectedReportKey] = useState<string>(
     allAccessibleReports[0]?.key || 'rpt:purchase:enquiry_register'
   );
@@ -557,10 +599,145 @@ export const ReportHubView: React.FC = () => {
           >
             PRC Job Costing &amp; Profit Margin ({prcCostRows.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setHubMode('TRACE360')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
+              hubMode === 'TRACE360' ? 'bg-[var(--gvpl-accent)] text-white' : 'text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-text)]'
+            }`}
+          >
+            360 Traceability
+          </button>
         </div>
       </div>
 
-      {hubMode === 'COSTING' ? (
+      {hubMode === 'TRACE360' ? (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--gvpl-text)]">360 End-to-End Traceability Explorer</h3>
+                <p className="text-[11px] text-[var(--gvpl-text-sec)]">
+                  Search any Valve Serial No., Heat No., Sales Order, PRC, GRN, or Invoice No. to trace the full lifecycle.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={traceDossier.matchedType === 'NONE'}
+                onClick={() => print360TraceabilityDossier(traceDossier, companyInfo)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--gvpl-accent)] text-white disabled:opacity-40"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print Dossier PDF
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[240px]">
+                <Search className="w-4 h-4 text-[var(--gvpl-text-meta)] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={traceQuery}
+                  onChange={(e) => setTraceQuery(e.target.value)}
+                  placeholder="Enter Serial, Heat No., SO, PRC, GRN, or Invoice..."
+                  className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
+                />
+              </div>
+              <StatusBadge label={`MATCH: ${traceDossier.matchedType}`} />
+            </div>
+            <div className="text-xs font-semibold text-[var(--gvpl-text-sec)]">{traceDossier.headline}</div>
+          </div>
+
+          {traceDossier.matchedType !== 'NONE' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">1. Sales Order &amp; Customer</h4>
+                  <StatusBadge label={traceDossier.salesSection.isIbr ? 'IBR ORDER' : 'STD'} />
+                </div>
+                {traceDossier.salesSection.salesOrders.length === 0 ? (
+                  <p className="text-xs text-[var(--gvpl-text-meta)]">No linked Sales Orders.</p>
+                ) : (
+                  traceDossier.salesSection.salesOrders.map((so) => (
+                    <div key={so.id} className="text-xs border-b border-[var(--gvpl-border)] pb-1.5 last:border-b-0">
+                      <span className="font-mono font-bold">{so.docNo}</span> | {so.customerName} | Date: {so.docDate} | {so.status}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2">
+                <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">2. Procurement, GRN, Heat &amp; IBR MTC</h4>
+                <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+                  Heats: {traceDossier.procurementAndRawSection.heatNumbers.join(', ') || '-'}
+                </div>
+                <div className="text-xs space-y-1">
+                  {traceDossier.procurementAndRawSection.purchaseDocs.map((po) => (
+                    <div key={po.id}><span className="font-mono font-bold">{po.docNo}</span> ({po.docType}) | {po.supplierName}</div>
+                  ))}
+                  {traceDossier.procurementAndRawSection.storeTxns.map((tx) => (
+                    <div key={tx.id}><span className="font-mono font-bold">{tx.docNo}</span> ({tx.txnType}) | {tx.itemName} | {tx.qty} {tx.uom}</div>
+                  ))}
+                  {traceDossier.procurementAndRawSection.ibrMtcs.map((m) => (
+                    <div key={m.id}>MTC: <span className="font-mono font-bold">{m.mtcNo}</span> | Heat: {m.heatNo}</div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2">
+                <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">3. Subcontracting &amp; Job-Work DCs ({traceDossier.subcontractSection.dcCount})</h4>
+                {traceDossier.subcontractSection.challans.length === 0 ? (
+                  <p className="text-xs text-[var(--gvpl-text-meta)]">No linked Subcontract Challans.</p>
+                ) : (
+                  traceDossier.subcontractSection.challans.map((ch) => (
+                    <div key={ch.id} className="text-xs border-b border-[var(--gvpl-border)] pb-1 last:border-b-0">
+                      <span className="font-mono font-bold">{ch.challanNo}</span> | {ch.vendorName} | {ch.processName} | {ch.status}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2">
+                <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">4. Manufacturing, PRC, QC &amp; TPI</h4>
+                <div className="text-xs space-y-1">
+                  {traceDossier.manufacturingAndQaSection.prcs.map((p) => (
+                    <div key={p.id}><span className="font-mono font-bold">{p.prcNo}</span> | {p.itemName} | Qty: {p.qty} | {p.status}</div>
+                  ))}
+                  {traceDossier.manufacturingAndQaSection.qcRecords.map((q) => (
+                    <div key={q.id}><span className="font-mono font-bold">{q.reportNo}</span> ({q.category}) | {q.result}</div>
+                  ))}
+                  {traceDossier.manufacturingAndQaSection.tpiRecords.map((r) => (
+                    <div key={r.id}><span className="font-mono font-bold">{r.docNo}</span> ({r.recordType}) | {r.status}</div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2 lg:col-span-2">
+                <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">5. FG Serials, Dispatch &amp; Tax Invoices</h4>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
+                  <div>
+                    <div className="font-bold text-[var(--gvpl-text-meta)] mb-1">Serials ({traceDossier.fgAndDispatchSection.serials.length})</div>
+                    {traceDossier.fgAndDispatchSection.serials.map((s) => (
+                      <div key={s.id} className="font-mono">{s.serialNo} | {s.hydroResult}/{s.finalResult}</div>
+                    ))}
+                  </div>
+                  <div>
+                    <div className="font-bold text-[var(--gvpl-text-meta)] mb-1">Dispatches ({traceDossier.fgAndDispatchSection.dispatches.length})</div>
+                    {traceDossier.fgAndDispatchSection.dispatches.map((d) => (
+                      <div key={d.id} className="font-mono">{d.dispatchNo} | {d.customerName}</div>
+                    ))}
+                  </div>
+                  <div>
+                    <div className="font-bold text-[var(--gvpl-text-meta)] mb-1">Invoices ({traceDossier.fgAndDispatchSection.invoices.length})</div>
+                    {traceDossier.fgAndDispatchSection.invoices.map((v) => (
+                      <div key={v.id} className="font-mono">{v.voucherNo} | INR {Number(v.netAmount || 0).toLocaleString('en-IN')}</div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : hubMode === 'COSTING' ? (
         <div className="space-y-4">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5">

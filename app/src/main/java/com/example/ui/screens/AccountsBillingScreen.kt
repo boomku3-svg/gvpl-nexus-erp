@@ -55,13 +55,25 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.filled.Verified
 import com.example.data.AccountsGstCapabilities
 import com.example.data.AccountsGstValidation
+import com.example.data.AppSettingsState
+import com.example.data.ApprovalStateValues
 import com.example.data.EnterpriseEngines
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpValidation
 import com.example.data.FinanceVoucherRecord
 import com.example.data.GvplSalesCatalog
 import com.example.data.PartyRecord
+import com.example.data.SalesDocRecord
+import com.example.data.ValveSerialRecord
+import com.example.data.WarehouseBucket
+import com.example.services.EnterprisePrintDossiers
 import com.example.services.ShareAndLabelService
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
@@ -93,6 +105,9 @@ fun AccountsBillingScreen(viewModel: ErpViewModel) {
     val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
     val parties by viewModel.parties.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
+    val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
+    val allValveSerials by viewModel.allValveSerials.collectAsStateWithLifecycle()
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val fy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
@@ -312,12 +327,21 @@ fun AccountsBillingScreen(viewModel: ErpViewModel) {
 
                     items(salesInvoices, key = { it.id }) { inv ->
                         val party = parties.firstOrNull { it.companyName.equals(inv.partyName, true) }
+                        val invGov = EnterpriseUpgradeEngine.parseInvoiceGovernanceMeta(inv)
+                        val pickedObjs = if (invGov.pickedSerials.isNotEmpty()) {
+                            allValveSerials.filter { it.serialNo in invGov.pickedSerials }
+                        } else emptyList()
+                        val serialBadge = if (invGov.pickedSerials.isNotEmpty()) "${invGov.pickedSerials.size} Serial(s) | ${invGov.approvalState}" else invGov.approvalState
                         VoucherCard(
                             voucher = inv,
                             subtitle = "DC: ${inv.refDocNo.ifBlank { "-" }} | SO: ${inv.soOrPoNo.ifBlank { "-" }} | E-Way: ${inv.ewayBillNo.ifBlank { "Pending" }}",
-                            matchBadge = null,
+                            matchBadge = serialBadge,
+                            matchPositive = invGov.approvalState != ApprovalStateValues.PENDING_APPROVAL && invGov.approvalState != ApprovalStateValues.REJECTED,
                             caps = caps,
                             onPrint = { ShareAndLabelService.printGstTaxInvoicePdf(context, company, inv, party) },
+                            onPrintGatePass = if (pickedObjs.isNotEmpty()) {
+                                { EnterprisePrintDossiers.printTaxInvoiceWithPickedSerials(context, inv, pickedObjs, company) }
+                            } else null,
                             onEdit = { editTarget = inv },
                             onSettle = { settleTarget = inv },
                             onCancel = { cancelTarget = inv },
@@ -631,6 +655,7 @@ fun AccountsBillingScreen(viewModel: ErpViewModel) {
 
     if (showCreateDialog != null || editTarget != null) {
         val editing = editTarget
+        val actorName = session.member?.displayName?.ifBlank { "Accounts" } ?: "Accounts"
         CreateVoucherDialog(
             initialType = editing?.voucherType ?: showCreateDialog ?: "SALES_INVOICE",
             existingVoucher = editing,
@@ -638,6 +663,10 @@ fun AccountsBillingScreen(viewModel: ErpViewModel) {
             existingVouchers = allVouchers,
             purchaseDocs = purchaseDocs,
             storeTxns = storeTxns,
+            salesDocs = allSalesDocs,
+            valveSerials = allValveSerials,
+            appSettings = appSettings,
+            actorName = actorName,
             companyGstin = company.gstin,
             parties = parties,
             isAdmin = caps.isAdmin,
@@ -645,8 +674,16 @@ fun AccountsBillingScreen(viewModel: ErpViewModel) {
                 showCreateDialog = null
                 editTarget = null
             },
-            onSave = { rec, overrideReason ->
+            onSave = { rec, overrideReason, pickedSerials ->
                 viewModel.saveFinanceVoucher(rec, overrideReason)
+                if (rec.voucherType == "SALES_INVOICE" && pickedSerials.isNotEmpty()) {
+                    viewModel.syncDispatchedSerialsForInvoice(
+                        invoiceNo = rec.voucherNo,
+                        dcNo = rec.refDocNo,
+                        soNo = rec.soOrPoNo,
+                        pickedSerialNos = pickedSerials
+                    )
+                }
                 showCreateDialog = null
                 editTarget = null
             }
@@ -742,6 +779,7 @@ private fun VoucherCard(
     caps: AccountsGstCapabilities,
     matchPositive: Boolean = true,
     onPrint: () -> Unit,
+    onPrintGatePass: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onSettle: (() -> Unit)?,
     onCancel: () -> Unit,
@@ -840,6 +878,11 @@ private fun VoucherCard(
                     }
                 }
                 IconButton(onClick = onPrint) { Icon(Icons.Default.Print, contentDescription = "Print Tax Invoice PDF") }
+                if (onPrintGatePass != null) {
+                    IconButton(onClick = onPrintGatePass, modifier = Modifier.testTag("gate_pass_print_${voucher.id}")) {
+                        Icon(Icons.Default.Verified, contentDescription = "Print Gate Pass with Picked Serials", tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 IconButton(onClick = onWhatsApp) { Icon(Icons.Default.Share, contentDescription = "Share via WhatsApp") }
                 IconButton(onClick = onEmail) { Icon(Icons.Default.Email, contentDescription = "Share via Email") }
                 if (canDelete) {
@@ -896,6 +939,7 @@ private fun VoucherReasonDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CreateVoucherDialog(
     initialType: String,
@@ -904,16 +948,23 @@ private fun CreateVoucherDialog(
     existingVouchers: List<FinanceVoucherRecord>,
     purchaseDocs: List<com.example.data.PurchaseDocRecord>,
     storeTxns: List<com.example.data.StoreTxnRecord>,
+    salesDocs: List<SalesDocRecord>,
+    valveSerials: List<ValveSerialRecord>,
+    appSettings: AppSettingsState,
+    actorName: String,
     companyGstin: String,
     parties: List<PartyRecord>,
     isAdmin: Boolean,
     onDismiss: () -> Unit,
-    onSave: (FinanceVoucherRecord, String) -> Unit
+    onSave: (FinanceVoucherRecord, String, List<String>) -> Unit
 ) {
     val isEdit = existingVoucher != null
     val today = remember { GvplSalesCatalog.todayIso() }
     val existingLines = remember(existingVoucher) {
         existingVoucher?.let { EnterpriseEngines.parseVoucherLines(it.itemsJson) } ?: emptyList()
+    }
+    val existingInvGov = remember(existingVoucher) {
+        existingVoucher?.let { EnterpriseUpgradeEngine.parseInvoiceGovernanceMeta(it) }
     }
     val initParty = remember(existingVoucher, parties) {
         existingVoucher?.let { v -> parties.firstOrNull { it.companyName.equals(v.partyName, true) } } ?: parties.firstOrNull()
@@ -935,6 +986,15 @@ private fun CreateVoucherDialog(
     var partyGstin by remember { mutableStateOf(existingVoucher?.partyGstin ?: initParty?.gstin ?: "") }
     var refDocNo by remember { mutableStateOf(existingVoucher?.refDocNo ?: "") }
     var soOrPoNo by remember { mutableStateOf(existingVoucher?.soOrPoNo ?: "") }
+    var invoicePrefix by remember {
+        mutableStateOf(
+            existingInvGov?.invoicePrefix?.ifBlank { appSettings.defaultInvoicePrefix }
+                ?: appSettings.defaultInvoicePrefix.ifBlank { "GVPL/INV/" }
+        )
+    }
+    var pickedSerials by remember {
+        mutableStateOf(existingInvGov?.pickedSerials?.toSet() ?: emptySet())
+    }
     var itemDesc by remember { mutableStateOf(existingLines.firstOrNull()?.itemName ?: "Industrial Valve Supply") }
     var hsnCode by remember { mutableStateOf(existingLines.firstOrNull()?.hsnCode ?: "84818030") }
     var qtyStr by remember { mutableStateOf(existingLines.firstOrNull()?.qty?.toString() ?: "10") }
@@ -959,6 +1019,19 @@ private fun CreateVoucherDialog(
     var remark by remember { mutableStateOf(existingVoucher?.remark ?: "") }
     var overrideReason by remember { mutableStateOf("") }
     var errorList by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    val openSalesOrders = remember(salesDocs) {
+        salesDocs.filter { it.docType == "SALES_ORDER" && it.status != "CANCELLED" && it.status != "REGRETTED" }
+            .sortedByDescending { it.docDate }
+    }
+    val fgSerialCandidates = remember(valveSerials, soOrPoNo, pickedSerials) {
+        valveSerials.filter { s ->
+            val sf7 = EnterpriseUpgradeEngine.inferSf7FromSerial(s)
+            val alreadyPicked = s.serialNo in pickedSerials
+            val matchesSo = soOrPoNo.isBlank() || s.soNo.equals(soOrPoNo.trim(), true) || sf7.salesOrderRef.equals(soOrPoNo.trim(), true)
+            alreadyPicked || (matchesSo && sf7.warehouse == WarehouseBucket.FG && s.finalResult == "PASS")
+        }
+    }
 
     val matchedParty = remember(parties, partyName) {
         parties.firstOrNull { it.companyName.equals(partyName.trim(), true) }
@@ -1027,6 +1100,51 @@ private fun CreateVoucherDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                if (voucherType == "SALES_INVOICE") {
+                    Text("Invoice Series Prefix", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("GVPL/INV/", "EXP/", "GST/", "IBR/").forEach { p ->
+                            FilterChip(
+                                selected = invoicePrefix == p,
+                                onClick = { invoicePrefix = p },
+                                label = { Text(p) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = invoicePrefix,
+                        onValueChange = { invoicePrefix = it.uppercase() },
+                        label = { Text("Custom Invoice Prefix") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("voucher_inv_prefix")
+                    )
+                    if (openSalesOrders.isNotEmpty()) {
+                        Text("Prefill from Sales Order", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            openSalesOrders.take(10).forEach { so ->
+                                FilterChip(
+                                    selected = soOrPoNo.equals(so.docNo, true),
+                                    onClick = {
+                                        soOrPoNo = so.docNo
+                                        partyName = so.customerName
+                                        parties.firstOrNull { it.companyName.equals(so.customerName, true) }?.let { found ->
+                                            partyGstin = found.gstin
+                                        }
+                                        val firstLine = GvplSalesCatalog.parseSalesLines(so.itemsJson).firstOrNull()
+                                        if (firstLine != null) {
+                                            itemDesc = firstLine.itemName
+                                            hsnCode = firstLine.hsnCode.ifBlank { hsnCode }
+                                            qtyStr = firstLine.qty.toString()
+                                            rateStr = firstLine.price.toString()
+                                            gstPctStr = firstLine.gstPercent.toString()
+                                        }
+                                    },
+                                    label = { Text("${so.docNo} (${so.customerName.take(12)})") }
+                                )
+                            }
+                        }
+                    }
+                }
                 if (voucherType in listOf("SALES_INVOICE", "PURCHASE_BILL", "CREDIT_NOTE", "DEBIT_NOTE")) {
                     OutlinedTextField(value = itemDesc, onValueChange = { itemDesc = it }, label = { Text("Item Description") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1050,6 +1168,49 @@ private fun CreateVoucherDialog(
                         OutlinedTextField(value = paymentRef, onValueChange = { paymentRef = it }, label = { Text("UTR / Cheque Ref") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
                 }
+                if (voucherType == "SALES_INVOICE") {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "Pick Partial FG Serials (${pickedSerials.size} selected)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (fgSerialCandidates.isEmpty()) {
+                                Text(
+                                    "No FG PASS serials found for ${soOrPoNo.ifBlank { "this order" }}. You can still save by quantity.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalGvplTheme.current.textMeta
+                                )
+                            } else {
+                                fgSerialCandidates.take(24).forEach { s ->
+                                    val checked = s.serialNo in pickedSerials
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { isChecked ->
+                                                val next = if (isChecked) pickedSerials + s.serialNo else pickedSerials - s.serialNo
+                                                pickedSerials = next
+                                                if (next.isNotEmpty()) qtyStr = next.size.toString()
+                                            }
+                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${s.serialNo} | ${s.productName}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                            Text("Heat: ${s.bodyHeatNo.ifBlank { "-" }} | MTC: ${s.mtcNo.ifBlank { "-" }}", style = MaterialTheme.typography.labelSmall, color = LocalGvplTheme.current.textMeta)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(value = remark, onValueChange = { remark = it }, label = { Text("Remarks") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (isAdmin && (isLockedExisting || voucherType == "PURCHASE_BILL")) {
                     OutlinedTextField(
@@ -1065,10 +1226,15 @@ private fun CreateVoucherDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val vNo = existingVoucher?.voucherNo?.ifBlank { AccountsGstValidation.nextVoucherDocNo(voucherType, fy, existingVouchers) }
+                    val rawNo = existingVoucher?.voucherNo?.ifBlank { AccountsGstValidation.nextVoucherDocNo(voucherType, fy, existingVouchers) }
                         ?: AccountsGstValidation.nextVoucherDocNo(voucherType, fy, existingVouchers)
+                    val vNo = if (!isEdit && voucherType == "SALES_INVOICE" && invoicePrefix.isNotBlank()) {
+                        val seqPart = rawNo.substringAfterLast('/')
+                        "${invoicePrefix.trimEnd('/')}/$fy/$seqPart"
+                    } else rawNo
                     val isDirectPay = voucherType in listOf("RECEIPT", "PAYMENT")
-                    val qty = if (isDirectPay) 1.0 else (qtyStr.toDoubleOrNull() ?: 0.0)
+                    val effectivePicked = if (voucherType == "SALES_INVOICE") pickedSerials.toList().sorted() else emptyList()
+                    val qty = if (isDirectPay) 1.0 else if (effectivePicked.isNotEmpty()) effectivePicked.size.toDouble() else (qtyStr.toDoubleOrNull() ?: 0.0)
                     val rate = rateStr.toDoubleOrNull() ?: 0.0
                     val gstPct = if (isDirectPay) 0.0 else (gstPctStr.toDoubleOrNull() ?: -1.0)
                     val tdsPct = if (isDirectPay) 0.0 else (tdsPctStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
@@ -1087,6 +1253,26 @@ private fun CreateVoucherDialog(
                     )
                     val line = EnterpriseEngines.VoucherLineItem(itemDesc.trim(), hsnCode.trim(), "NOS", qty, rate, if (gstPct >= 0.0) gstPct else 0.0)
                     val paidAmt = if (isDirectPay) totals.netAmount else (existingVoucher?.paidAmount ?: 0.0)
+                    val appr = EnterpriseUpgradeEngine.resolveTransactionApproval(
+                        strictMakerCheckerEnabled = appSettings.strictMakerCheckerEnabled,
+                        operatorMode = appSettings.activeOperatorMode,
+                        actorName = actorName,
+                        nowStamp = today
+                    )
+                    val mergedPackingJson = if (voucherType == "SALES_INVOICE") {
+                        val baseMeta = existingInvGov ?: com.example.data.InvoiceGovernanceMeta()
+                        EnterpriseUpgradeEngine.mergeInvoiceGovernanceMeta(
+                            existingVoucher?.packingCratesJson.orEmpty(),
+                            baseMeta.copy(
+                                pickedSerials = effectivePicked,
+                                invoicePrefix = invoicePrefix.trim().ifBlank { "GVPL/INV/" },
+                                salesOrderRef = soOrPoNo.trim(),
+                                approvalState = if (isEdit && existingInvGov?.approvalState == ApprovalStateValues.APPROVED) ApprovalStateValues.APPROVED else appr.approvalState,
+                                approvedBy = appr.approvedBy,
+                                approvedAt = appr.approvedAt
+                            )
+                        )
+                    } else existingVoucher?.packingCratesJson.orEmpty()
                     val candidate = FinanceVoucherRecord(
                         id = existingVoucher?.id ?: "",
                         voucherType = voucherType,
@@ -1102,6 +1288,7 @@ private fun CreateVoucherDialog(
                         ewayBillNo = ewayNo.trim(),
                         vehicleNo = vehicleNo.trim(),
                         itemsJson = if (isDirectPay) "[]" else EnterpriseEngines.serializeVoucherLines(listOf(line)),
+                        packingCratesJson = mergedPackingJson,
                         subTotal = totals.subTotal,
                         cgstAmount = totals.cgstAmount,
                         sgstAmount = totals.sgstAmount,
@@ -1136,7 +1323,7 @@ private fun CreateVoucherDialog(
                         errorList = check.hardErrors
                     } else {
                         errorList = emptyList()
-                        onSave(candidate, overrideReason.trim())
+                        onSave(candidate, overrideReason.trim(), effectivePicked)
                     }
                 },
                 modifier = Modifier.testTag("save_voucher_confirm_btn")

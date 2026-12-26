@@ -29,7 +29,10 @@ import {
   stripSerialAssemblyMeta,
 } from '../lib/valveLifecycleEngine';
 import { buildQualityRbacCapabilities, validateValveSerialRecord } from '../lib/qualityValidation';
-import { FIRESTORE_COLLECTIONS, type ValveSerialRecord } from '../types/erp';
+import { inferSf7FromSerial } from '../lib/enterpriseUpgradeEngine';
+import { printApi598AndHeatCorrelation, printSf7JobCardDossier } from '../lib/enterprisePrintDossiers';
+import { Sf7BatchHeatmapModal } from './EnterpriseSubcontractAndSf7';
+import { FIRESTORE_COLLECTIONS, type PrcRecord, type ValveSerialRecord } from '../types/erp';
 
 const MTC_GRADES = [
   'ASTM A105',
@@ -81,6 +84,7 @@ export const ValveSerialMtcTab: React.FC = () => {
   const [editing, setEditing] = useState<ValveSerialRecord | null>(null);
   const [editErr, setEditErr] = useState<string | null>(null);
   const [labelPayloads, setLabelPayloads] = useState<ThermalLabelPayload[]>([]);
+  const [sf7ModalData, setSf7ModalData] = useState<{ prc: PrcRecord; serials: ValveSerialRecord[] } | null>(null);
 
   // Generator form state
   const [selectedPrcId, setSelectedPrcId] = useState('');
@@ -328,6 +332,76 @@ export const ValveSerialMtcTab: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      onClick={() =>
+                        setSf7ModalData({
+                          prc:
+                            linkedPrc ||
+                            ({
+                              id: first.prcNo || 'prc_fallback',
+                              prcNo: prcNo,
+                              prcDate: first.mtcDate,
+                              soNo: first.soNo,
+                              soDate: '',
+                              customerName: first.customerName,
+                              productName: first.productName,
+                              valveCategory: first.valveType,
+                              mfgRoute: 'REGULAR',
+                              prcType: 'REGULAR',
+                              batchNo: first.bodyHeatNo,
+                              heatNo: first.bodyHeatNo,
+                              qty: batch.length,
+                              completedQty: passedInBatch,
+                              rejectedQty: 0,
+                              pendingQcQty: 0,
+                              currentStage: 'Assembly',
+                              status: 'IN_PROGRESS',
+                              targetDate: '',
+                              requiredMaterialsJson: '',
+                              processRouteJson: '',
+                              remark: '',
+                            } as PrcRecord),
+                          serials: batch,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-600 text-white"
+                      title="7-Bit Binary SF-Code Heatmap & Stage Advancement"
+                    >
+                      SF7 Heatmap / Advance
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        printSf7JobCardDossier(
+                          linkedPrc ||
+                            ({
+                              id: first.prcNo,
+                              prcNo,
+                              prcDate: first.mtcDate,
+                              soNo: first.soNo,
+                              customerName: first.customerName,
+                              productName: first.productName,
+                              valveCategory: first.valveType,
+                              qty: batch.length,
+                              heatNo: first.bodyHeatNo,
+                              batchNo: first.bodyHeatNo,
+                            } as PrcRecord),
+                          batch,
+                          companyInfo
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> SF7 Card
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => printApi598AndHeatCorrelation(batch, qcRecords, companyInfo, prcNo)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> API 598 Chart
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         const linkedDispatch = dispatchRecords.find(
                           (d) =>
@@ -351,6 +425,7 @@ export const ValveSerialMtcTab: React.FC = () => {
                     <thead>
                       <tr className="border-b border-[var(--gvpl-border)] bg-[var(--gvpl-surface-soft)] text-left text-[11px] text-[var(--gvpl-text-sec)]">
                         <th className="px-3 py-2">Valve Serial No</th>
+                        <th className="px-3 py-2">SF-Code / WH</th>
                         <th className="px-3 py-2">Body / Bonnet / Trim Heat</th>
                         <th className="px-3 py-2">API 598 Shell / Seat / Air</th>
                         <th className="px-3 py-2">NDT</th>
@@ -360,9 +435,19 @@ export const ValveSerialMtcTab: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {batch.map((s) => (
+                      {batch.map((s) => {
+                        const sf7 = inferSf7FromSerial(s);
+                        return (
                         <tr key={s.id} className="border-b border-[var(--gvpl-border)]/60 hover:bg-[var(--gvpl-surface-soft)]/50">
                           <td className="px-3 py-2 font-mono font-bold text-[var(--gvpl-text)]">{s.serialNo}</td>
+                          <td className="px-3 py-2">
+                            <div className="flex items-center gap-1">
+                              <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]">
+                                {sf7.sfCode}
+                              </span>
+                              <StatusBadge label={sf7.warehouse} />
+                            </div>
+                          </td>
                           <td className="px-3 py-2 font-mono text-[var(--gvpl-text-sec)]">
                             {s.bodyHeatNo || '-'} / {s.bonnetHeatNo || '-'} / {s.trimHeatNo || '-'}
                           </td>
@@ -428,7 +513,8 @@ export const ValveSerialMtcTab: React.FC = () => {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                      );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -647,6 +733,12 @@ export const ValveSerialMtcTab: React.FC = () => {
         labels={labelPayloads}
         defaultSize="100x50"
         onClose={() => setLabelPayloads([])}
+      />
+      <Sf7BatchHeatmapModal
+        open={sf7ModalData !== null}
+        prc={sf7ModalData?.prc || null}
+        serials={sf7ModalData?.serials || []}
+        onClose={() => setSf7ModalData(null)}
       />
     </div>
   );

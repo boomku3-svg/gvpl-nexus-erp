@@ -49,6 +49,16 @@ import {
   voucherLockReason,
 } from '../lib/accountsGstValidation';
 import { printGstTaxInvoiceWeb } from '../lib/thermalLabelsAndMtcPrint';
+import { printTaxInvoiceWithPickedSerials } from '../lib/enterprisePrintDossiers';
+import {
+  inferSf7FromSerial,
+  mergeInvoiceGovernanceMeta,
+  mergeSf7Meta,
+  parseInvoiceGovernanceMeta,
+  resolveTransactionApproval,
+  type InvoiceGovernanceMeta,
+} from '../lib/enterpriseUpgradeEngine';
+import { parseSalesLines } from '../lib/salesHelpers';
 import { Modal } from '../components/UiPrimitives';
 import { ExportInvoicesTab, FactoryExpensesTab, MiracleSyncHubSection } from './AccountsPhase3Tabs';
 import { EInvoiceTab, OrderJobCostingTab, PdcBankReconTab, TdsTcsTab } from './AccountsPhase4Tabs';
@@ -91,8 +101,11 @@ export const AccountsBillingView: React.FC = () => {
     items,
     configMasters,
     salesDocs,
+    allValveSerials,
     companyInfo,
     financialYear,
+    webAppSettings,
+    currentMember,
     isAdmin,
     canWriteModule,
     canModifyModule,
@@ -156,6 +169,8 @@ export const AccountsBillingView: React.FC = () => {
   const [paymentMode, setPaymentMode] = useState('NEFT / RTGS');
   const [paymentRef, setPaymentRef] = useState('');
   const [remark, setRemark] = useState('');
+  const [invoicePrefix, setInvoicePrefix] = useState(webAppSettings.defaultInvoicePrefix || 'GVPL/INV/');
+  const [pickedSerials, setPickedSerials] = useState<string[]>([]);
   const [overrideReason, setOverrideReason] = useState('');
   const [formErrors, setFormErrors] = useState<string[]>([]);
   const [formWarnings, setFormWarnings] = useState<string[]>([]);
@@ -186,7 +201,9 @@ export const AccountsBillingView: React.FC = () => {
     paymentMode: 'NEFT / RTGS',
     paymentRef: '',
     remark: '',
-  }), []);
+    invoicePrefix: webAppSettings.defaultInvoicePrefix || 'GVPL/INV/',
+    pickedSerials: [] as string[],
+  }), [webAppSettings.defaultInvoicePrefix]);
 
   const applyVoucherSnapshot = useCallback((v: ReturnType<typeof buildCleanVoucherSnapshot>) => {
     setVoucherDate(v.voucherDate || todayIso());
@@ -210,7 +227,9 @@ export const AccountsBillingView: React.FC = () => {
     setPaymentMode(v.paymentMode);
     setPaymentRef(v.paymentRef);
     setRemark(v.remark);
-  }, []);
+    setInvoicePrefix(v.invoicePrefix || webAppSettings.defaultInvoicePrefix || 'GVPL/INV/');
+    setPickedSerials(Array.isArray(v.pickedSerials) ? v.pickedSerials : []);
+  }, [webAppSettings.defaultInvoicePrefix]);
 
   const openVoucherModal = useCallback((type: FinanceVoucherRecord['voucherType']) => {
     if (!caps.canWrite && !caps.isAdmin) {
@@ -287,8 +306,11 @@ export const AccountsBillingView: React.FC = () => {
     setPaymentMode(v.paymentMode || 'NEFT / RTGS');
     setPaymentRef(v.paymentRef || '');
     setRemark(v.remark || '');
+    const invGov = parseInvoiceGovernanceMeta(v);
+    setInvoicePrefix(invGov.invoicePrefix || webAppSettings.defaultInvoicePrefix || 'GVPL/INV/');
+    setPickedSerials(invGov.pickedSerials);
     setModalType(v.voucherType);
-  }, [caps, notify]);
+  }, [caps, notify, webAppSettings.defaultInvoicePrefix]);
 
   const voucherDraftSnapshot = useMemo(
     () => ({
@@ -313,6 +335,8 @@ export const AccountsBillingView: React.FC = () => {
       paymentMode,
       paymentRef,
       remark,
+      invoicePrefix,
+      pickedSerials,
     }),
     [
       voucherDate,
@@ -336,8 +360,53 @@ export const AccountsBillingView: React.FC = () => {
       paymentMode,
       paymentRef,
       remark,
+      invoicePrefix,
+      pickedSerials,
     ]
   );
+
+  const eligibleFgSerials = useMemo(() => {
+    if (modalType !== 'SALES_INVOICE') return [];
+    const targetSo = soOrPoNo.trim().toUpperCase();
+    return allValveSerials.filter((s) => {
+      const sf7 = inferSf7FromSerial(s);
+      const alreadyPicked = pickedSerials.includes(s.serialNo);
+      const isFgReady = sf7.warehouse === 'FG' && s.finalResult === 'PASS';
+      if (!isFgReady && !alreadyPicked) return false;
+      if (!targetSo) return true;
+      const sSo = (s.soNo || sf7.salesOrderRef || '').trim().toUpperCase();
+      return !sSo || sSo === targetSo || alreadyPicked;
+    });
+  }, [modalType, allValveSerials, pickedSerials, soOrPoNo]);
+
+  const handleTogglePickedSerial = (serialNo: string) => {
+    setPickedSerials((prev) => {
+      const next = prev.includes(serialNo) ? prev.filter((x) => x !== serialNo) : [...prev, serialNo];
+      if (next.length > 0) {
+        setQty(String(next.length));
+      }
+      return next;
+    });
+  };
+
+  const handlePrefillFromSo = (soNoVal: string) => {
+    setSoOrPoNo(soNoVal);
+    const matchedSo = salesDocs.find((d) => d.docType === 'SALES_ORDER' && d.docNo === soNoVal);
+    if (!matchedSo) return;
+    setPartyName(matchedSo.customerName || '');
+    setPartyGstin(matchedSo.customerGstin || '');
+    const lines = parseSalesLines(matchedSo.itemsJson);
+    if (lines[0]) {
+      setItemDesc(lines[0].itemName || 'Industrial Valves Supply');
+      setHsnCode(lines[0].hsnCode || '84818030');
+      setRate(String(lines[0].price || 0));
+      setGstPct(String(lines[0].gstPercent || 18));
+      const totalOrdered = lines.reduce((sum, ln) => sum + Number(ln.qty || 0), 0);
+      if (pickedSerials.length === 0 && totalOrdered > 0) {
+        setQty(String(totalOrdered));
+      }
+    }
+  };
 
   useDraftAutoSave({
     open: modalType !== null && !editingVoucher,
@@ -556,9 +625,27 @@ export const AccountsBillingView: React.FC = () => {
 
     const cleanDate = normalizeIsoDate(voucherDate || todayIso());
     const cleanDue = dueDate ? normalizeIsoDate(dueDate) : '';
-    const vNo = isEdit ? editingVoucher!.voucherNo : nextVoucherDocNo(modalType, financialYear, allFinanceVouchers);
+    const cleanPrefix = (invoicePrefix || webAppSettings.defaultInvoicePrefix || 'GVPL/INV/').trim();
+    const fyShort = (financialYear || '26-27').replace(/^20/, '').replace(/-20/, '-');
+    const customPrefixHead = cleanPrefix.endsWith('/') ? `${cleanPrefix}${fyShort}/` : `${cleanPrefix}/${fyShort}/`;
+    const customSeq = allFinanceVouchers.reduce((mx, v) => {
+      const vn = String(v.voucherNo || '').trim();
+      if (!vn.toUpperCase().startsWith(customPrefixHead.toUpperCase())) return mx;
+      const tail = Number(vn.slice(customPrefixHead.length));
+      return Number.isFinite(tail) && tail > mx ? tail : mx;
+    }, 0);
+    const vNo = isEdit
+      ? editingVoucher!.voucherNo
+      : modalType === 'SALES_INVOICE' && cleanPrefix
+        ? `${customPrefixHead}${String(customSeq + 1).padStart(3, '0')}`
+        : nextVoucherDocNo(modalType, financialYear, allFinanceVouchers);
     const isDirectPay = modalType === 'RECEIPT' || modalType === 'PAYMENT';
-    const qVal = isDirectPay ? 1 : Number(qty || 0);
+    const qVal =
+      modalType === 'SALES_INVOICE' && pickedSerials.length > 0
+        ? pickedSerials.length
+        : isDirectPay
+          ? 1
+          : Number(qty || 0);
     const rVal = Number(rate || 0);
     const gVal = isDirectPay ? 0 : Number(gstPct || 0);
     const frVal = isDirectPay ? 0 : Number(freightAmt || 0);
@@ -592,6 +679,35 @@ export const AccountsBillingView: React.FC = () => {
             ? 'PARTIAL'
             : 'UNPAID';
 
+    const makerGate = resolveTransactionApproval({
+      strictMakerCheckerEnabled: webAppSettings.strictMakerCheckerEnabled,
+      operatorMode: webAppSettings.activeOperatorMode,
+      isAdmin,
+      actorName: currentMember?.displayName || 'GVPL User',
+      todayIso: todayIso(),
+    });
+    const prevInvGov = editingVoucher
+      ? parseInvoiceGovernanceMeta(editingVoucher)
+      : parseInvoiceGovernanceMeta({ packingCratesJson: '', soOrPoNo: soOrPoNo.trim(), status: nextStatus });
+    const nextInvGov: InvoiceGovernanceMeta = {
+      ...prevInvGov,
+      pickedSerials: modalType === 'SALES_INVOICE' ? pickedSerials : prevInvGov.pickedSerials,
+      invoicePrefix: modalType === 'SALES_INVOICE' ? cleanPrefix : prevInvGov.invoicePrefix,
+      salesOrderRef: soOrPoNo.trim() || prevInvGov.salesOrderRef,
+      approvalState:
+        isEdit && prevInvGov.approvalState === 'APPROVED'
+          ? 'APPROVED'
+          : makerGate.approvalState,
+      approvedBy:
+        isEdit && prevInvGov.approvalState === 'APPROVED'
+          ? prevInvGov.approvedBy
+          : makerGate.approvedBy,
+      approvedAt:
+        isEdit && prevInvGov.approvalState === 'APPROVED'
+          ? prevInvGov.approvedAt
+          : makerGate.approvedAt,
+    };
+
     const payload: Omit<FinanceVoucherRecord, 'id' | 'memberUids' | 'createdBy'> = {
       voucherType: modalType,
       voucherNo: vNo,
@@ -623,6 +739,7 @@ export const AccountsBillingView: React.FC = () => {
       balanceAmount: bal,
       paymentMode: paymentMode.trim(),
       paymentRef: paymentRef.trim(),
+      packingCratesJson: mergeInvoiceGovernanceMeta(editingVoucher?.packingCratesJson || '', nextInvGov),
       status: nextStatus,
       remark: remark.trim(),
       irnNo: isEdit ? editingVoucher!.irnNo || '' : '',
@@ -658,6 +775,33 @@ export const AccountsBillingView: React.FC = () => {
         vNo
       );
       if (!savedId) return;
+      if (modalType === 'SALES_INVOICE' && pickedSerials.length > 0) {
+        for (const sNo of pickedSerials) {
+          const ser = allValveSerials.find((x) => x.serialNo === sNo);
+          if (!ser || !ser.id) continue;
+          const prevSf7 = inferSf7FromSerial(ser);
+          const { id: _sid, memberUids: _sm, createdBy: _sc, ...serRest } = ser as typeof ser & {
+            createdAt?: unknown;
+            updatedAt?: unknown;
+          };
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.VALVE_SERIALS,
+            ser.id,
+            {
+              ...serRest,
+              invoiceNo: vNo,
+              dcNo: refDocNo.trim() || ser.dcNo,
+              remark: mergeSf7Meta(ser.remark || '', {
+                ...prevSf7,
+                warehouse: 'DISPATCHED',
+                salesOrderRef: soOrPoNo.trim() || prevSf7.salesOrderRef,
+              }),
+            },
+            'Dispatch Serial Sync',
+            sNo
+          ).catch(() => {});
+        }
+      }
       if (isEdit && overrideReason.trim()) {
         await logAdminAudit('Accounts & Billing', 'UPDATE', vNo, `Admin override edit: ${overrideReason.trim()}`);
       } else if (!isEdit && modalType === 'PURCHASE_BILL' && overrideReason.trim()) {
@@ -1015,6 +1159,7 @@ export const AccountsBillingView: React.FC = () => {
                           <button onClick={() => openReopenDialog(inv)} title="Admin Reopen" className="p-1.5 rounded bg-indigo-50 text-indigo-700"><RotateCcw className="w-3.5 h-3.5 inline" /></button>
                         )}
                         <button onClick={() => printGstTaxInvoiceWeb(companyInfo, inv, p)} title="Print Tax Invoice" className="p-1.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200"><Printer className="w-3.5 h-3.5 inline" /></button>
+                        <button onClick={() => printTaxInvoiceWithPickedSerials(inv, allValveSerials, companyInfo)} title="Print Tax Invoice + Picked Serials / Gate Pass" className="p-1.5 rounded bg-indigo-50 text-indigo-700 hover:bg-indigo-100"><ReceiptText className="w-3.5 h-3.5 inline" /></button>
                         <button
                           onClick={() => openWhatsAppShare(p?.whatsapp || p?.mobile, `GVPL Tax Invoice ${inv.voucherNo} (${inv.voucherDate})\nParty: ${inv.partyName}\nTotal: INR ${fmt(inv.netAmount)}\nBalance Due: INR ${fmt(inv.balanceAmount)}\nDue: ${inv.dueDate}`)}
                           title="Share WhatsApp"
@@ -1420,9 +1565,102 @@ export const AccountsBillingView: React.FC = () => {
             </div>
             <div>
               <label className="font-semibold">{modalType === 'PURCHASE_BILL' ? 'PO No (3-Way Match) *' : 'Ref SO / PO No'}</label>
-              <input value={soOrPoNo} onChange={(e) => setSoOrPoNo(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              {modalType === 'SALES_INVOICE' ? (
+                <select
+                  value={soOrPoNo}
+                  onChange={(e) => handlePrefillFromSo(e.target.value)}
+                  className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="">-- Select SO / Manual --</option>
+                  {salesDocs
+                    .filter((d) => d.docType === 'SALES_ORDER' && d.status !== 'CANCELLED')
+                    .map((so) => (
+                      <option key={so.id} value={so.docNo}>
+                        {so.docNo} — {so.customerName}
+                      </option>
+                    ))}
+                </select>
+              ) : (
+                <input value={soOrPoNo} onChange={(e) => setSoOrPoNo(e.target.value)} className="w-full mt-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              )}
             </div>
           </div>
+
+          {modalType === 'SALES_INVOICE' && (
+            <div className="p-2.5 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/50 dark:bg-blue-950/20 space-y-2">
+              {!editingVoucher && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="font-semibold">Invoice Series Prefix</label>
+                    <select
+                      value={['GVPL/INV/', 'GVPL/EXP/', 'GVPL/OS/'].includes(invoicePrefix) ? invoicePrefix : 'CUSTOM'}
+                      onChange={(e) => {
+                        if (e.target.value !== 'CUSTOM') setInvoicePrefix(e.target.value);
+                      }}
+                      className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      <option value="GVPL/INV/">GVPL/INV/ (Domestic)</option>
+                      <option value="GVPL/EXP/">GVPL/EXP/ (Export)</option>
+                      <option value="GVPL/OS/">GVPL/OS/ (Other)</option>
+                      <option value="CUSTOM">Custom Prefix</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold">Prefix Text</label>
+                    <input
+                      value={invoicePrefix}
+                      onChange={(e) => setInvoicePrefix(e.target.value.toUpperCase())}
+                      className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="font-bold text-slate-700 dark:text-slate-200">
+                    Pick Partial FG Serials ({pickedSerials.length} Selected / {eligibleFgSerials.length} Ready in FG)
+                  </span>
+                  {pickedSerials.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPickedSerials([])}
+                      className="text-[11px] font-semibold text-rose-600 hover:underline"
+                    >
+                      Clear Selection
+                    </button>
+                  )}
+                </div>
+                {eligibleFgSerials.length === 0 ? (
+                  <div className="text-[11px] text-slate-500">
+                    No FG-passed valve serials waiting for dispatch (manual partial qty allowed).
+                  </div>
+                ) : (
+                  <div className="max-h-28 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-1">
+                    {eligibleFgSerials.map((s) => {
+                      const checked = pickedSerials.includes(s.serialNo);
+                      return (
+                        <label
+                          key={s.id || s.serialNo}
+                          className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] cursor-pointer ${
+                            checked
+                              ? 'bg-blue-600 text-white border-blue-600 font-semibold'
+                              : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => handleTogglePickedSerial(s.serialNo)}
+                          />
+                          <span className="font-mono truncate">{s.serialNo}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {modalType !== 'RECEIPT' && modalType !== 'PAYMENT' ? (
             <>

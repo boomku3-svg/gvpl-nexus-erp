@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +42,7 @@ import com.example.data.PartyRecord
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
 import com.example.data.PurchaseValidation
+import com.example.data.StoreTxnRecord
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpFormatters
@@ -54,6 +57,7 @@ fun PurchaseIndentDialog(
     initial: PurchaseDocRecord,
     itemsList: List<ItemRecord>,
     existingDocs: List<PurchaseDocRecord> = emptyList(),
+    storeTxns: List<StoreTxnRecord> = emptyList(),
     companyGstin: String = "",
     isAdmin: Boolean = false,
     actorName: String = "GVPL",
@@ -81,6 +85,7 @@ fun PurchaseIndentDialog(
     var remark by remember { mutableStateOf(initial.remark) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
 
     ErpFormDialog(
         title = if (initial.id.isBlank()) "Add Purchase Indent" else "Edit Indent — ${initial.docNo}",
@@ -197,6 +202,25 @@ fun PurchaseIndentDialog(
             }
         }
         ErpTextField(remark, { remark = it }, "Requisition Remark", singleLine = false, minLines = 2)
+        if (itemName.isNotBlank()) {
+            OutlinedButton(
+                onClick = { showHistoryDialog = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Default.History, contentDescription = "View PO and GRN details", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("View PO / GRN Details")
+            }
+        }
+    }
+
+    if (showHistoryDialog) {
+        PrHistoryIntelligenceDialog(
+            itemName = itemName.trim(),
+            purchaseDocs = existingDocs,
+            storeTxns = storeTxns,
+            onDismiss = { showHistoryDialog = false }
+        )
     }
 
     quickTarget?.let { target ->

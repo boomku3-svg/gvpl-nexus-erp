@@ -32,12 +32,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.ApprovalStateValues
 import com.example.data.BomDefinitionRecord
 import com.example.data.CompanyInfo
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpDestination
 import com.example.data.ErpValidation
+import com.example.data.StoreWarehouseMeta
+import com.example.data.WarehouseBucket
 import com.example.data.GvplPurchaseCatalog
 import com.example.data.IbrEngine
 import com.example.data.ItemRecord
@@ -161,6 +165,11 @@ fun StoreGrnDialog(
     purchaseDocs: List<PurchaseDocRecord> = emptyList(),
     txns: List<StoreTxnRecord> = emptyList(),
     configMasters: List<ConfigMasterRecord> = emptyList(),
+    fy: String = "26-27",
+    autoGenDocNumbers: Boolean = true,
+    strictMakerChecker: Boolean = false,
+    operatorMode: String = "APPROVER",
+    actorName: String = "Storekeeper",
     onQuickAddItem: (ItemRecord) -> Unit = {},
     onQuickAddParty: (PartyRecord) -> Unit = {},
     onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
@@ -168,7 +177,10 @@ fun StoreGrnDialog(
     onDismiss: () -> Unit,
     onSave: (StoreTxnRecord) -> Unit
 ) {
-    val initialDraftLines = remember(editing, fromPo) {
+    val existingWhMeta = remember(editing) {
+        editing?.let { EnterpriseUpgradeEngine.parseStoreWarehouseMeta(it) } ?: StoreWarehouseMeta()
+    }
+    val initialDraftLines = remember(editing, fromPo, autoGenDocNumbers) {
         when {
             editing != null -> {
                 val parsed = StoreCatalog.parseStoreLineItems(editing)
@@ -212,6 +224,7 @@ fun StoreGrnDialog(
                             uom = pl.uom.ifBlank { "NOS" },
                             qtyText = if (pend > 0.0) pend.toString() else "",
                             rateText = if (pl.rate > 0.0) pl.rate.toString() else "",
+                            heatBatchNo = if (autoGenDocNumbers) EnterpriseUpgradeEngine.generateLotHeatNumber("HT", txns.size + idx) else "",
                             rack = "RM A-1"
                         )
                     }
@@ -224,12 +237,18 @@ fun StoreGrnDialog(
                             uom = fromPo.uom.ifBlank { "NOS" },
                             qtyText = if (pend > 0.0) pend.toString() else "",
                             rateText = if (fromPo.rate > 0.0) fromPo.rate.toString() else "",
+                            heatBatchNo = if (autoGenDocNumbers) EnterpriseUpgradeEngine.generateLotHeatNumber("HT", txns.size) else "",
                             rack = "RM A-1"
                         )
                     )
                 }
             }
-            else -> listOf(GrnDraftLine(id = "ln_1"))
+            else -> listOf(
+                GrnDraftLine(
+                    id = "ln_1",
+                    heatBatchNo = if (autoGenDocNumbers) EnterpriseUpgradeEngine.generateLotHeatNumber("HT", txns.size) else ""
+                )
+            )
         }
     }
 
@@ -240,6 +259,13 @@ fun StoreGrnDialog(
     var poNo by remember { mutableStateOf(editing?.poNo ?: fromPo?.docNo ?: "") }
     var challanInvNo by remember { mutableStateOf(editing?.challanInvNo ?: "") }
     var challanInvDate by remember { mutableStateOf(editing?.challanInvDate?.ifBlank { today } ?: today) }
+    var inspectionMode by remember {
+        mutableStateOf(
+            if (editing != null && editing.status == "COMPLETED" && existingWhMeta.warehouseBucket == WarehouseBucket.RAW) "SELF_CERTIFIED" else "QC_REQUIRED"
+        )
+    }
+    var testCertNo by remember { mutableStateOf(existingWhMeta.testCertNo) }
+    var salesOrderRef by remember { mutableStateOf(existingWhMeta.salesOrderRef) }
     var draftLines by remember { mutableStateOf(initialDraftLines) }
     var remark by remember { mutableStateOf(editing?.remark ?: fromPo?.remark ?: "") }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
@@ -371,6 +397,38 @@ fun StoreGrnDialog(
             } else {
                 "${firstLine.itemName} (+${builtLines.size - 1} items)"
             }
+            val rawSerialized = StoreCatalog.serializeStoreLineItems(builtLines)
+            val isSelfCert = inspectionMode == "SELF_CERTIFIED"
+            val targetBucket = if (editing != null) existingWhMeta.warehouseBucket
+                else if (isSelfCert) WarehouseBucket.RAW
+                else WarehouseBucket.QUARANTINE
+            val decision = EnterpriseUpgradeEngine.resolveTransactionApproval(
+                strictMakerCheckerEnabled = strictMakerChecker,
+                operatorMode = operatorMode,
+                actorName = actorName,
+                nowStamp = today
+            )
+            val resolvedStatus = when {
+                editing != null -> editing.status
+                isSelfCert && decision.approvalState != ApprovalStateValues.PENDING_APPROVAL -> "COMPLETED"
+                else -> "PENDING"
+            }
+            val resolvedAccepted = when {
+                editing != null -> editing.acceptedQty
+                resolvedStatus == "COMPLETED" -> totalQty
+                else -> 0.0
+            }
+            val encodedLines = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(
+                rawSerialized,
+                existingWhMeta.copy(
+                    warehouseBucket = targetBucket,
+                    testCertNo = testCertNo.trim(),
+                    salesOrderRef = salesOrderRef.trim(),
+                    approvalState = if (isSelfCert) decision.approvalState else ApprovalStateValues.PENDING_APPROVAL,
+                    approvedBy = if (isSelfCert) decision.approvedBy else "",
+                    approvedAt = if (isSelfCert) decision.approvedAt else ""
+                )
+            )
             onSave(
                 (editing ?: StoreTxnRecord(txnType = "GRN")).copy(
                     txnType = "GRN",
@@ -384,15 +442,15 @@ fun StoreGrnDialog(
                     itemName = summaryItemName,
                     itemCategory = firstLine.itemCategory,
                     uom = firstLine.uom,
-                    location = "Raw Material Area",
+                    location = if (targetBucket == WarehouseBucket.QUARANTINE) "QUARANTINE" else "Raw Material Area",
                     rack = firstLine.rack,
                     heatBatchNo = firstLine.heatBatchNo,
                     qty = totalQty,
-                    acceptedQty = editing?.acceptedQty ?: 0.0,
+                    acceptedQty = resolvedAccepted,
                     rejectedQty = editing?.rejectedQty ?: 0.0,
                     price = weightedPrice,
-                    lineItemsText = StoreCatalog.serializeStoreLineItems(builtLines),
-                    status = editing?.status ?: "PENDING",
+                    lineItemsText = encodedLines,
+                    status = resolvedStatus,
                     remark = remark.trim()
                 )
             )
@@ -403,14 +461,18 @@ fun StoreGrnDialog(
             val tGrn = LocalGvplTheme.current
             Surface(
                 shape = RoundedCornerShape(6.dp),
-                color = tGrn.warningBg,
-                border = BorderStroke(1.dp, tGrn.warningInk.copy(alpha = 0.4f)),
+                color = if (inspectionMode == "SELF_CERTIFIED") tGrn.accentContainer else tGrn.warningBg,
+                border = BorderStroke(1.dp, (if (inspectionMode == "SELF_CERTIFIED") tGrn.accentPrimary else tGrn.warningInk).copy(alpha = 0.4f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Strict QC Quarantine: Incoming stock is held in Inward QC (Pending QC) until inspected and approved, then automatically released to usable Store stock.",
+                    text = if (inspectionMode == "SELF_CERTIFIED") {
+                        "Self-Certified Release: Stock posts directly into RAW Approved Warehouse upon save."
+                    } else {
+                        "Strict QC Quarantine: Incoming stock is held in QUARANTINE (Pending IQC) until inspected and released."
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = tGrn.warningInk,
+                    color = if (inspectionMode == "SELF_CERTIFIED") tGrn.accentPrimary else tGrn.warningInk,
                     modifier = Modifier.padding(8.dp)
                 )
             }
@@ -419,7 +481,14 @@ fun StoreGrnDialog(
             ErpTextField(docNo, { docNo = it; errorText = null }, "GI / GRN No. *", modifier = Modifier.weight(1f))
             ErpTextField(txnDate, { txnDate = it; errorText = null }, "GI Date *", modifier = Modifier.weight(1f))
         }
-        ErpDropdownField("GRN Type", grnType, StoreCatalog.GRN_TYPES, { grnType = it })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpDropdownField("GRN Type", grnType, StoreCatalog.GRN_TYPES, { grnType = it }, modifier = Modifier.weight(1f))
+            ErpDropdownField("Inspection Mode", inspectionMode, listOf("QC_REQUIRED", "SELF_CERTIFIED"), { inspectionMode = it }, modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpTextField(testCertNo, { testCertNo = it }, "Test Cert / MTC No.", modifier = Modifier.weight(1f))
+            ErpTextField(salesOrderRef, { salesOrderRef = it }, "Sales Order Ref", modifier = Modifier.weight(1f))
+        }
         ErpSearchableDropdownField(
             label = "Approved PO No. (leave blank for Direct GRN)",
             selectedValue = poNo,
@@ -551,7 +620,7 @@ fun StoreGrnDialog(
                             color = LocalGvplTheme.current.accentPrimary
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                         ErpTextField(
                             value = line.heatBatchNo,
                             onValueChange = { v ->
@@ -560,29 +629,40 @@ fun StoreGrnDialog(
                             label = "Batch / Heat No.",
                             modifier = Modifier.weight(1f)
                         )
-                        ErpSearchableDropdownField(
-                            label = "Rack / Location",
-                            selectedValue = line.rack,
-                            options = rackSearchOptions,
-                            onSelect = { v ->
-                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(rack = v) else cur }
+                        OutlinedButton(
+                            onClick = {
+                                val nextLot = EnterpriseUpgradeEngine.generateLotHeatNumber("HT", txns.size + idx)
+                                draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(heatBatchNo = nextLot) else cur }
                             },
-                            allowCustom = true,
-                            addNewLabel = "+ Add Store Location",
-                            onAddNew = { onNavigateToCreator("GRN", ErpDestination.STORE, "STORE_LOCATION") },
-                            modifier = Modifier.weight(1f),
-                            testTag = if (idx == 0) "grn_rack_picker" else "grn_rack_picker_$idx"
-                        )
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("Gen") }
                     }
+                    ErpSearchableDropdownField(
+                        label = "Rack / Location",
+                        selectedValue = line.rack,
+                        options = rackSearchOptions,
+                        onSelect = { v ->
+                            draftLines = draftLines.mapIndexed { i, cur -> if (i == idx) cur.copy(rack = v) else cur }
+                        },
+                        allowCustom = true,
+                        addNewLabel = "+ Add Store Location",
+                        onAddNew = { onNavigateToCreator("GRN", ErpDestination.STORE, "STORE_LOCATION") },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = if (idx == 0) "grn_rack_picker" else "grn_rack_picker_$idx"
+                    )
                 }
             }
         }
         OutlinedButton(
             onClick = {
-                draftLines = draftLines + GrnDraftLine(id = "ln_${draftLines.size + 1}")
+                val nextIdx = draftLines.size
+                draftLines = draftLines + GrnDraftLine(
+                    id = "ln_${nextIdx + 1}",
+                    heatBatchNo = if (autoGenDocNumbers) EnterpriseUpgradeEngine.generateLotHeatNumber("HT", txns.size + nextIdx) else ""
+                )
                 errorText = null
             },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             shape = RoundedCornerShape(8.dp)
         ) {
             Icon(GvplIcons.Plus, contentDescription = "Add GRN Item Line", modifier = Modifier.size(16.dp))
@@ -630,6 +710,12 @@ fun StoreIssueDialog(
     bomDefinitions: List<BomDefinitionRecord> = emptyList(),
     parties: List<PartyRecord> = emptyList(),
     configMasters: List<ConfigMasterRecord> = emptyList(),
+    prefillItemName: String? = null,
+    prefillQty: Double? = null,
+    fy: String = "26-27",
+    strictMakerChecker: Boolean = false,
+    operatorMode: String = "APPROVER",
+    actorName: String = "Storekeeper",
     onQuickAddItem: (ItemRecord) -> Unit = {},
     onQuickAddParty: (PartyRecord) -> Unit = {},
     onQuickAddConfig: (ConfigMasterRecord) -> Unit = {},
@@ -646,20 +732,31 @@ fun StoreIssueDialog(
     val initialPickedBom = remember(initialBomLines) {
         initialBomLines.firstOrNull { (it.requiredQty - it.issuedQty) > 0.001 } ?: initialBomLines.firstOrNull()
     }
-    var docNo by remember { mutableStateOf(nextDocNo) }
+    var docFlow by remember { mutableStateOf(if (mode == "RM_ISSUE") "MIV" else "MIV") }
+    var receiverType by remember { mutableStateOf("WIP") }
+    var salesOrderRef by remember { mutableStateOf(forPrc?.soNo ?: "") }
+    var docNo by remember {
+        mutableStateOf(
+            if (mode == "RM_ISSUE") EnterpriseUpgradeEngine.buildNextMrOrMivDocNo("MIV", fy, txns.map { it.docNo })
+            else nextDocNo
+        )
+    }
     var txnDate by remember { mutableStateOf(today) }
     var prcNo by remember { mutableStateOf(forPrc?.prcNo ?: "") }
-    var itemName by remember { mutableStateOf(initialPickedBom?.itemName ?: "") }
+    var itemName by remember {
+        mutableStateOf(prefillItemName?.takeIf { it.isNotBlank() } ?: initialPickedBom?.itemName ?: "")
+    }
     var issuedTo by remember { mutableStateOf("") }
     var heatBatchNo by remember { mutableStateOf("") }
     var location by remember { mutableStateOf("Raw Material Area") }
     var rack by remember { mutableStateOf("RM A-1") }
     var qty by remember {
         mutableStateOf(
-            initialPickedBom?.let {
-                val pend = (it.requiredQty - it.issuedQty).coerceAtLeast(0.0)
-                if (pend > 0.001) StoreValidation.roundQty(pend).toString() else ""
-            } ?: ""
+            prefillQty?.takeIf { it > 0.0 }?.let { StoreValidation.roundQty(it).toString() }
+                ?: initialPickedBom?.let {
+                    val pend = (it.requiredQty - it.issuedQty).coerceAtLeast(0.0)
+                    if (pend > 0.001) StoreValidation.roundQty(pend).toString() else ""
+                } ?: ""
         )
     }
     var returnable by remember { mutableStateOf(mode == "TOOL_ISSUE") }
@@ -718,47 +815,88 @@ fun StoreIssueDialog(
     }
     val batchRows = remember(itemName, txns) { StoreCatalog.computeBatchStockForItem(itemName, txns) }
 
+    val isMrRequest = mode == "RM_ISSUE" && docFlow == "MR"
     ErpFormDialog(
-        title = if (mode == "TOOL_ISSUE") "Issue Tool / Consumable" else "Issue RM / Semi-Finish",
-        confirmLabel = "Confirm Issue",
+        title = when {
+            mode == "TOOL_ISSUE" -> "Issue Tool / Consumable"
+            isMrRequest -> "Raise Material Request (MR)"
+            else -> "Issue Material Voucher (MIV)"
+        },
+        confirmLabel = if (isMrRequest) "Submit MR Request" else "Confirm Issue",
         onDismiss = onDismiss,
         confirmEnabled = itemName.isNotBlank(),
         onConfirm = {
             if (docNo.isBlank()) {
-                errorText = "Issue No. is required."
+                errorText = "Doc No. is required."
                 return@ErpFormDialog
             }
             if (StoreValidation.findDuplicateStoreDocNo(docNo, mode, txns) != null) {
-                errorText = "Issue No. \"${docNo.trim()}\" already exists."
+                errorText = "Doc No. \"${docNo.trim()}\" already exists."
                 return@ErpFormDialog
             }
             if (StoreValidation.parseStrictDateMillis(txnDate) == null) {
-                errorText = "Valid Issue Date is required."
+                errorText = "Valid Date is required."
                 return@ErpFormDialog
             }
             val q = qty.toDoubleOrNull() ?: 0.0
-            val stkErr = StoreValidation.validateStoreStockIssue(
-                txnType = mode,
-                entries = listOf(
-                    StoreStockCheckLine(
-                        itemName = itemName.trim(),
-                        qty = q,
-                        location = location.trim(),
-                        rack = rack.trim(),
-                        heatBatchNo = heatBatchNo.trim()
-                    )
-                ),
-                items = itemsList,
-                storeTxns = txns
-            )
-            if (stkErr != null) {
-                errorText = stkErr
+            if (q <= 0.0) {
+                errorText = "Qty must be greater than 0."
                 return@ErpFormDialog
+            }
+            if (!isMrRequest) {
+                val stkErr = StoreValidation.validateStoreStockIssue(
+                    txnType = mode,
+                    entries = listOf(
+                        StoreStockCheckLine(
+                            itemName = itemName.trim(),
+                            qty = q,
+                            location = location.trim(),
+                            rack = rack.trim(),
+                            heatBatchNo = heatBatchNo.trim()
+                        )
+                    ),
+                    items = itemsList,
+                    storeTxns = txns
+                )
+                if (stkErr != null) {
+                    errorText = stkErr
+                    return@ErpFormDialog
+                }
             }
             val matched = itemsList.firstOrNull { it.itemName.equals(itemName.trim(), true) }
             StoreValidation.validateIssueItemType(mode, matched, prcReqNames)?.let { msg ->
                 errorText = msg
                 return@ErpFormDialog
+            }
+            val decision = if (isMrRequest) {
+                com.example.data.ApprovalDecision(ApprovalStateValues.PENDING_APPROVAL, "", "")
+            } else {
+                EnterpriseUpgradeEngine.resolveTransactionApproval(
+                    strictMakerCheckerEnabled = strictMakerChecker,
+                    operatorMode = operatorMode,
+                    actorName = actorName,
+                    nowStamp = today
+                )
+            }
+            val targetBucket = if (receiverType == "SUBCONTRACTOR") WarehouseBucket.SUBCONTRACT_VENDOR else WarehouseBucket.WIP
+            val whEncoded = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(
+                "",
+                StoreWarehouseMeta(
+                    warehouseBucket = targetBucket,
+                    mrNo = if (isMrRequest) docNo.trim() else "",
+                    mivNo = if (!isMrRequest && mode == "RM_ISSUE") docNo.trim() else "",
+                    receiverType = receiverType,
+                    salesOrderRef = salesOrderRef.trim(),
+                    approvalState = decision.approvalState,
+                    approvedBy = decision.approvedBy,
+                    approvedAt = decision.approvedAt
+                )
+            )
+            val savedStatus = when {
+                isMrRequest -> "PENDING"
+                decision.approvalState == ApprovalStateValues.PENDING_APPROVAL -> "PENDING"
+                returnable -> "PENDING_RETURN"
+                else -> "ISSUED"
             }
             onSave(
                 StoreTxnRecord(
@@ -773,17 +911,40 @@ fun StoreIssueDialog(
                     rack = rack.trim(),
                     heatBatchNo = heatBatchNo.trim(),
                     qty = StoreValidation.roundQty(q),
-                    returnable = returnable,
+                    returnable = if (isMrRequest) false else returnable,
                     issuedTo = issuedTo.trim(),
-                    status = if (returnable) "PENDING_RETURN" else "ISSUED",
+                    lineItemsText = whEncoded,
+                    status = savedStatus,
                     remark = remark.trim()
                 )
             )
         }
     ) {
         StoreDialogErrorBanner(errorText)
+        if (mode == "RM_ISSUE") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpDropdownField(
+                    label = "Issue Flow",
+                    selectedValue = docFlow,
+                    options = listOf("MIV", "MR"),
+                    onSelect = { nextFlow ->
+                        docFlow = nextFlow
+                        docNo = EnterpriseUpgradeEngine.buildNextMrOrMivDocNo(nextFlow, fy, txns.map { it.docNo })
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                ErpDropdownField(
+                    label = "Receiver",
+                    selectedValue = receiverType,
+                    options = listOf("WIP", "SUBCONTRACTOR"),
+                    onSelect = { receiverType = it },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            ErpTextField(salesOrderRef, { salesOrderRef = it }, "Sales Order Ref")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ErpTextField(docNo, { docNo = it; errorText = null }, "Issue No. *", modifier = Modifier.weight(1f))
+            ErpTextField(docNo, { docNo = it; errorText = null }, if (isMrRequest) "MR Doc No. *" else "MIV / Issue No. *", modifier = Modifier.weight(1f))
             ErpTextField(txnDate, { txnDate = it; errorText = null }, "Date *", modifier = Modifier.weight(1f))
         }
         OutlinedButton(
@@ -1147,9 +1308,10 @@ fun StoreInspectionDialog(
     @Suppress("UNUSED_PARAMETER") company: CompanyInfo = CompanyInfo(),
     isAdmin: Boolean = false,
     onDismiss: () -> Unit,
-    onComplete: (accepted: Double, rejected: Double, rack: String, remark: String, missed: Double, scrap: Double, transDate: String, location: String, andPrintTag: Boolean, adminOverride: Boolean) -> Unit
+    onComplete: (accepted: Double, rejected: Double, rack: String, remark: String, missed: Double, scrap: Double, transDate: String, location: String, andPrintTag: Boolean, adminOverride: Boolean, updatedLineItemsText: String) -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val existingWh = remember(target.id) { EnterpriseUpgradeEngine.parseStoreWarehouseMeta(target) }
     val isLockedCompleted = target.status.equals("COMPLETED", ignoreCase = true)
     var pendingPrintTagConfirm by remember(target.id) { mutableStateOf<Boolean?>(null) }
     var transDate by remember { mutableStateOf(IbrEngine.todayIso()) }
@@ -1159,7 +1321,23 @@ fun StoreInspectionDialog(
     var scrapQty by remember { mutableStateOf(target.scrapQty.takeIf { it > 0.0 }?.toString() ?: "0") }
     var location by remember { mutableStateOf(target.location.ifBlank { "Raw Material Area" }) }
     var rack by remember { mutableStateOf(target.rack.ifBlank { "RM A-1" }) }
+    var releaseWarehouse by remember {
+        mutableStateOf(
+            if (existingWh.warehouseBucket in listOf(WarehouseBucket.RAW, WarehouseBucket.SFG, WarehouseBucket.FG)) existingWh.warehouseBucket
+            else WarehouseBucket.RAW
+        )
+    }
+    var testCertNo by remember { mutableStateOf(existingWh.testCertNo) }
     var remark by remember { mutableStateOf(target.remark) }
+
+    fun buildUpdatedLineItems(): String = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(
+        target.lineItemsText,
+        existingWh.copy(
+            warehouseBucket = releaseWarehouse,
+            testCertNo = testCertNo.trim(),
+            approvalState = ApprovalStateValues.APPROVED
+        )
+    )
 
     val locOptions = remember(txns) {
         val locs = txns.filter { it.txnType == "STORE_LOCATION" }
@@ -1214,7 +1392,7 @@ fun StoreInspectionDialog(
             if (isLockedCompleted) {
                 pendingPrintTagConfirm = false
             } else {
-                onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, false, false)
+                onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, false, false, buildUpdatedLineItems())
             }
         }
     ) {
@@ -1283,13 +1461,23 @@ fun StoreInspectionDialog(
             testTag = "insp_location_picker"
         )
         ErpTextField(location, { location = it }, "Store Area / Location Name")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ErpDropdownField(
+                label = "Release Bucket",
+                selectedValue = releaseWarehouse.id,
+                options = listOf(WarehouseBucket.RAW.id, WarehouseBucket.SFG.id, WarehouseBucket.FG.id),
+                onSelect = { releaseWarehouse = WarehouseBucket.fromId(it) },
+                modifier = Modifier.weight(1f)
+            )
+            ErpTextField(testCertNo, { testCertNo = it }, "Test Cert / MTC No.", modifier = Modifier.weight(1f))
+        }
         ErpTextField(remark, { remark = it }, "QC Inspection Notes", singleLine = false, minLines = 2)
         OutlinedButton(
             onClick = {
                 if (isLockedCompleted) {
                     pendingPrintTagConfirm = true
                 } else {
-                    onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, true, false)
+                    onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, true, false, buildUpdatedLineItems())
                 }
             },
             enabled = isValid && (!isLockedCompleted || isAdmin),
@@ -1317,7 +1505,7 @@ fun StoreInspectionDialog(
                 Button(
                     onClick = {
                         pendingPrintTagConfirm = null
-                        onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, printTag, true)
+                        onComplete(okVal, rejVal, rack, remark, missVal, scrapVal, transDate, location, printTag, true, buildUpdatedLineItems())
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = t.dangerInk)

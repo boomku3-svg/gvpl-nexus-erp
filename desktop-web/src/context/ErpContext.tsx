@@ -314,16 +314,48 @@ import {
   summarizeModulePermissions,
   type PermissionAction,
 } from '../data/userMasterCatalog';
-import { authenticGvplSamplePurchaseOrders, parsePurchaseLineItems, serializePurchaseLineItems } from '../data/purchaseCatalog';
+import {
+  authenticGvplSamplePurchaseOrders,
+  calculatePurchaseTotals,
+  isInterstateTransaction,
+  nextPurchaseDocNo,
+  parsePurchaseLineItems,
+  serializePurchaseLineItems,
+  summarizeLineItemName,
+  type PurchaseLineItem,
+} from '../data/purchaseCatalog';
 import { authenticGvplStoreDefaults, parseStoreLineItems } from '../data/storeCatalog';
 import {
   authenticGvplSampleChallans,
   authenticGvplSamplePrcs,
   buildDefaultPrcMaterials,
+  buildDefaultPrcRoute,
   GVPL_DEFAULT_PROCESSES,
   GVPL_DEFAULT_REASONS,
+  nextPrcNumber,
+  serializePrcProcessRoute,
   serializePrcRequiredMaterials,
+  type MrpForecastRow,
 } from '../data/productionCatalog';
+import {
+  mergeInvoiceGovernanceMeta,
+  mergeOutsourceScoMeta,
+  mergePurchaseGovernanceMeta,
+  mergeSalesGovernanceMeta,
+  mergeStoreWarehouseMeta,
+  parseInvoiceGovernanceMeta,
+  parseOutsourceScoMeta,
+  parsePurchaseGovernanceMeta,
+  parseSalesGovernanceMeta,
+  parseStoreWarehouseMeta,
+  resolveTransactionApproval,
+  type ApprovalInboxItem,
+} from '../lib/enterpriseUpgradeEngine';
+import {
+  serializeMrpRunToBomRecord,
+  type MrpRunSnapshot,
+} from '../lib/mrpAndBomTreeEngine';
+import { buildDualEnterpriseDemoBundle } from '../lib/serialSf7AndTraceEngine';
 import { nowDisplayTime, slugId } from '../lib/csv';
 import { DEFAULT_LEGACY_FLAGS, normalizeLegacyFlags } from '../lib/legacyFlags';
 import { belongsToFy, buildAvailableFys, computeIndianFy } from '../lib/financialYear';
@@ -619,6 +651,20 @@ interface ErpContextValue {
   restoreAlert: (alertId: string) => void;
   restoreAllTriagedAlerts: () => void;
   approvePurchaseOrder: (po: PurchaseDocRecord) => Promise<void>;
+  saveMrpRun: (run: MrpRunSnapshot, existingId?: string) => Promise<string>;
+  releaseMrpRun: (
+    run: MrpRunSnapshot,
+    existingId?: string
+  ) => Promise<{ prNos: string[]; prcNos: string[]; skippedCount: number }>;
+  createBulkPurchaseFromMrp: (
+    mode: 'PR' | 'PO',
+    rows: MrpForecastRow[],
+    supplierName?: string,
+    customQtys?: Record<string, number>
+  ) => Promise<string>;
+  approveInboxItem: (item: ApprovalInboxItem, reason?: string) => Promise<void>;
+  rejectInboxItem: (item: ApprovalInboxItem, reason: string) => Promise<void>;
+  loadEnterpriseDemoScenario: () => Promise<number>;
   approveStockAudit: (audit: GateAndAuditRecord, approve: boolean) => Promise<void>;
   approveStockVerification: (txn: StoreTxnRecord, approve: boolean) => Promise<void>;
   updateVoucherEInvoice: (
@@ -4575,11 +4621,24 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         String(payload.partyName || '').trim().toUpperCase().includes('STORE'));
     const isMrpAutoIndent =
       collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS &&
-      String(payload.docType || '').trim().toUpperCase() === 'INDENT' &&
-      String(payload.partyName || '').trim().toUpperCase() === 'MRP AUTO INDENT';
+      ((String(payload.docType || '').trim().toUpperCase() === 'INDENT' &&
+        (String(payload.partyName || '').trim().toUpperCase() === 'MRP AUTO INDENT' ||
+          String(payload.termsText || '').includes('@PGOV::'))) ||
+        (String(payload.docType || '').trim().toUpperCase() === 'PO' &&
+          String(payload.termsText || '').includes('@PGOV::')));
+    const isMrpBomRunDoc =
+      collectionName === FIRESTORE_COLLECTIONS.BOM_DEFINITIONS &&
+      String(payload.drawingRev || '').trim().toUpperCase() === 'MRP_RUN';
     const moduleAllowed =
       adminOnlyTarget
         ? isAdmin
+        : isMrpBomRunDoc
+        ? canPerformModuleAction(currentMember, isAdmin, 'Production', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Item Master', reqAction) ||
+          (Boolean(options?.allowApproveAction) && canPerformModuleAction(currentMember, isAdmin, 'Production', 'A'))
+        : options?.allowApproveAction
+        ? canPerformModuleAction(currentMember, isAdmin, targetMod, 'A') ||
+          canPerformModuleAction(currentMember, isAdmin, targetMod, 'M')
         : collectionName === FIRESTORE_COLLECTIONS.VENDOR_RATES
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', id ? 'M' : 'W') ||
           canPerformModuleAction(currentMember, isAdmin, 'Production', id ? 'M' : 'W')
@@ -4595,7 +4654,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           canPerformModuleAction(currentMember, isAdmin, 'Store', reqAction)
         : isMrpAutoIndent
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', reqAction) ||
-          canPerformModuleAction(currentMember, isAdmin, 'Production', 'W')
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'M')
         : collectionName === FIRESTORE_COLLECTIONS.PRCS && id
         ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Production', 'W') ||
@@ -5170,6 +5230,786 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       { allowApproveAction: true }
     );
     notify(`Approved ${po.docType} ${po.docNo} (INR ${Number(po.netAmount || 0).toLocaleString('en-IN')}).`, 'success');
+  };
+
+  const todayLocalIsoDate = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const saveMrpRun = async (run: MrpRunSnapshot, existingId?: string): Promise<string> => {
+    const actor = currentMember?.displayName || user?.displayName || 'Planner';
+    const approval = resolveTransactionApproval({
+      strictMakerCheckerEnabled: webAppSettings.strictMakerCheckerEnabled,
+      operatorMode: webAppSettings.activeOperatorMode,
+      actorName: actor,
+      nowStamp: nowDisplayTime(),
+    });
+    const governedRun: MrpRunSnapshot =
+      run.released || run.approvalState === 'RELEASED' || run.approvalState === 'REJECTED'
+        ? run
+        : {
+            ...run,
+            approvalState:
+              run.approvalState === 'APPROVED' && !webAppSettings.strictMakerCheckerEnabled
+                ? 'APPROVED'
+                : approval.approvalState,
+            approvedBy: approval.approvedBy || run.approvedBy,
+            approvedAt: approval.approvedAt || run.approvedAt,
+          };
+    const record = serializeMrpRunToBomRecord(governedRun);
+    return saveRecord(
+      FIRESTORE_COLLECTIONS.BOM_DEFINITIONS,
+      existingId || null,
+      record as unknown as Record<string, unknown>,
+      'Production',
+      governedRun.mrpNo
+    );
+  };
+
+  const releaseMrpRun = async (
+    run: MrpRunSnapshot,
+    existingId?: string
+  ): Promise<{ prNos: string[]; prcNos: string[]; skippedCount: number }> => {
+    if (run.approvalState === 'REJECTED') {
+      const msg = `MRP Run ${run.mrpNo} was rejected and cannot be released.`;
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    if (
+      webAppSettings.strictMakerCheckerEnabled &&
+      webAppSettings.activeOperatorMode === 'MAKER' &&
+      run.approvalState !== 'APPROVED' &&
+      run.approvalState !== 'RELEASED'
+    ) {
+      const savedId = await saveMrpRun({ ...run, approvalState: 'PENDING_APPROVAL' }, existingId);
+      notify(
+        `MRP Run ${run.mrpNo} submitted to Approvals Inbox (Strict Maker-Checker active). Switch to Approver to release.`,
+        'info'
+      );
+      return { prNos: [], prcNos: [], skippedCount: 0, ...(savedId ? {} : {}) };
+    }
+
+    const actor = currentMember?.displayName || user?.displayName || 'Planner';
+    const workingPoDocs = [...rawPurchaseDocsRef.current];
+    const workingPrcs = [...rawPrcOrdersRef.current];
+    const prNos: string[] = [...run.releasedPrNos];
+    const prcNos: string[] = [...run.releasedPrcNos];
+    let skippedCount = 0;
+
+    // 1. Group PO lines with netShortageQty > 0 and no releasedDocNo yet (grouped by salesOrderRef + itemName consolidation)
+    const poCandidates = run.plannedLines.filter(
+      (ln) => ln.segregation === 'PO' && ln.netShortageQty > 0 && !ln.releasedDocNo
+    );
+    const prByLineId = new Map<string, string>();
+    const poBySo = new Map<string, typeof poCandidates>();
+    poCandidates.forEach((ln) => {
+      const soKey = ln.salesOrderRef || 'CONSOLIDATED';
+      const arr = poBySo.get(soKey) || [];
+      arr.push(ln);
+      poBySo.set(soKey, arr);
+    });
+
+    for (const [soKey, group] of poBySo.entries()) {
+      const indentNo = nextPurchaseDocNo(workingPoDocs, 'INDENT', financialYear);
+      const lineItems: PurchaseLineItem[] = group.map((ln, idx) => {
+        const matchedItem = rawItemsRef.current.find(
+          (it) => it.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase()
+        );
+        return {
+          id: `ln_${idx + 1}`,
+          itemCode: ln.itemCode || matchedItem?.itemCode || '',
+          itemType: matchedItem?.itemType || 'Raw Material',
+          itemName: ln.itemName,
+          hsnCode: matchedItem?.hsnCode || '',
+          materialGrade: matchedItem?.materialGrade || '',
+          uom: ln.uom || matchedItem?.uom || 'NOS',
+          qty: Number(ln.netShortageQty.toFixed(3)),
+          receiveQty: 0,
+          rate: Number((ln.unitCost || matchedItem?.price || 0).toFixed(2)),
+          discountPercent: 0,
+          gstPercent: matchedItem?.gstPercent ?? 18,
+          deliveryDate: ln.requiredDate || todayLocalIsoDate(),
+          remark: `MRP ${run.mrpNo} | Start: ${ln.plannedStartDate}`,
+        };
+      });
+      const totals = calculatePurchaseTotals(lineItems, false, 0, 0);
+      const termsText = mergePurchaseGovernanceMeta(
+        `Auto-released from Backward MRP Run ${run.mrpNo} (SO: ${soKey}).`,
+        {
+          salesOrderRef: soKey === 'CONSOLIDATED' ? '' : soKey,
+          mrpRef: run.mrpNo,
+          preDispatchMtcRequired: true,
+          approvalState: 'APPROVED',
+          approvedBy: actor,
+          approvedAt: nowDisplayTime(),
+          rejectedReason: '',
+        }
+      );
+      const payload: Record<string, unknown> = {
+        docType: 'INDENT',
+        docNo: indentNo,
+        docDate: todayLocalIsoDate(),
+        deliveryDate: group[0]?.requiredDate || todayLocalIsoDate(),
+        partyName: 'MRP AUTO INDENT',
+        gstin: '',
+        refNo: soKey === 'CONSOLIDATED' ? run.mrpNo : soKey,
+        refDate: todayLocalIsoDate(),
+        indentRefNo: indentNo,
+        deliveryAddress: companyInfo?.deliveryAddress || companyInfo?.address || '',
+        deliveryPincode: companyInfo?.deliveryPincode || companyInfo?.pincode || '',
+        itemName: summarizeLineItemName(lineItems),
+        uom: lineItems[0]?.uom || 'NOS',
+        orderQty: totals.totalQty,
+        receiveQty: 0,
+        pendingQty: totals.totalQty,
+        rate: lineItems[0]?.rate || 0,
+        discount: totals.discountTotal,
+        cgstPercent: totals.effectiveCgstPercent,
+        sgstPercent: totals.effectiveSgstPercent,
+        igstPercent: totals.effectiveIgstPercent,
+        tcsPercent: 0,
+        tcsAmount: 0,
+        tdsPercent: 0,
+        tdsAmount: 0,
+        roundOff: totals.roundOff,
+        subTotal: totals.subTotal,
+        netAmount: totals.netAmount,
+        leadTimeDays: group[0]?.leadTimeDays || 7,
+        moq: 1,
+        quotNo: '',
+        quotDate: '',
+        feasible: 'YES',
+        quotRemark: '',
+        termsText,
+        status: 'PENDING',
+        lineItemsText: serializePurchaseLineItems(lineItems),
+        remark: `MRP Release ${run.mrpNo} | ${group.length} items`,
+        createdByName: actor,
+        updatedByName: actor,
+      };
+      await saveRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, null, payload, 'Purchase', indentNo);
+      workingPoDocs.unshift({ ...(payload as unknown as PurchaseDocRecord), id: indentNo });
+      prNos.push(indentNo);
+      group.forEach((ln) => prByLineId.set(ln.id, indentNo));
+    }
+
+    // 2. Release MFG lines into PLANNING PRCs (skip if PRC already covers same SO + item)
+    const mfgCandidates = run.plannedLines.filter(
+      (ln) => ln.segregation === 'MFG' && ln.netShortageQty > 0 && !ln.releasedDocNo
+    );
+    const prcByLineId = new Map<string, string>();
+    for (const ln of mfgCandidates) {
+      const alreadyExists = workingPrcs.some(
+        (p) =>
+          p.status !== 'SHORT_CLOSED' &&
+          p.productName.trim().toLowerCase() === ln.itemName.trim().toLowerCase() &&
+          (ln.salesOrderRef ? p.soNo.trim().toLowerCase() === ln.salesOrderRef.trim().toLowerCase() : false)
+      );
+      if (alreadyExists) {
+        skippedCount++;
+        continue;
+      }
+      const matchedItem = rawItemsRef.current.find(
+        (it) => it.itemName.trim().toLowerCase() === ln.itemName.trim().toLowerCase()
+      );
+      const prcNo = nextPrcNumber(workingPrcs, financialYear);
+      const draftPrc: PrcRecord = {
+        id: '',
+        prcNo,
+        prcDate: todayDisplayDate(),
+        targetDate: ln.requiredDate || todayDisplayDate(),
+        customerName: ln.customerName || 'GVPL Stock Order',
+        soNo: ln.salesOrderRef,
+        soDate: '',
+        custPoNo: '',
+        productName: ln.itemName,
+        valveCategory: matchedItem?.category || 'Valve',
+        mfgRoute: ln.executionType === 'SUBCONTRACT' ? 'SUBCONTRACT' : 'IN_HOUSE',
+        prcType: ln.demandCategory === 'DEPENDENT' ? 'SUB_ASSEMBLY' : 'STANDARD',
+        batchNo: `B-${prcNo}`,
+        heatNo: '',
+        qty: Number(ln.netShortageQty.toFixed(3)),
+        completedQty: 0,
+        rejectedQty: 0,
+        currentStage: 'Cutting',
+        pendingQcQty: 0,
+        stageStockQty: 0,
+        status: 'PLANNING',
+        revisionNo: 'R0',
+        instruction: `MRP ${run.mrpNo} | Planned Start: ${ln.plannedStartDate}`,
+        remark: `Auto-released from MRP ${run.mrpNo}`,
+        orderValue: Number(ln.estTotalCost.toFixed(2)),
+        memberUids: [],
+        createdBy: user?.uid || '',
+      };
+      const reqMats = buildDefaultPrcMaterials(draftPrc, rawItemsRef.current, bomDefinitions);
+      const routeSteps = buildDefaultPrcRoute(draftPrc, rawItemsRef.current, bomDefinitions, configMasters);
+      const prcPayload: Record<string, unknown> = {
+        prcNo: draftPrc.prcNo,
+        prcDate: draftPrc.prcDate,
+        targetDate: draftPrc.targetDate,
+        customerName: draftPrc.customerName,
+        soNo: draftPrc.soNo,
+        soDate: draftPrc.soDate,
+        custPoNo: draftPrc.custPoNo,
+        productName: draftPrc.productName,
+        valveCategory: draftPrc.valveCategory,
+        mfgRoute: draftPrc.mfgRoute,
+        prcType: draftPrc.prcType,
+        batchNo: draftPrc.batchNo,
+        heatNo: draftPrc.heatNo,
+        qty: draftPrc.qty,
+        completedQty: 0,
+        rejectedQty: 0,
+        currentStage: routeSteps[0]?.processName || 'Cutting',
+        pendingQcQty: 0,
+        stageStockQty: 0,
+        status: 'PLANNING',
+        revisionNo: 'R0',
+        instruction: draftPrc.instruction,
+        remark: draftPrc.remark,
+        orderValue: draftPrc.orderValue,
+        requiredMaterialsJson: serializePrcRequiredMaterials(reqMats),
+        processRouteJson: serializePrcProcessRoute(routeSteps),
+        issuedQty: 0,
+      };
+      await saveRecord(FIRESTORE_COLLECTIONS.PRCS, null, prcPayload, 'Production', prcNo);
+      workingPrcs.unshift({ ...draftPrc, id: prcNo });
+      prcNos.push(prcNo);
+      prcByLineId.set(ln.id, prcNo);
+    }
+
+    const updatedRun: MrpRunSnapshot = {
+      ...run,
+      approvalState: 'RELEASED',
+      approvedBy: run.approvedBy || actor,
+      approvedAt: run.approvedAt || nowDisplayTime(),
+      released: true,
+      releasedPrNos: Array.from(new Set(prNos)),
+      releasedPrcNos: Array.from(new Set(prcNos)),
+      plannedLines: run.plannedLines.map((ln) => ({
+        ...ln,
+        releasedDocNo: prByLineId.get(ln.id) || prcByLineId.get(ln.id) || ln.releasedDocNo,
+      })),
+    };
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.BOM_DEFINITIONS,
+      existingId || null,
+      serializeMrpRunToBomRecord(updatedRun) as unknown as Record<string, unknown>,
+      'Production',
+      updatedRun.mrpNo
+    );
+    notify(
+      `Released MRP ${run.mrpNo}: ${prNos.length} Indent(s), ${prcNos.length} PRC(s)${skippedCount ? `, ${skippedCount} skipped` : ''}.`,
+      'success'
+    );
+    return { prNos, prcNos, skippedCount };
+  };
+
+  const createBulkPurchaseFromMrp = async (
+    mode: 'PR' | 'PO',
+    rows: MrpForecastRow[],
+    supplierName = '',
+    customQtys?: Record<string, number>
+  ): Promise<string> => {
+    const eligible = rows.filter((r) => {
+      const q = customQtys?.[r.itemName] ?? r.netShortage;
+      return q > 0 && r.itemType !== 'FINISH_GOODS';
+    });
+    if (eligible.length === 0) {
+      const msg = 'No eligible shortage lines selected for Bulk Purchase.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    const actor = currentMember?.displayName || user?.displayName || 'Planner';
+    const docType: PurchaseDocRecord['docType'] = mode === 'PO' ? 'PO' : 'INDENT';
+    const docNo = nextPurchaseDocNo(rawPurchaseDocsRef.current, docType, financialYear);
+    const party =
+      mode === 'PO'
+        ? parties.find((p) => p.companyName.trim().toLowerCase() === supplierName.trim().toLowerCase()) || null
+        : null;
+    const isInter = party ? isInterstateTransaction(companyInfo?.gstin || '', party.gstin || '') : false;
+    const lineItems: PurchaseLineItem[] = eligible.map((row, idx) => {
+      const matched = rawItemsRef.current.find(
+        (i) => i.itemName.trim().toLowerCase() === row.itemName.trim().toLowerCase()
+      );
+      const qty = Number((customQtys?.[row.itemName] ?? row.netShortage).toFixed(3));
+      return {
+        id: `ln_${idx + 1}`,
+        itemCode: row.itemCode || matched?.itemCode || '',
+        itemType: matched?.itemType || 'Raw Material',
+        itemName: row.itemName,
+        hsnCode: row.hsnCode || matched?.hsnCode || '',
+        materialGrade: row.materialGrade || matched?.materialGrade || '',
+        uom: row.uom || matched?.uom || 'NOS',
+        qty,
+        receiveQty: 0,
+        rate: Number((row.price || matched?.price || 0).toFixed(2)),
+        discountPercent: 0,
+        gstPercent: matched?.gstPercent ?? 18,
+        deliveryDate: todayLocalIsoDate(),
+        remark: `Bulk MRP ${mode}`,
+      };
+    });
+    const totals = calculatePurchaseTotals(lineItems, isInter, 0, 0);
+    const approval = resolveTransactionApproval({
+      strictMakerCheckerEnabled: webAppSettings.strictMakerCheckerEnabled,
+      operatorMode: webAppSettings.activeOperatorMode,
+      actorName: actor,
+      nowStamp: nowDisplayTime(),
+      highValueRequiresApproval: mode === 'PO' && totals.netAmount > 50000,
+    });
+    const soRefs = Array.from(
+      new Set(eligible.flatMap((r) => (r.demandBreakdown || []).map((d) => d.soNo).filter(Boolean)))
+    )
+      .slice(0, 5)
+      .join(', ');
+    const termsText = mergePurchaseGovernanceMeta(
+      `Bulk ${mode === 'PO' ? 'Purchase Order' : 'Purchase Indent'} created from MRP shortage matrix (${eligible.length} items).`,
+      {
+        salesOrderRef: soRefs,
+        mrpRef: 'MRP_BULK',
+        preDispatchMtcRequired: true,
+        approvalState: approval.approvalState,
+        approvedBy: approval.approvedBy,
+        approvedAt: approval.approvedAt,
+        rejectedReason: '',
+      }
+    );
+    const docStatus: PurchaseDocRecord['status'] =
+      mode === 'PO' && approval.approvalState === 'APPROVED' ? 'APPROVED' : 'PENDING';
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+      null,
+      {
+        docType,
+        docNo,
+        docDate: todayLocalIsoDate(),
+        deliveryDate: todayLocalIsoDate(),
+        partyName: mode === 'PO' ? (party?.companyName || supplierName || 'APPROVED VENDOR') : 'MRP AUTO INDENT',
+        gstin: party?.gstin || '',
+        refNo: soRefs || 'MRP_BULK',
+        refDate: todayLocalIsoDate(),
+        indentRefNo: docType === 'INDENT' ? docNo : '',
+        deliveryAddress: companyInfo?.deliveryAddress || companyInfo?.address || '',
+        deliveryPincode: companyInfo?.deliveryPincode || companyInfo?.pincode || '',
+        itemName: summarizeLineItemName(lineItems),
+        uom: lineItems[0]?.uom || 'NOS',
+        orderQty: totals.totalQty,
+        receiveQty: 0,
+        pendingQty: totals.totalQty,
+        rate: lineItems[0]?.rate || 0,
+        discount: totals.discountTotal,
+        cgstPercent: totals.effectiveCgstPercent,
+        sgstPercent: totals.effectiveSgstPercent,
+        igstPercent: totals.effectiveIgstPercent,
+        tcsPercent: 0,
+        tcsAmount: 0,
+        tdsPercent: 0,
+        tdsAmount: 0,
+        roundOff: totals.roundOff,
+        subTotal: totals.subTotal,
+        netAmount: totals.netAmount,
+        leadTimeDays: 7,
+        moq: 1,
+        quotNo: '',
+        quotDate: '',
+        feasible: 'YES',
+        quotRemark: '',
+        termsText,
+        status: docStatus,
+        lineItemsText: serializePurchaseLineItems(lineItems),
+        remark: `Bulk MRP ${mode} (${eligible.length} items)`,
+        createdByName: actor,
+        updatedByName: actor,
+      },
+      'Purchase',
+      docNo
+    );
+    notify(`Created Bulk ${docType} ${docNo} with ${eligible.length} item(s).`, 'success');
+    return docNo;
+  };
+
+  const approveInboxItem = async (item: ApprovalInboxItem, reason = ''): Promise<void> => {
+    const actor = currentMember?.displayName || user?.displayName || 'Approver';
+    const stamp = nowDisplayTime();
+    if (item.category === 'SALES_ORDER') {
+      const so = rawSalesDocsRef.current.find((d) => d.id === item.id);
+      if (!so) return;
+      const meta = parseSalesGovernanceMeta(so);
+      const nextTerms = mergeSalesGovernanceMeta(so.termsAndConditions || '', {
+        ...meta,
+        approvalState: 'APPROVED',
+        approvedBy: actor,
+        approvedAt: stamp,
+        rejectedReason: '',
+      });
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.SALES_DOCS,
+        so.id,
+        { status: 'APPROVED', approvedBy: actor, approvedDate: todayLocalIsoDate(), termsAndConditions: nextTerms, updatedByName: actor },
+        'Sales',
+        so.docNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'MRP_RUN') {
+      const mrp = bomDefinitions.find((b) => b.id === item.id);
+      if (!mrp) return;
+      let nextWb = mrp.workbenchJson || '{}';
+      try {
+        const wb = JSON.parse(nextWb) as Record<string, unknown>;
+        wb.approvalState = 'APPROVED';
+        wb.approvedBy = actor;
+        wb.approvedAt = stamp;
+        nextWb = JSON.stringify(wb);
+      } catch {
+        nextWb = JSON.stringify({ approvalState: 'APPROVED', approvedBy: actor, approvedAt: stamp });
+      }
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.BOM_DEFINITIONS,
+        mrp.id,
+        { status: 'ACTIVE', workbenchJson: nextWb, remark: `Approved by ${actor}${reason ? `: ${reason}` : ''}`.slice(0, 390) },
+        'Production',
+        mrp.drawingNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'PURCHASE') {
+      const po = rawPurchaseDocsRef.current.find((p) => p.id === item.id);
+      if (!po) return;
+      const meta = parsePurchaseGovernanceMeta(po);
+      const nextTerms = mergePurchaseGovernanceMeta(po.termsText || '', {
+        ...meta,
+        approvalState: 'APPROVED',
+        approvedBy: actor,
+        approvedAt: stamp,
+        rejectedReason: '',
+      });
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+        po.id,
+        { status: 'APPROVED', termsText: nextTerms, updatedByName: actor },
+        'Purchase',
+        po.docNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'MR_MIV' || item.category === 'GRN_IQC') {
+      const txn = rawStoreTxnsRef.current.find((t) => t.id === item.id);
+      if (txn) {
+        const wh = parseStoreWarehouseMeta(txn);
+        const isGrn = txn.txnType === 'GRN';
+        const nextBucket = isGrn ? (wh.grnScNo ? 'SFG' : 'RAW') : wh.warehouseBucket;
+        const nextLine = mergeStoreWarehouseMeta(txn.lineItemsText || '', {
+          ...wh,
+          warehouseBucket: nextBucket,
+          approvalState: 'APPROVED',
+          approvedBy: actor,
+          approvedAt: stamp,
+          rejectedReason: '',
+        });
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          txn.id,
+          {
+            status: isGrn ? 'COMPLETED' : 'ISSUED',
+            acceptedQty: isGrn ? Number(txn.acceptedQty || txn.qty || 0) : txn.acceptedQty,
+            location: nextBucket,
+            lineItemsText: nextLine,
+          },
+          'Store',
+          txn.docNo,
+          { allowApproveAction: true }
+        );
+        return;
+      }
+    }
+    if (item.category === 'SUBCONTRACT') {
+      const ch = outsourceChallans.find((c) => c.id === item.id);
+      if (!ch) return;
+      const meta = parseOutsourceScoMeta(ch);
+      const nextRemark = mergeOutsourceScoMeta(ch.remark || '', { ...meta, approvalState: 'APPROVED' });
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
+        ch.id,
+        { remark: nextRemark },
+        'Production',
+        ch.challanNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'QC_SERIAL' || item.category === 'GRN_IQC') {
+      const qc = rawQcRecordsRef.current.find((q) => q.id === item.id);
+      if (!qc) return;
+      let nextDetails = qc.detailsJson || '{}';
+      try {
+        const d = JSON.parse(nextDetails) as Record<string, unknown>;
+        d.approvalState = 'APPROVED';
+        d.approvedBy = actor;
+        d.approvedAt = stamp;
+        nextDetails = JSON.stringify(d);
+      } catch {
+        nextDetails = JSON.stringify({ approvalState: 'APPROVED', approvedBy: actor, approvedAt: stamp });
+      }
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.QC_RECORDS,
+        qc.id,
+        {
+          result: 'PASS',
+          acceptedQty: Number(qc.acceptedQty || qc.inspectedQty || 0),
+          detailsJson: nextDetails,
+          remarks: `${qc.remarks ? `${qc.remarks} | ` : ''}Approved by ${actor}`.slice(0, 400),
+        },
+        'Quality & NDT',
+        qc.reportNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'SALES_INVOICE') {
+      const inv = financeVouchers.find((v) => v.id === item.id);
+      if (!inv) return;
+      const meta = parseInvoiceGovernanceMeta(inv);
+      const nextCrates = mergeInvoiceGovernanceMeta(inv.packingCratesJson || '[]', {
+        ...meta,
+        approvalState: 'APPROVED',
+        approvedBy: actor,
+        approvedAt: stamp,
+        rejectedReason: '',
+      });
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        inv.id,
+        { status: inv.status === 'DRAFT' ? 'PENDING' : inv.status, packingCratesJson: nextCrates },
+        'Account Master',
+        inv.voucherNo,
+        { allowApproveAction: true }
+      );
+    }
+  };
+
+  const rejectInboxItem = async (item: ApprovalInboxItem, reason: string): Promise<void> => {
+    const cleanReason = reason.trim() || 'Rejected by Approver';
+    const actor = currentMember?.displayName || user?.displayName || 'Approver';
+    const stamp = nowDisplayTime();
+    if (item.category === 'SALES_ORDER') {
+      const so = rawSalesDocsRef.current.find((d) => d.id === item.id);
+      if (!so) return;
+      const meta = parseSalesGovernanceMeta(so);
+      const nextTerms = mergeSalesGovernanceMeta(so.termsAndConditions || '', {
+        ...meta,
+        approvalState: 'REJECTED',
+        approvedBy: actor,
+        approvedAt: stamp,
+        rejectedReason: cleanReason,
+      });
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.SALES_DOCS,
+        so.id,
+        { status: 'CANCELLED', termsAndConditions: nextTerms, remark: `Rejected: ${cleanReason}`.slice(0, 390) },
+        'Sales',
+        so.docNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'MRP_RUN') {
+      const mrp = bomDefinitions.find((b) => b.id === item.id);
+      if (!mrp) return;
+      let nextWb = mrp.workbenchJson || '{}';
+      try {
+        const wb = JSON.parse(nextWb) as Record<string, unknown>;
+        wb.approvalState = 'REJECTED';
+        wb.approvedBy = actor;
+        wb.approvedAt = stamp;
+        wb.rejectedReason = cleanReason;
+        nextWb = JSON.stringify(wb);
+      } catch {
+        nextWb = JSON.stringify({ approvalState: 'REJECTED', rejectedReason: cleanReason });
+      }
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.BOM_DEFINITIONS,
+        mrp.id,
+        { status: 'OBSOLETE', workbenchJson: nextWb, remark: `Rejected by ${actor}: ${cleanReason}`.slice(0, 390) },
+        'Production',
+        mrp.drawingNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'PURCHASE') {
+      const po = rawPurchaseDocsRef.current.find((p) => p.id === item.id);
+      if (!po) return;
+      const meta = parsePurchaseGovernanceMeta(po);
+      const nextTerms = mergePurchaseGovernanceMeta(po.termsText || '', {
+        ...meta,
+        approvalState: 'REJECTED',
+        approvedBy: actor,
+        approvedAt: stamp,
+        rejectedReason: cleanReason,
+      });
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
+        po.id,
+        { status: 'REJECTED', termsText: nextTerms, updatedByName: actor, remark: `Rejected: ${cleanReason}`.slice(0, 390) },
+        'Purchase',
+        po.docNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'MR_MIV' || item.category === 'GRN_IQC') {
+      const txn = rawStoreTxnsRef.current.find((t) => t.id === item.id);
+      if (txn) {
+        const wh = parseStoreWarehouseMeta(txn);
+        const isGrn = txn.txnType === 'GRN';
+        const nextBucket = isGrn ? 'REJECTION' : wh.warehouseBucket;
+        const nextLine = mergeStoreWarehouseMeta(txn.lineItemsText || '', {
+          ...wh,
+          warehouseBucket: nextBucket,
+          approvalState: 'REJECTED',
+          approvedBy: actor,
+          approvedAt: stamp,
+          rejectedReason: cleanReason,
+        });
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+          txn.id,
+          {
+            status: 'REJECTED',
+            rejectedQty: isGrn ? Number(txn.qty || 0) : txn.rejectedQty,
+            acceptedQty: isGrn ? 0 : txn.acceptedQty,
+            location: nextBucket,
+            lineItemsText: nextLine,
+            remark: `Rejected by ${actor}: ${cleanReason}`.slice(0, 390),
+          },
+          'Store',
+          txn.docNo,
+          { allowApproveAction: true }
+        );
+        return;
+      }
+    }
+    if (item.category === 'SUBCONTRACT') {
+      const ch = outsourceChallans.find((c) => c.id === item.id);
+      if (!ch) return;
+      const meta = parseOutsourceScoMeta(ch);
+      const nextRemark = mergeOutsourceScoMeta(`Rejected: ${cleanReason}`, { ...meta, approvalState: 'REJECTED' });
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
+        ch.id,
+        { remark: nextRemark },
+        'Production',
+        ch.challanNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'QC_SERIAL' || item.category === 'GRN_IQC') {
+      const qc = rawQcRecordsRef.current.find((q) => q.id === item.id);
+      if (!qc) return;
+      let nextDetails = qc.detailsJson || '{}';
+      try {
+        const d = JSON.parse(nextDetails) as Record<string, unknown>;
+        d.approvalState = 'REJECTED';
+        d.rejectedReason = cleanReason;
+        nextDetails = JSON.stringify(d);
+      } catch {
+        nextDetails = JSON.stringify({ approvalState: 'REJECTED', rejectedReason: cleanReason });
+      }
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.QC_RECORDS,
+        qc.id,
+        { result: 'FAIL', rejectedQty: Number(qc.inspectedQty || 0), acceptedQty: 0, detailsJson: nextDetails, remarks: `Rejected: ${cleanReason}`.slice(0, 400) },
+        'Quality & NDT',
+        qc.reportNo,
+        { allowApproveAction: true }
+      );
+      return;
+    }
+    if (item.category === 'SALES_INVOICE') {
+      const inv = financeVouchers.find((v) => v.id === item.id);
+      if (!inv) return;
+      const meta = parseInvoiceGovernanceMeta(inv);
+      const nextCrates = mergeInvoiceGovernanceMeta(inv.packingCratesJson || '[]', {
+        ...meta,
+        approvalState: 'REJECTED',
+        approvedBy: actor,
+        approvedAt: stamp,
+        rejectedReason: cleanReason,
+      });
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
+        inv.id,
+        { status: 'CANCELLED', packingCratesJson: nextCrates },
+        'Account Master',
+        inv.voucherNo,
+        { allowApproveAction: true }
+      );
+    }
+  };
+
+  const loadEnterpriseDemoScenario = async (): Promise<number> => {
+    if (!handles || !user) {
+      notify('Not connected to GVPL Cloud. Please sign in and retry.', 'error');
+      return 0;
+    }
+    if (!isAdmin) {
+      notify('Access Denied: Only Administrators can load the Dual Enterprise Demo Scenarios.', 'error');
+      return 0;
+    }
+    const db = handles.db;
+    const actor = currentMember?.displayName || user.displayName || 'GVPL Admin';
+    const bundle = buildDualEnterpriseDemoBundle(financialYear || '26-27', actor);
+    const groups: Array<{ col: string; entries: Array<{ docId: string; data: Record<string, unknown> }> }> = [
+      { col: FIRESTORE_COLLECTIONS.ITEMS, entries: bundle.items as Array<{ docId: string; data: Record<string, unknown> }> },
+      { col: FIRESTORE_COLLECTIONS.BOM_DEFINITIONS, entries: bundle.boms as Array<{ docId: string; data: Record<string, unknown> }> },
+      { col: FIRESTORE_COLLECTIONS.SALES_DOCS, entries: bundle.salesDocs as Array<{ docId: string; data: Record<string, unknown> }> },
+      { col: FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, entries: bundle.purchaseDocs as Array<{ docId: string; data: Record<string, unknown> }> },
+      { col: FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, entries: bundle.storeTxns as Array<{ docId: string; data: Record<string, unknown> }> },
+      { col: FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, entries: bundle.outsourceChallans as Array<{ docId: string; data: Record<string, unknown> }> },
+      { col: FIRESTORE_COLLECTIONS.PRCS, entries: bundle.prcs as Array<{ docId: string; data: Record<string, unknown> }> },
+      { col: FIRESTORE_COLLECTIONS.VALVE_SERIALS, entries: bundle.serials as Array<{ docId: string; data: Record<string, unknown> }> },
+      { col: FIRESTORE_COLLECTIONS.QC_RECORDS, entries: bundle.qcRecords as Array<{ docId: string; data: Record<string, unknown> }> },
+      { col: FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, entries: bundle.qaRecords as Array<{ docId: string; data: Record<string, unknown> }> },
+    ];
+    let written = 0;
+    try {
+      for (const g of groups) {
+        const allowed = COLLECTION_ALLOWED_KEYS[g.col];
+        for (const entry of g.entries) {
+          const payload: Record<string, unknown> = {
+            memberUids: activeMemberUids,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          for (const [k, v] of Object.entries(entry.data)) {
+            if (v === undefined) continue;
+            if (!allowed || allowed.has(k)) {
+              payload[k] = v;
+            }
+          }
+          await setDoc(doc(wsCol(db, g.col), entry.docId), payload, { merge: true });
+          written += 1;
+        }
+      }
+      notify(`Loaded Dual Enterprise Demo Scenarios (${written} records ensured across 10 collections).`, 'success');
+      return written;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      notify(`Failed to load demo scenarios: ${msg}`, 'error');
+      return written;
+    }
   };
 
   const resolvedAiKey = useMemo(() => {
@@ -8812,6 +9652,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     restoreAlert,
     restoreAllTriagedAlerts,
     approvePurchaseOrder,
+    saveMrpRun,
+    releaseMrpRun,
+    createBulkPurchaseFromMrp,
+    approveInboxItem,
+    rejectInboxItem,
+    loadEnterpriseDemoScenario,
     approveStockAudit,
     approveStockVerification,
     updateVoucherEInvoice,

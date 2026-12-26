@@ -1,13 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { Edit2, GitBranch, Play, Plus, Trash2, Wrench } from 'lucide-react';
+import { Edit2, GitBranch, Layers, Play, Plus, Trash2, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { FIRESTORE_COLLECTIONS, type BomDefinitionRecord, type PrcRecord } from '../types/erp';
-import { explodeBomForPrc, parseBomLines, serializeBomLines, type BomLine } from '../lib/phase3Engines';
+import { parseBomLines, serializeBomLines, type BomLine } from '../lib/phase3Engines';
 import { evaluateBomPrcIssue, nextSequentialCode, validateValveBom } from '../lib/itemValidation';
 import { buildDefaultPrcMaterials, serializePrcRequiredMaterials } from '../data/productionCatalog';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { formatDmy } from '../lib/enterpriseEngines';
+import {
+  extractEngineeringBoms,
+  extractRoutingStepsFromBom,
+  parseMultiLevelHeaderMeta,
+  type MultiLevelBomHeaderMeta,
+  type MultiLevelBomStep,
+} from '../lib/mrpAndBomTreeEngine';
 import { Modal } from '../components/UiPrimitives';
+import { EnterpriseBomTreeModal } from '../components/EnterpriseBomTreeModal';
 import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
 
 const fmt = (n: number) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -37,6 +45,7 @@ export const ValveBomTab: React.FC = () => {
   const [editorOpen, setEditorOpen] = useState(false);
   const [explodeBom, setExplodeBom] = useState<BomDefinitionRecord | null>(null);
   const [workbenchBom, setWorkbenchBom] = useState<BomDefinitionRecord | null>(null);
+  const [treeBom, setTreeBom] = useState<BomDefinitionRecord | null>(null);
   const [selectedPrcId, setSelectedPrcId] = useState('');
 
   // Form state
@@ -50,15 +59,26 @@ export const ValveBomTab: React.FC = () => {
   const [remark, setRemark] = useState('');
   const [lines, setLines] = useState<BomLine[]>([]);
   const [newPart, setNewPart] = useState('');
+  const [newChildBomId, setNewChildBomId] = useState('');
   const [editorError, setEditorError] = useState<string | null>(null);
   const [newGrade, setNewGrade] = useState('');
   const [newQty, setNewQty] = useState('1');
   const [newCost, setNewCost] = useState('');
+  const [headerMeta, setHeaderMeta] = useState<MultiLevelBomHeaderMeta>(() => parseMultiLevelHeaderMeta(null));
+  const [routingSteps, setRoutingSteps] = useState<MultiLevelBomStep[]>([]);
+  const [newStepName, setNewStepName] = useState('');
+  const [newStepWc, setNewStepWc] = useState('In-House Machine Shop');
+  const [newStepExec, setNewStepExec] = useState<'INSIDE' | 'SUBCONTRACT'>('INSIDE');
+  const [newStepQc, setNewStepQc] = useState(false);
+  const [newStepLt, setNewStepLt] = useState('1');
+  const [newStepCost, setNewStepCost] = useState('0');
+
+  const engineeringBoms = useMemo(() => extractEngineeringBoms(bomDefinitions), [bomDefinitions]);
 
   const q = search.trim().toLowerCase();
   const filtered = useMemo(
     () =>
-      bomDefinitions.filter(
+      engineeringBoms.filter(
         (b) =>
           !q ||
           b.parentItemName.toLowerCase().includes(q) ||
@@ -66,7 +86,7 @@ export const ValveBomTab: React.FC = () => {
           b.drawingNo.toLowerCase().includes(q) ||
           b.remark.toLowerCase().includes(q)
       ),
-    [bomDefinitions, q]
+    [engineeringBoms, q]
   );
 
   const openEditor = (bom: BomDefinitionRecord | null) => {
@@ -82,17 +102,29 @@ export const ValveBomTab: React.FC = () => {
       bom?.drawingNo ||
         nextSequentialCode(
           'GVPL-DWG',
-          bomDefinitions.map((b) => b.drawingNo),
+          engineeringBoms.map((b) => b.drawingNo),
           1
         )
     );
     setDrawingRev(bom?.drawingRev || 'Rev 00');
     setStatus((bom?.status as 'ACTIVE' | 'DRAFT' | 'OBSOLETE') || 'ACTIVE');
     setLines(bom ? parseBomLines(bom.bomLinesJson) : []);
+    const matchedItem = bom
+      ? items.find((i) => i.itemName.trim().toLowerCase() === bom.parentItemName.trim().toLowerCase()) || null
+      : null;
+    setHeaderMeta(parseMultiLevelHeaderMeta(bom));
+    setRoutingSteps(bom ? extractRoutingStepsFromBom(bom, matchedItem) : []);
     setNewPart('');
+    setNewChildBomId('');
     setNewGrade('');
     setNewQty('1');
     setNewCost('');
+    setNewStepName('');
+    setNewStepWc('In-House Machine Shop');
+    setNewStepExec('INSIDE');
+    setNewStepQc(false);
+    setNewStepLt('1');
+    setNewStepCost('0');
     setEditorOpen(true);
   };
 
@@ -107,9 +139,9 @@ export const ValveBomTab: React.FC = () => {
         remark: [valveType.trim(), sizeRating.trim(), remark.trim()].filter(Boolean).join(' | '),
         lines,
         editingId: editBom?.id || null,
-        existingBoms: bomDefinitions,
+        existingBoms: engineeringBoms,
       }),
-    [productName, productCode, drawingNo, drawingRev, status, valveType, sizeRating, remark, lines, editBom, bomDefinitions]
+    [productName, productCode, drawingNo, drawingRev, status, valveType, sizeRating, remark, lines, editBom, engineeringBoms]
   );
 
   const handleSaveBom = async () => {
@@ -120,6 +152,20 @@ export const ValveBomTab: React.FC = () => {
     }
     const norm = bomValidation.normalized;
     const matchedParent = items.find((i) => i.itemName.trim().toLowerCase() === norm.parentItemName.toLowerCase());
+    let wbObj: Record<string, unknown> = {};
+    if (editBom?.workbenchJson) {
+      try {
+        wbObj = JSON.parse(editBom.workbenchJson) as Record<string, unknown>;
+      } catch {
+        wbObj = {};
+      }
+    }
+    wbObj.multiLevelHeader = {
+      ...headerMeta,
+      bomNumber: headerMeta.bomNumber.trim() || `BOM-${norm.drawingNo}`,
+      gadRef: headerMeta.gadRef.trim() || norm.drawingNo,
+    };
+    wbObj.routingSteps = routingSteps.map((s, idx) => ({ ...s, seq: idx + 1 }));
     await saveRecord(
       FIRESTORE_COLLECTIONS.BOM_DEFINITIONS,
       editBom?.id || null,
@@ -131,6 +177,7 @@ export const ValveBomTab: React.FC = () => {
         drawingRev: norm.drawingRev,
         revisionDate: editBom?.revisionDate || formatDmy(new Date()),
         bomLinesJson: serializeBomLines(lines),
+        workbenchJson: JSON.stringify(wbObj).slice(0, 63500),
         totalEstCost: norm.totalEstCost,
         status: norm.status,
         remark: norm.remark,
@@ -349,7 +396,15 @@ export const ValveBomTab: React.FC = () => {
                 >
                   <Play className="w-3.5 h-3.5" /> Explode for PRC & Issue Store RM
                 </button>
-                <div className="flex gap-1">
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    title="View Multi-Level BOM Tree & Routing"
+                    onClick={() => setTreeBom(bom)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[11px] font-semibold"
+                  >
+                    <Layers className="w-3.5 h-3.5" /> Multi-Level Tree
+                  </button>
                   <button
                     type="button"
                     title="Open 6-Tab Item Workbench & PDFs"
@@ -445,59 +500,209 @@ export const ValveBomTab: React.FC = () => {
               <input placeholder="Qty" value={newQty} onChange={(e) => { setNewQty(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
               <input placeholder="Rate INR" value={newCost} onChange={(e) => { setNewCost(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                const part = newPart.trim();
-                const qty = Number(newQty.trim());
-                const cost = newCost.trim() === '' ? 0 : Number(newCost.trim());
-                if (!part) {
-                  setEditorError('Enter a Part Name before adding.');
-                  return;
-                }
-                if (lines.some((l) => l.partName.trim().toLowerCase() === part.toLowerCase())) {
-                  setEditorError(`"${part}" is already added to this BOM.`);
-                  return;
-                }
-                if (!Number.isFinite(qty) || qty <= 0) {
-                  setEditorError('Qty per Valve must be a positive number.');
-                  return;
-                }
-                if (!Number.isFinite(cost) || cost < 0) {
-                  setEditorError('Rate cannot be negative.');
-                  return;
-                }
-                const matched = items.find((i) => i.itemName.trim().toLowerCase() === part.toLowerCase());
-                setLines([
-                  ...lines,
-                  {
-                    partCode: matched?.itemCode || `PRT-${lines.length + 1}`,
-                    partName: part,
-                    componentType:
-                      matched?.itemType === 'SEMI_FINISH' ||
-                      matched?.itemType === 'CONSUMABLE' ||
-                      matched?.itemType === 'PACKING_MATERIAL'
-                        ? matched.itemType
-                        : 'RAW_MATERIAL',
-                    materialGrade: newGrade.trim() || matched?.materialGrade || '',
-                    qtyPerValve: qty,
-                    uom: matched?.uom || 'NOS',
-                    unitCost: cost,
-                    stageUsed: 'Assembly',
-                    remark: '',
-                  },
-                ]);
-                setNewPart('');
-                setNewGrade('');
-                setNewQty('1');
-                setNewCost('');
-                setEditorError(null);
-              }}
-              className="px-2.5 py-1 rounded border border-blue-400 text-blue-700 font-semibold"
-            >
-              + Add Component Line
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+              <select
+                value={newChildBomId}
+                onChange={(e) => setNewChildBomId(e.target.value)}
+                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              >
+                <option value="">-- Direct Purchase / No Child Sub-Assembly BOM --</option>
+                {engineeringBoms
+                  .filter((b) => b.id !== editBom?.id && b.status !== 'OBSOLETE')
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      Sub-Assembly BOM: {b.parentItemName} ({b.drawingNo})
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  const part = newPart.trim();
+                  const qty = Number(newQty.trim());
+                  const cost = newCost.trim() === '' ? 0 : Number(newCost.trim());
+                  if (!part) {
+                    setEditorError('Enter a Part Name before adding.');
+                    return;
+                  }
+                  if (lines.some((l) => l.partName.trim().toLowerCase() === part.toLowerCase())) {
+                    setEditorError(`"${part}" is already added to this BOM.`);
+                    return;
+                  }
+                  if (!Number.isFinite(qty) || qty <= 0) {
+                    setEditorError('Qty per Valve must be a positive number.');
+                    return;
+                  }
+                  if (!Number.isFinite(cost) || cost < 0) {
+                    setEditorError('Rate cannot be negative.');
+                    return;
+                  }
+                  const matched = items.find((i) => i.itemName.trim().toLowerCase() === part.toLowerCase());
+                  setLines([
+                    ...lines,
+                    {
+                      partCode: matched?.itemCode || `PRT-${lines.length + 1}`,
+                      partName: part,
+                      componentType:
+                        matched?.itemType === 'SEMI_FINISH' ||
+                        matched?.itemType === 'CONSUMABLE' ||
+                        matched?.itemType === 'PACKING_MATERIAL'
+                          ? matched.itemType
+                          : newChildBomId
+                          ? 'SEMI_FINISH'
+                          : 'RAW_MATERIAL',
+                      materialGrade: newGrade.trim() || matched?.materialGrade || '',
+                      qtyPerValve: qty,
+                      uom: matched?.uom || 'NOS',
+                      unitCost: cost,
+                      stageUsed: 'Assembly',
+                      remark: '',
+                      childBomId: newChildBomId || undefined,
+                    },
+                  ]);
+                  setNewPart('');
+                  setNewChildBomId('');
+                  setNewGrade('');
+                  setNewQty('1');
+                  setNewCost('');
+                  setEditorError(null);
+                }}
+                className="px-2.5 py-1 rounded border border-blue-400 text-blue-700 font-semibold"
+              >
+                + Add Component Line
+              </button>
+            </div>
           </div>
+
+          <div className="p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-2">
+            <div className="font-bold">Multi-Level BOM Governance &amp; Lead Time</div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label className="font-semibold">BOM Number</label>
+                <input
+                  value={headerMeta.bomNumber}
+                  onChange={(e) => setHeaderMeta({ ...headerMeta, bomNumber: e.target.value.toUpperCase() })}
+                  className="w-full mt-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                />
+              </div>
+              <div>
+                <label className="font-semibold">BOM Type</label>
+                <select
+                  value={headerMeta.bomType}
+                  onChange={(e) =>
+                    setHeaderMeta({ ...headerMeta, bomType: e.target.value as MultiLevelBomHeaderMeta['bomType'] })
+                  }
+                  className="w-full mt-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="MAIN_VALVE">MAIN_VALVE</option>
+                  <option value="SUB_ASSEMBLY">SUB_ASSEMBLY</option>
+                  <option value="MACHINING">MACHINING</option>
+                </select>
+              </div>
+              <div>
+                <label className="font-semibold">GAD / QAP Ref</label>
+                <input
+                  value={headerMeta.qapRef}
+                  onChange={(e) => setHeaderMeta({ ...headerMeta, qapRef: e.target.value })}
+                  placeholder="QAP-GVPL-01"
+                  className="w-full mt-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+              </div>
+              <div>
+                <label className="font-semibold">Lead Time (Days)</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={headerMeta.leadTimeDays}
+                  onChange={(e) =>
+                    setHeaderMeta({ ...headerMeta, leadTimeDays: Math.max(1, Number(e.target.value) || 7) })
+                  }
+                  className="w-full mt-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 space-y-2">
+            <div className="font-bold">Process Routing Operations ({routingSteps.length})</div>
+            {routingSteps.map((st, idx) => (
+              <div key={`${st.processNo}_${idx}`} className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                <span>
+                  <b className="font-mono">{st.processNo}</b> {st.processName} ({st.workCenter}) — <b>{st.executionType}</b> | {st.leadTimeDays}d | INR {st.processCost}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRoutingSteps(routingSteps.filter((_, i) => i !== idx))}
+                  className="text-rose-600"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 items-center">
+              <input
+                placeholder="Operation (e.g. CNC Turning)"
+                value={newStepName}
+                onChange={(e) => setNewStepName(e.target.value)}
+                className="col-span-2 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+              <select
+                value={newStepExec}
+                onChange={(e) => setNewStepExec(e.target.value as 'INSIDE' | 'SUBCONTRACT')}
+                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              >
+                <option value="INSIDE">INSIDE</option>
+                <option value="SUBCONTRACT">SUBCONTRACT</option>
+              </select>
+              <input
+                placeholder="Days"
+                type="number"
+                min={1}
+                value={newStepLt}
+                onChange={(e) => setNewStepLt(e.target.value)}
+                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+              <input
+                placeholder="Cost INR"
+                type="number"
+                min={0}
+                value={newStepCost}
+                onChange={(e) => setNewStepCost(e.target.value)}
+                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const pName = newStepName.trim();
+                  if (!pName) return;
+                  const idx = routingSteps.length + 1;
+                  setRoutingSteps([
+                    ...routingSteps,
+                    {
+                      seq: idx,
+                      processNo: `OP-${String(idx).padStart(2, '0')}`,
+                      processName: pName,
+                      workCenter: newStepExec === 'SUBCONTRACT' ? 'Approved Subcontractor' : newStepWc.trim() || 'In-House Machine Shop',
+                      executionType: newStepExec,
+                      requiresQcInspection: newStepQc,
+                      leadTimeDays: Math.max(1, Number(newStepLt) || 1),
+                      processCost: Math.max(0, Number(newStepCost) || 0),
+                    },
+                  ]);
+                  setNewStepName('');
+                  setNewStepCost('0');
+                }}
+                className="px-2 py-1 rounded border border-indigo-400 text-indigo-700 font-semibold"
+              >
+                + Op
+              </button>
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-[11px]">
+              <input type="checkbox" checked={newStepQc} onChange={(e) => setNewStepQc(e.target.checked)} />
+              Requires QC Inspection Gate on this Operation
+            </label>
+          </div>
+
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="font-semibold">Status</label>
@@ -606,6 +811,13 @@ export const ValveBomTab: React.FC = () => {
         }
         existingBom={workbenchBom}
         onClose={() => setWorkbenchBom(null)}
+      />
+      <EnterpriseBomTreeModal
+        open={treeBom !== null}
+        onClose={() => setTreeBom(null)}
+        rootItemName={treeBom?.parentItemName || ''}
+        items={items}
+        bomDefinitions={bomDefinitions}
       />
     </div>
   );

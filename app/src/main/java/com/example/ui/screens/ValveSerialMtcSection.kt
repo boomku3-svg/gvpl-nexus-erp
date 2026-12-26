@@ -42,11 +42,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.EnterpriseEngines
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.PrcRecord
 import com.example.data.QualityValidation
 import com.example.data.SerialAssemblyMeta
 import com.example.data.ValveLifecycleEngine
 import com.example.data.ValveSerialRecord
+import com.example.services.EnterprisePrintDossiers
 import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
@@ -105,6 +107,7 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
     var selectedPrcFilter by remember { mutableStateOf("ALL") }
     var showGenerateDialog by remember { mutableStateOf(false) }
     var editingSerial by remember { mutableStateOf<ValveSerialRecord?>(null) }
+    var sf7ModalBatch by remember { mutableStateOf<Pair<PrcRecord, List<ValveSerialRecord>>?>(null) }
     var labelDialogPayloads by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
     var nameplatePreviewText by remember { mutableStateOf<String?>(null) }
 
@@ -311,6 +314,54 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                 Text("Dossier PDF", style = MaterialTheme.typography.labelSmall)
                             }
                         }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val effPrc = linkedPrc ?: PrcRecord(
+                                        prcNo = prcNo,
+                                        prcDate = first.mtcDate,
+                                        customerName = first.customerName,
+                                        soNo = first.soNo,
+                                        productName = first.productName,
+                                        qty = batchSerials.size.toDouble(),
+                                        heatNo = first.bodyHeatNo
+                                    )
+                                    sf7ModalBatch = effPrc to batchSerials
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1.2f).heightIn(min = 48.dp).testTag("sf7_heatmap_btn_$prcNo")
+                            ) {
+                                Text("SF7 Heatmap", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val effPrc = linkedPrc ?: PrcRecord(
+                                        prcNo = prcNo,
+                                        prcDate = first.mtcDate,
+                                        customerName = first.customerName,
+                                        soNo = first.soNo,
+                                        productName = first.productName,
+                                        qty = batchSerials.size.toDouble(),
+                                        heatNo = first.bodyHeatNo
+                                    )
+                                    EnterprisePrintDossiers.printSf7JobCardDossier(context, effPrc, batchSerials, company)
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sf7_card_btn_$prcNo")
+                            ) {
+                                Text("SF7 Card", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    EnterprisePrintDossiers.printApi598AndHeatCorrelation(context, batchSerials, qcRecords, company, prcNo)
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("api598_chart_btn_$prcNo")
+                            ) {
+                                Text("API 598 Chart", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
 
@@ -322,8 +373,15 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                val sf7 = remember(s.id, s.remark, s.hydroResult, s.finalResult, s.packingNo, s.invoiceNo) {
+                                    EnterpriseUpgradeEngine.inferSf7FromSerial(s)
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(s.serialNo, style = MonoCodeStyle, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                                    StatusBadge("SF:${sf7.sfCode}", BadgeTone.INFO)
+                                    StatusBadge(sf7.warehouse.shortLabel, BadgeTone.NEUTRAL)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     StatusBadge("Hydro: ${s.hydroResult}", toneForResult(s.hydroResult))
                                     StatusBadge("Final: ${s.finalResult}", toneForResult(s.finalResult))
                                 }
@@ -429,6 +487,37 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
             onShare = {
                 ShareAndLabelService.shareViaWhatsApp(context, "", text)
                 nameplatePreviewText = null
+            }
+        )
+    }
+
+    sf7ModalBatch?.let { (batchPrc, batchList) ->
+        Sf7BatchHeatmapDialog(
+            prc = batchPrc,
+            serials = batchList,
+            salesDocs = viewModel.allSalesDocs.collectAsStateWithLifecycle().value,
+            qcRecords = qcRecords,
+            qaRecords = qaComplianceRecords,
+            company = company,
+            isAdmin = rbac.isAdmin,
+            onPrintSf7Card = { EnterprisePrintDossiers.printSf7JobCardDossier(context, batchPrc, batchList, company) },
+            onPrintApi598 = { EnterprisePrintDossiers.printApi598AndHeatCorrelation(context, batchList, qcRecords, company, batchPrc.prcNo) },
+            onDismiss = { sf7ModalBatch = null },
+            onAdvance = { selSerials, bitIdx, res, gaugeId, gaugeValid, blastStd, dft, stamp, defect, override ->
+                viewModel.advanceSerialsSf7Stage(
+                    prc = batchPrc,
+                    serials = selSerials,
+                    targetBitIndex = bitIdx,
+                    result = res,
+                    gaugeId = gaugeId,
+                    gaugeValidTill = gaugeValid,
+                    blastingStd = blastStd,
+                    paintDftMicrons = dft,
+                    tpiStampNo = stamp,
+                    defectReason = defect,
+                    overrideReason = override
+                )
+                sf7ModalBatch = null
             }
         )
     }

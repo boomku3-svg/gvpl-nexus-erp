@@ -184,6 +184,7 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
     restoreWorkspaceBackupJson,
     clearWorkspaceForGoLive,
     executeFyCarryForward,
+    loadEnterpriseDemoScenario,
     confirmAction,
     notify,
   } = useErp();
@@ -216,6 +217,10 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
   const [goLiveIncludeMasters, setGoLiveIncludeMasters] = useState(false);
   const [goLiveConfirmText, setGoLiveConfirmText] = useState('');
   const [clearingGoLive, setClearingGoLive] = useState(false);
+
+  // Dual Enterprise Demo Scenarios modal
+  const [demoModalOpen, setDemoModalOpen] = useState(false);
+  const [loadingDemo, setLoadingDemo] = useState(false);
 
   useEffect(() => {
     return subscribeDostPrefs((next) => setDostPrefs(next));
@@ -1020,6 +1025,56 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
                   checked={webAppSettings.confirmBeforeDelete}
                   onChange={(v) => updateWebAppSettings({ confirmBeforeDelete: v })}
                 />
+                <ToggleRow
+                  title="Strict Maker-Checker Mode"
+                  subtitle="Route new SO, PO, MR/MIV, GRN, Subcontract, QC & Invoice entries to Approvals Inbox when Operator Mode is MAKER (OFF = Auto-Approve)"
+                  checked={webAppSettings.strictMakerCheckerEnabled}
+                  onChange={(v) => updateWebAppSettings({ strictMakerCheckerEnabled: v })}
+                />
+              </div>
+              <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-3">
+                <OptionChips
+                  label="Active Operator Mode (Header Switcher)"
+                  options={[
+                    { value: 'APPROVER', label: 'APPROVER (Direct Post)' },
+                    { value: 'MAKER', label: 'MAKER (Submit for Approval)' },
+                  ]}
+                  selected={webAppSettings.activeOperatorMode}
+                  onSelect={(v) => updateWebAppSettings({ activeOperatorMode: v as 'MAKER' | 'APPROVER' })}
+                />
+                <OptionChips
+                  label="Default Invoice Prefix"
+                  options={[
+                    { value: 'GVPL/INV/', label: 'GVPL/INV/' },
+                    { value: 'GVPL/EXP/', label: 'GVPL/EXP/' },
+                    { value: 'GVPL/OS/', label: 'GVPL/OS/' },
+                  ]}
+                  selected={webAppSettings.defaultInvoicePrefix}
+                  onSelect={(v) => updateWebAppSettings({ defaultInvoicePrefix: v })}
+                />
+                <Field
+                  label="Custom Invoice Prefix"
+                  value={webAppSettings.defaultInvoicePrefix}
+                  onChange={(v) => updateWebAppSettings({ defaultInvoicePrefix: v.toUpperCase() })}
+                  placeholder="GVPL/INV/"
+                />
+                {isAdmin && (
+                  <div className="pt-2 border-t border-[var(--gvpl-border)] flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-[var(--gvpl-text)]">Dual Enterprise Demo Scenarios (Opt-In)</div>
+                      <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+                        Idempotently loads IBR 6-inch Gate Valve + Non-IBR 2-inch Gate Valve end-to-end sample data with SF7 serials, GRN-SC, and TPI IRN.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDemoModalOpen(true)}
+                      className="shrink-0 min-h-[38px] px-3.5 rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] text-xs font-bold hover:bg-[var(--gvpl-accent)] hover:text-white transition"
+                    >
+                      Load Demo Scenarios
+                    </button>
+                  </div>
+                )}
               </div>
               <ResetTabBar label="ERP Defaults" onReset={() => handleResetCategory('DEFAULTS', 'Regional & ERP Defaults')} />
             </div>
@@ -1507,6 +1562,45 @@ export const AppSettingsWebView: React.FC<{ onCheckUpdate: () => void }> = ({ on
               className="min-h-[38px] px-4 rounded-md bg-rose-600 text-white text-xs font-bold disabled:opacity-40"
             >
               {clearingGoLive ? 'Clearing Cloud Data...' : 'Clear Data for Go-Live'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={demoModalOpen}
+        onClose={() => {
+          if (!loadingDemo) setDemoModalOpen(false);
+        }}
+        title="Load Dual Enterprise Demo Scenarios?"
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--gvpl-text-sec)] leading-relaxed">
+            This writes idempotent demo records (doc IDs prefixed with <span className="font-mono">demo_</span>) across 10 existing collections for both the IBR 6-inch Gate Valve and Non-IBR 2-inch Gate Valve workflows. Existing live records will not be modified or deleted.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={loadingDemo}
+              onClick={() => setDemoModalOpen(false)}
+              className="min-h-[38px] px-3.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={loadingDemo}
+              onClick={() => {
+                setLoadingDemo(true);
+                void loadEnterpriseDemoScenario().finally(() => {
+                  setLoadingDemo(false);
+                  setDemoModalOpen(false);
+                });
+              }}
+              className="min-h-[38px] px-4 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-bold disabled:opacity-40"
+            >
+              {loadingDemo ? 'Loading Demo Data...' : 'Load Demo Scenarios'}
             </button>
           </div>
         </div>

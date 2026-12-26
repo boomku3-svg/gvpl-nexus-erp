@@ -32,6 +32,14 @@ import { nextFyScopedDocNo } from '../lib/financialYear';
 import { computeNextDueDate as computePmDueDate, MAINTENANCE_FREQUENCIES, todayDmy } from '../lib/maintenanceHelpers';
 import { effectiveQcModule, serializeQualityDetails } from '../lib/qualityHelpers';
 import { validateAndNormalizeItem, validateItemConfigMaster } from '../lib/itemValidation';
+import {
+  defaultPolicyForItemType,
+  mergeItemPolicyMeta,
+  parseItemPolicyMeta,
+  WAREHOUSE_BUCKETS,
+  type ItemPolicyMeta,
+  type WarehouseBucket,
+} from '../lib/enterpriseUpgradeEngine';
 import { GroupKitEditorModal, ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import {
   ERP_CONSTANTS,
@@ -158,6 +166,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
   const [editingBomIdx, setEditingBomIdx] = useState<number | null>(null);
   const [editingBomItemName, setEditingBomItemName] = useState('');
   const [editingBomQty, setEditingBomQty] = useState('1');
+  const [policy, setPolicy] = useState<ItemPolicyMeta>(() => defaultPolicyForItemType(section));
 
   // Stacked inline modals (no context loss)
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget | null>(null);
@@ -274,6 +283,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
     setBomPickQty('1');
     setRaiseIndentAfterSave(false);
     setIndentQty(String(defShort > 0 ? defShort : 10));
+    setPolicy(editing ? parseItemPolicyMeta(editing) : defaultPolicyForItemType(section));
     setDraftRestoredAt(null);
     baselineRef.current = JSON.stringify(init);
   }, [editing, section, defaultEnquiryStatus]);
@@ -579,6 +589,10 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
     const cleanName = norm.itemName;
     const cleanCode = norm.itemCode;
 
+    const baseBomSummary = supportsBom
+      ? serializeBomWithMeta(finalBomLines, builtMeta)
+      : (editing?.bomSummary || '');
+
     setFormError(null);
     setSaving(true);
     try {
@@ -589,9 +603,7 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
           ...norm,
           groupName: section === 'FINISH_GOODS' ? serializeGroupNames(finalGroups) : '',
           imageThumb: section === 'FINISH_GOODS' || section === 'SEMI_FINISH' ? imageThumb : '',
-          bomSummary: supportsBom
-            ? serializeBomWithMeta(finalBomLines, builtMeta)
-            : (editing?.bomSummary || ''),
+          bomSummary: mergeItemPolicyMeta(baseBomSummary, policy),
         },
         `Item Master (${titleLabel[section]})`,
         cleanName
@@ -1291,6 +1303,86 @@ export const ItemInventoryModal: React.FC<ItemInventoryModalProps> = ({
               ) : (
                 <Field label="Opening Stock Qty" value={stockQty} onChange={setStockQty} type="number" />
               )}
+            </div>
+
+            <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] space-y-2.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--gvpl-text-sec)]">
+                Planning, Tracking &amp; QC Policy Rules
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <SelectField
+                  label="Procurement Type"
+                  value={policy.procurementType}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({
+                      ...prev,
+                      procurementType: v === 'MANUFACTURE' ? 'MANUFACTURE' : 'PURCHASE',
+                    }))
+                  }
+                  options={[
+                    { value: 'PURCHASE', label: 'PURCHASE (PR/PO in MRP)' },
+                    { value: 'MANUFACTURE', label: 'MANUFACTURE (PRC in MRP)' },
+                  ]}
+                />
+                <SelectField
+                  label="Lot / Serial Tracking"
+                  value={policy.trackingRule}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({
+                      ...prev,
+                      trackingRule: v === 'SERIALIZED' || v === 'NONE' ? v : 'LOT_HEAT',
+                    }))
+                  }
+                  options={[
+                    { value: 'LOT_HEAT', label: 'LOT / HEAT TRACEABLE' },
+                    { value: 'SERIALIZED', label: 'SERIALIZED (SF7)' },
+                    { value: 'NONE', label: 'NONE (BULK)' },
+                  ]}
+                />
+                <SelectField
+                  label="Incoming QC Policy"
+                  value={policy.qcPolicy}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({
+                      ...prev,
+                      qcPolicy: v === 'SELF_CERTIFIED' ? 'SELF_CERTIFIED' : 'QC_REQUIRED',
+                    }))
+                  }
+                  options={[
+                    { value: 'QC_REQUIRED', label: 'QC REQUIRED (Quarantine)' },
+                    { value: 'SELF_CERTIFIED', label: 'SELF CERTIFIED (Direct RAW)' },
+                  ]}
+                />
+                <SelectField
+                  label="Default Warehouse"
+                  value={policy.defaultSourceWarehouse}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({
+                      ...prev,
+                      defaultSourceWarehouse: v as WarehouseBucket,
+                    }))
+                  }
+                  options={WAREHOUSE_BUCKETS.map((b) => ({ value: b.id, label: b.shortLabel }))}
+                />
+                <Field
+                  label="Lot / Heat Prefix"
+                  value={policy.lotPrefixRule}
+                  onChange={(v) => setPolicy((prev) => ({ ...prev, lotPrefixRule: v }))}
+                  placeholder="e.g. HT / GV / SF"
+                />
+                <Field
+                  label="Lead Time (Days)"
+                  value={String(policy.leadTimeDays)}
+                  onChange={(v) =>
+                    setPolicy((prev) => ({
+                      ...prev,
+                      leadTimeDays: Math.max(0, Number(v) || 0),
+                    }))
+                  }
+                  type="number"
+                  placeholder="7"
+                />
+              </div>
             </div>
 
             <TextAreaField label="Remark" value={remark} onChange={setRemark} rows={2} placeholder="Remark or specifications" />

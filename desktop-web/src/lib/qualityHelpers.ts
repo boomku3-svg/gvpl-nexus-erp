@@ -125,6 +125,12 @@ export interface QualityDetails {
   openingTorqueNm?: number;
   closingTorqueNm?: number;
   trunnionBearingOk?: boolean;
+  // Calibration, Surface Prep & Serial Link
+  calibrationGaugeId?: string;
+  calibrationValidTill?: string;
+  blastingStandard?: string;
+  paintDftMicrons?: number;
+  serialNo?: string;
   // Governance
   inspectionAgency?: string;
   adminOverrideReason?: string;

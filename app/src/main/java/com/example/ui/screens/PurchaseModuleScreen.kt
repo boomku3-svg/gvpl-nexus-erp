@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -93,6 +95,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val storeTxns by viewModel.storeTxns.collectAsStateWithLifecycle()
+    val allStoreTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val windowMetaMap by viewModel.collectionWindowMeta.collectAsStateWithLifecycle()
     val canWritePurchase = remember(session) { viewModel.canCurrentUserWrite("Purchase") }
@@ -116,6 +119,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
     var editingPo by remember { mutableStateOf<PurchaseDocRecord?>(null) }
     var receivePo by remember { mutableStateOf<PurchaseDocRecord?>(null) }
     var conversionSourceDocs by remember { mutableStateOf<List<PurchaseDocRecord>>(emptyList()) }
+    var historyItemName by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -628,6 +632,12 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                 }
                                 Row {
                                     IconButton(
+                                        onClick = { historyItemName = ind.itemName },
+                                        modifier = Modifier.testTag("history_indent_${ind.id}")
+                                    ) {
+                                        Icon(Icons.Default.History, contentDescription = "PO and GRN details history", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
                                         onClick = {
                                             val html = PrintAndExportService.buildPurchaseOrderHtml(company, ind, null)
                                             PrintAndExportService.printHtmlDocument(context, "GVPL_${ind.docNo.replace("/", "_")}", html)
@@ -1065,6 +1075,7 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
             initial = ind,
             itemsList = itemsList,
             existingDocs = allDocs,
+            storeTxns = allStoreTxns,
             companyGstin = company.gstin,
             isAdmin = isAdmin,
             actorName = actorName,
@@ -1180,6 +1191,15 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                 viewModel.savePurchaseDoc(it)
                 receivePo = null
             }
+        )
+    }
+
+    historyItemName?.let { itemName ->
+        PrHistoryIntelligenceDialog(
+            itemName = itemName,
+            purchaseDocs = allDocs,
+            storeTxns = allStoreTxns,
+            onDismiss = { historyItemName = null }
         )
     }
 }
