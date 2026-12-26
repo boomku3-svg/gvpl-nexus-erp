@@ -93,6 +93,23 @@ import { nextPurchaseDocNo, serializePurchaseLineItems } from '../data/purchaseC
 import { resolveWorkbenchForProduct } from '../lib/itemWorkbench';
 import { evaluatePartyCreditStatus, fmtInr } from '../lib/phase4Engines';
 import { safeLower, safeStr } from '../lib/cloudSanitizer';
+import { AdminOverrideModal, SalesQapPanel, Stage8PaintNameplatePanel } from '../components/ValveLifecyclePanels';
+import {
+  EMPTY_SALES_QAP_META,
+  EMPTY_STAGE8_META,
+  evaluateDispatchComplianceGate,
+  evaluateQapGadGate,
+  mergeSalesQapMeta,
+  mergeStage8DispatchMeta,
+  parseSalesQapMeta,
+  parseStage8DispatchMeta,
+  stripSalesQapMeta,
+  stripStage8DispatchMeta,
+  type ComplianceGateResult,
+  type SalesQapMeta,
+  type Stage8DispatchMeta,
+} from '../lib/valveLifecycleEngine';
+import { printSsNameplateWeb } from '../lib/valveLifecyclePrint';
 import { FIRESTORE_COLLECTIONS, type DispatchRecord, type PrcRecord, type PurchaseDocRecord, type SalesDocRecord } from '../types/erp';
 
 type SalesDocMode = 'ENQUIRY' | 'QUOTATION' | 'SALES_ORDER';
@@ -476,6 +493,11 @@ export const SalesDocumentModal: React.FC<{
   const [specialReqs, setSpecialReqs] = useState<string[]>([]);
   const [customSpecNote, setCustomSpecNote] = useState('');
   const [clientSuppliedItems, setClientSuppliedItems] = useState('');
+  const [qapMeta, setQapMeta] = useState<SalesQapMeta>({ ...EMPTY_SALES_QAP_META });
+  const [qapGateModal, setQapGateModal] = useState<{
+    gate: ComplianceGateResult;
+    pendingAction: (overrideReason?: string) => Promise<void>;
+  } | null>(null);
   const [autoDemandBusy, setAutoDemandBusy] = useState(false);
 
   const [showTerms, setShowTerms] = useState(false);
@@ -522,7 +544,8 @@ export const SalesDocumentModal: React.FC<{
         customSpecNote: parsedMeta.customSpecNote,
         clientSuppliedItems: parsedMeta.clientSuppliedItems,
         termsText: stripSalesOrderMeta(initial.termsAndConditions) || DEFAULT_GVPL_QUOTATION_TERMS,
-        remark: initial.remark || '',
+        remark: stripSalesQapMeta(initial.remark || ''),
+        qapMeta: parseSalesQapMeta(initial.remark),
         lines: parseSalesLines(initial.itemsJson),
       };
     }
@@ -550,6 +573,7 @@ export const SalesDocumentModal: React.FC<{
       clientSuppliedItems: '',
       termsText: mode === 'QUOTATION' ? DEFAULT_GVPL_QUOTATION_TERMS : '',
       remark: '',
+      qapMeta: { ...EMPTY_SALES_QAP_META },
       lines: [] as SalesLineItem[],
     };
   }, [initial, defaultDocNo, mode, currentMember]);
@@ -578,6 +602,7 @@ export const SalesDocumentModal: React.FC<{
     setClientSuppliedItems(v.clientSuppliedItems);
     setTermsText(v.termsText);
     setRemark(v.remark);
+    setQapMeta(v.qapMeta || { ...EMPTY_SALES_QAP_META });
     setLines(v.lines);
   }, []);
 
@@ -772,7 +797,8 @@ export const SalesDocumentModal: React.FC<{
         : isAdmin
           ? '[ADMIN CREDIT WARNING ACKNOWLEDGED]'
           : '[CREDIT HOLD — PENDING ADMIN APPROVAL]';
-    const finalRemark = [remark.trim(), creditTag].filter(Boolean).join(' | ');
+    const plainFinalRemark = [stripSalesQapMeta(remark.trim()), creditTag].filter(Boolean).join(' | ');
+    const finalRemark = mergeSalesQapMeta(plainFinalRemark, qapMeta);
     const finalStatus = breached && !(isAdmin && creditOverride) ? 'PENDING' : status;
 
     const validation = validateSalesDocSave({
@@ -1372,9 +1398,13 @@ export const SalesDocumentModal: React.FC<{
                           disabled={autoDemandBusy || !customerName.trim()}
                           onClick={async () => {
                             if (autoDemandBusy) return;
-                            setAutoDemandBusy(true);
-                            try {
-                              const banner = buildSpecialRequirementsBanner(currentOrderMeta, customerName.trim(), docNo.trim());
+                            const runCreatePrcs = async (overrideReason?: string) => {
+                              setAutoDemandBusy(true);
+                              try {
+                                const bannerBase = buildSpecialRequirementsBanner(currentOrderMeta, customerName.trim(), docNo.trim());
+                                const banner = overrideReason
+                                  ? `${bannerBase} | QAP OVERRIDE: ${overrideReason}`
+                                  : bannerBase;
                               const existingPrcs = [...allPrcOrders];
                               let createdCount = 0;
                               let skippedCount = 0;
@@ -1436,9 +1466,25 @@ export const SalesDocumentModal: React.FC<{
                                   : `Created ${createdCount} Production PRC(s) carrying Special PO Requirements`,
                                 createdCount > 0 ? 'success' : 'info'
                               );
-                            } finally {
-                              setAutoDemandBusy(false);
+                              } finally {
+                                setAutoDemandBusy(false);
+                              }
+                            };
+                            const previewDoc = {
+                              ...(initial || {}),
+                              docType: mode,
+                              docNo: docNo.trim(),
+                              remark: mergeSalesQapMeta(remark, qapMeta),
+                            } as SalesDocRecord;
+                            const gate = evaluateQapGadGate(previewDoc);
+                            if (!gate.allowed) {
+                              setQapGateModal({
+                                gate,
+                                pendingAction: (overrideReason) => runCreatePrcs(overrideReason),
+                              });
+                              return;
                             }
+                            await runCreatePrcs();
                           }}
                           className="px-2.5 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
                         >
@@ -1520,6 +1566,30 @@ export const SalesDocumentModal: React.FC<{
                   <Field label="Packing & Forwarding" value={packingAmount} onChange={setPackingAmount} type="number" />
                 </div>
                 <TextAreaField label="Notes / Commercial Remark" value={remark} onChange={setRemark} rows={2} />
+                {(mode === 'SALES_ORDER' || mode === 'QUOTATION') && (
+                  <SalesQapPanel
+                    meta={qapMeta}
+                    onChange={setQapMeta}
+                    configMasters={configMasters}
+                    selectedValveName={lines[0]?.itemName || ''}
+                  />
+                )}
+                <AdminOverrideModal
+                  open={Boolean(qapGateModal)}
+                  title="QAP / GAD Approval Gate"
+                  gate={qapGateModal?.gate || null}
+                  isAdmin={isAdmin}
+                  onClose={() => setQapGateModal(null)}
+                  onConfirmOverride={(reason) => {
+                    const nextRemark = [stripSalesQapMeta(remark), `QAP ADMIN OVERRIDE: ${reason}`]
+                      .filter(Boolean)
+                      .join(' | ');
+                    setRemark(nextRemark);
+                    const act = qapGateModal?.pendingAction;
+                    setQapGateModal(null);
+                    if (act) void act(reason);
+                  }}
+                />
                 {mode === 'QUOTATION' && (
                   <div>
                     <button
@@ -2288,12 +2358,15 @@ export const DeliveryChallanModal: React.FC<{
   ) => Promise<void>;
 }> = ({ open, initial, defaultNo, salesOrders, onClose, onSave }) => {
   const {
+    companyInfo,
     items,
     parties,
     configMasters,
     bomDefinitions,
     qcRecords,
     allQcRecords,
+    qaComplianceRecords,
+    valveSerials,
     financeVouchers,
     dispatchRecords,
     allDispatchRecords,
@@ -2350,6 +2423,9 @@ export const DeliveryChallanModal: React.FC<{
   const [manualGrossWeight, setManualGrossWeight] = useState(false);
   const [manualBatchKeys, setManualBatchKeys] = useState<Set<string>>(() => new Set());
   const [remark, setRemark] = useState('');
+  const [stage8Meta, setStage8Meta] = useState<Stage8DispatchMeta>({ ...EMPTY_STAGE8_META });
+  const [dispatchGate, setDispatchGate] = useState<ComplianceGateResult | null>(null);
+  const [dispatchOverrideOpen, setDispatchOverrideOpen] = useState(false);
 
   const [showImportSo, setShowImportSo] = useState(false);
   const [showImportPacking, setShowImportPacking] = useState(false);
@@ -2411,7 +2487,8 @@ export const DeliveryChallanModal: React.FC<{
         packingStandard: initial.packingStandard || '',
         packingMaterial: initial.packingMaterial || '',
         qtyPerBox: Number(initial.qtyPerBox || 0),
-        boxNotes: stripLogisticsMeta(initial.boxDetailsText),
+        boxNotes: stripStage8DispatchMeta(stripLogisticsMeta(initial.boxDetailsText)),
+        stage8Meta: parseStage8DispatchMeta(initial.boxDetailsText),
         photoProofDataUrl: initial.photoProofDataUrl || '',
         status: (initial.status || 'DISPATCHED') as DispatchRecord['status'],
         lines: parseSalesLines(initial.itemsJson),
@@ -2445,6 +2522,7 @@ export const DeliveryChallanModal: React.FC<{
       packingMaterial: '',
       qtyPerBox: 0,
       boxNotes: '',
+      stage8Meta: { ...EMPTY_STAGE8_META },
       photoProofDataUrl: '',
       status: 'DISPATCHED' as DispatchRecord['status'],
       lines: [] as SalesLineItem[],
@@ -2479,6 +2557,7 @@ export const DeliveryChallanModal: React.FC<{
     setPackingMaterial(v.packingMaterial);
     setQtyPerBox(v.qtyPerBox);
     setBoxNotes(v.boxNotes);
+    setStage8Meta(v.stage8Meta);
     setPhotoProofDataUrl(v.photoProofDataUrl);
     setStatus(v.status);
     setLines(v.lines);
@@ -2697,7 +2776,7 @@ export const DeliveryChallanModal: React.FC<{
     if (prefill.packingStandard) setPackingStandard(prefill.packingStandard);
     if (prefill.packingMaterial) setPackingMaterial(prefill.packingMaterial);
     if (prefill.qtyPerBox) setQtyPerBox(Number(prefill.qtyPerBox));
-    setBoxNotes(stripLogisticsMeta(prefill.boxDetailsText));
+    setBoxNotes(stripStage8DispatchMeta(stripLogisticsMeta(prefill.boxDetailsText)));
     setLines(parseSalesLines(prefill.itemsJson));
     setBatches(parseChallanBatches(prefill.batchDetailsJson));
     if (!remark.trim()) setRemark(`From Packing ${pk.dispatchNo}`);
@@ -2743,20 +2822,7 @@ export const DeliveryChallanModal: React.FC<{
     if (delta.qtyPerBox !== qtyPerBox) setQtyPerBox(delta.qtyPerBox);
   };
 
-  const handleSubmit = async () => {
-    if (saving) return;
-    if (!dispatchNo.trim() || !customerName.trim()) {
-      setError('Challan No. and Customer Name are required.');
-      return;
-    }
-    if (lines.length === 0) {
-      setError('Import a Sales Order / Packing Slip or add at least one dispatched Finish Goods item.');
-      return;
-    }
-    if (lines.some((l) => !Number.isFinite(l.qty) || l.qty <= 0)) {
-      setError('Every Delivery Challan line item must have Qty greater than 0.');
-      return;
-    }
+  const executeSaveChallan = async (overrideReason?: string) => {
     const breached = Boolean(dcCreditStatus?.isBreached);
     const creditTag = !breached
       ? ''
@@ -2765,7 +2831,10 @@ export const DeliveryChallanModal: React.FC<{
         : isAdmin
           ? '[ADMIN CREDIT WARNING ACKNOWLEDGED]'
           : '[CREDIT HOLD — PENDING ADMIN APPROVAL]';
-    const finalRemark = [remark.trim(), creditTag].filter(Boolean).join(' | ');
+    const overrideTag = overrideReason
+      ? `[ADMIN DISPATCH OVERRIDE: ${overrideReason.slice(0, 120)}]`
+      : '';
+    const finalRemark = [remark.trim(), creditTag, overrideTag].filter(Boolean).join(' | ');
     const effectivePodStatus: PodStatus =
       podStatus === 'DELIVERED' || status === 'COMPLETED' ? 'DELIVERED' : podStatus;
     const finalStatus =
@@ -2775,9 +2844,28 @@ export const DeliveryChallanModal: React.FC<{
           ? 'COMPLETED'
           : status;
 
-    const defaultPlainBoxSummary =
+    const effectiveStage8: Stage8DispatchMeta = overrideReason
+      ? { ...stage8Meta, adminOverrideReason: overrideReason }
+      : stage8Meta;
+    const hasStage8Data =
+      effectiveStage8.dftMicrons > 0 ||
+      Boolean(effectiveStage8.primerCoat.trim()) ||
+      Boolean(effectiveStage8.intermediateCoat.trim()) ||
+      Boolean(effectiveStage8.finishCoat.trim()) ||
+      Boolean(effectiveStage8.ralCode.trim()) ||
+      effectiveStage8.adhesionOk ||
+      effectiveStage8.nameplateVerified ||
+      effectiveStage8.flowArrowVerified ||
+      effectiveStage8.monogramVerified ||
+      Boolean(effectiveStage8.adminOverrideReason.trim());
+
+    const rawPlainBoxSummary =
       boxNotes.trim() || lines.map((l) => `${l.itemName} x ${l.qty} ${l.uom}`).join('; ');
-    const encodedBoxText = serializeBoxDetailsWithLogistics(defaultPlainBoxSummary, {
+    const cappedSummary = rawPlainBoxSummary.slice(0, 600);
+    const boxWithS8 = hasStage8Data
+      ? mergeStage8DispatchMeta(cappedSummary, effectiveStage8)
+      : cappedSummary;
+    const encodedBoxText = serializeBoxDetailsWithLogistics(boxWithS8, {
       ...EMPTY_LOGISTICS_META,
       packingNo: linkedPackingNo.trim(),
       ewayBillNo: ewayBillNo.trim(),
@@ -2847,6 +2935,39 @@ export const DeliveryChallanModal: React.FC<{
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async () => {
+    if (saving) return;
+    if (!dispatchNo.trim() || !customerName.trim()) {
+      setError('Challan No. and Customer Name are required.');
+      return;
+    }
+    if (lines.length === 0) {
+      setError('Import a Sales Order / Packing Slip or add at least one dispatched Finish Goods item.');
+      return;
+    }
+    if (lines.some((l) => !Number.isFinite(l.qty) || l.qty <= 0)) {
+      setError('Every Delivery Challan line item must have Qty greater than 0.');
+      return;
+    }
+    const isReleaseAttempt = status !== 'CANCELLED' && status !== 'READY' && status !== 'DELAYED';
+    const gate = evaluateDispatchComplianceGate({
+      soNo: soNo.trim(),
+      prcNo: batches[0]?.batchNo || initial?.prcNo || '',
+      salesDocs: allSalesDocs,
+      qcRecords: qcPool,
+      qaRecords: qaComplianceRecords,
+      valveSerials,
+      stage8: stage8Meta,
+      requireStage8Checks: isReleaseAttempt,
+    });
+    if (!gate.allowed && status !== 'CANCELLED') {
+      setDispatchGate(gate);
+      setDispatchOverrideOpen(true);
+      return;
+    }
+    await executeSaveChallan();
   };
 
   return (
@@ -3316,6 +3437,22 @@ export const DeliveryChallanModal: React.FC<{
             <TextAreaField label="Delivery Challan Remark" value={remark} onChange={setRemark} rows={2} />
           </div>
 
+          <Stage8PaintNameplatePanel
+            meta={stage8Meta}
+            onChange={setStage8Meta}
+            onPrintNameplate={() => {
+              const prcKey = (batches[0]?.batchNo || initial?.prcNo || '').trim().toLowerCase();
+              const matched = prcKey
+                ? valveSerials.filter((s) => s.prcNo.trim().toLowerCase() === prcKey)
+                : [];
+              if (matched.length === 0) {
+                setError('No valve serial records found for the linked PRC lot to print SS Nameplates.');
+                return;
+              }
+              printSsNameplateWeb(companyInfo, matched);
+            }}
+          />
+
           <DriveAttachmentControl
             value={photoProofDataUrl}
             onChange={setPhotoProofDataUrl}
@@ -3349,6 +3486,18 @@ export const DeliveryChallanModal: React.FC<{
         onCreated={(created, meta) => {
           if (meta?.targetType === 'CUSTOMER') applyCustomer(created);
           if (meta?.targetType === 'TRANSPORT') setTransportName(created);
+        }}
+      />
+
+      <AdminOverrideModal
+        open={dispatchOverrideOpen}
+        title="Pre-Dispatch Compliance Gate Blocked"
+        gate={dispatchGate}
+        isAdmin={isAdmin}
+        onClose={() => setDispatchOverrideOpen(false)}
+        onConfirmOverride={(reason) => {
+          setDispatchOverrideOpen(false);
+          void executeSaveChallan(reason);
         }}
       />
     </>

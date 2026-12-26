@@ -1,12 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { Award, CheckCircle2, Edit2, FileCheck2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { Award, CheckCircle2, Edit2, FileCheck2, Plus, Printer, ShieldCheck, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DriveAttachmentControl, DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { TpiWitnessHoldPointsPanel } from '../components/ValveLifecyclePanels';
 import { exportToCsv } from '../lib/csv';
 import { daysUntilDate, todayDisplayDate } from '../lib/phase4Engines';
 import { buildQualityRbacCapabilities, validateQaComplianceRecord } from '../lib/qualityValidation';
+import {
+  EMPTY_TPI_META,
+  mergeTpiWitnessMeta,
+  parseTpiWitnessMeta,
+  stripTpiWitnessMeta,
+  type TpiWitnessMeta,
+} from '../lib/valveLifecycleEngine';
+import { printInspectionCallLetterWeb } from '../lib/valveLifecyclePrint';
 import { FIRESTORE_COLLECTIONS, type QaComplianceRecord } from '../types/erp';
 
 type QaMode = 'CALIBRATION' | 'TPI_INSPECTION' | 'DOC_VAULT';
@@ -21,6 +30,7 @@ function computeCalBadge(rec: QaComplianceRecord): QaComplianceRecord['status'] 
 
 export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode }) => {
   const {
+    companyInfo,
     qaComplianceRecords,
     prcOrders,
     salesDocs,
@@ -74,6 +84,10 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
   const [photoProofDataUrl, setPhotoProofDataUrl] = useState('');
   const [status, setStatus] = useState<QaComplianceRecord['status']>('VALID');
   const [remark, setRemark] = useState('');
+  const [tpiMeta, setTpiMeta] = useState<TpiWitnessMeta>({
+    ...EMPTY_TPI_META,
+    holdPoints: ['PENDING', 'PENDING', 'PENDING', 'PENDING'],
+  });
 
   const modeRecords = useMemo(
     () => qaComplianceRecords.filter((r) => r.recordType === mode),
@@ -106,7 +120,12 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
       rec?.status ||
         (mode === 'CALIBRATION' ? 'VALID' : mode === 'TPI_INSPECTION' ? 'SCHEDULED' : 'ACTIVE')
     );
-    setRemark(rec?.remark || '');
+    setRemark(mode === 'TPI_INSPECTION' ? stripTpiWitnessMeta(rec?.remark) : rec?.remark || '');
+    setTpiMeta(
+      mode === 'TPI_INSPECTION'
+        ? parseTpiWitnessMeta(rec?.remark)
+        : { ...EMPTY_TPI_META, holdPoints: ['PENDING', 'PENDING', 'PENDING', 'PENDING'] }
+    );
     setModalOpen(true);
   };
 
@@ -175,7 +194,10 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
           ownerName: ownerName.trim(),
           photoProofDataUrl,
           status,
-          remark: remark.trim(),
+          remark:
+            mode === 'TPI_INSPECTION'
+              ? mergeTpiWitnessMeta(remark.trim(), tpiMeta)
+              : remark.trim(),
         },
         mode === 'CALIBRATION' ? 'NABL Calibration' : mode === 'TPI_INSPECTION' ? 'TPI Witness' : 'Controlled Doc',
         autoNo
@@ -386,7 +408,12 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
                     <td className="px-3 py-2 font-mono font-bold text-[var(--gvpl-accent)]">{rec.docNo}</td>
                     <td className="px-3 py-2">
                       <div className="font-semibold text-[var(--gvpl-text)]">{rec.title || rec.gaugeCode}</div>
-                      {rec.remark && <div className="text-[11px] text-[var(--gvpl-text-sec)] truncate max-w-xs">{rec.remark}</div>}
+                      {(() => {
+                        const displayRem = mode === 'TPI_INSPECTION' ? stripTpiWitnessMeta(rec.remark) : rec.remark;
+                        return displayRem ? (
+                          <div className="text-[11px] text-[var(--gvpl-text-sec)] truncate max-w-xs">{displayRem}</div>
+                        ) : null;
+                      })()}
                     </td>
                     <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">
                       {mode === 'CALIBRATION'
@@ -428,6 +455,16 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
                     </td>
                     <td className="px-3 py-2 text-right">
                       <div className="inline-flex items-center gap-1">
+                        {mode === 'TPI_INSPECTION' && (
+                          <button
+                            type="button"
+                            onClick={() => printInspectionCallLetterWeb(companyInfo, rec)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent-soft)]"
+                            title="Print Inspection Call Letter"
+                          >
+                            <Printer className="w-3 h-3" /> Call Letter
+                          </button>
+                        )}
                         {rbac.canModifyQuality && mode === 'TPI_INSPECTION' && rec.status !== 'RELEASED' && (
                           <button
                             type="button"
@@ -479,7 +516,7 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
               ? editing ? `Edit ${editing.docNo}` : 'Schedule Third-Party Inspection (TPI)'
               : editing ? `Edit ${editing.docNo}` : 'Add Controlled Document'
         }
-        maxWidthClass="max-w-xl"
+        maxWidthClass={mode === 'TPI_INSPECTION' ? 'max-w-2xl' : 'max-w-xl'}
       >
         <div className="space-y-3 text-xs">
           {err && <InlineFormError message={err} />}
@@ -566,6 +603,7 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
                   onChange={(v) => setStatus(v as QaComplianceRecord['status'])}
                 />
               </div>
+              <TpiWitnessHoldPointsPanel meta={tpiMeta} onChange={setTpiMeta} />
             </>
           )}
 

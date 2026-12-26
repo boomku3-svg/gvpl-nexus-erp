@@ -5935,7 +5935,8 @@ class ErpViewModel(
         shortQty: Double,
         location: String,
         remark: String,
-        adminOverride: Boolean = false
+        adminOverride: Boolean = false,
+        extraDetails: com.example.data.QualityDetails? = null
     ) {
         if (adminOverride && !_session.value.isAdmin) {
             showMessage("Only Workspace Admin can override completed Inward QC.")
@@ -5975,7 +5976,22 @@ class ErpViewModel(
             location = location.ifBlank { liveGrn.rack.ifBlank { liveGrn.location } },
             uom = liveGrn.uom.ifBlank { "NOS" },
             price = liveGrn.price,
-            shortQty = shortQty
+            shortQty = shortQty,
+            componentRole = extraDetails?.componentRole.orEmpty(),
+            foundryName = extraDetails?.foundryName.orEmpty(),
+            materialGrade = extraDetails?.materialGrade.orEmpty(),
+            mtcType = extraDetails?.mtcType.orEmpty(),
+            mtcVerified = extraDetails?.mtcVerified ?: false,
+            chemSpec = extraDetails?.chemSpec.orEmpty(),
+            tensileMpa = extraDetails?.tensileMpa.orEmpty(),
+            yieldMpa = extraDetails?.yieldMpa.orEmpty(),
+            elongationPct = extraDetails?.elongationPct.orEmpty(),
+            hardnessBhn = extraDetails?.hardnessBhn.orEmpty(),
+            charpyJoules = extraDetails?.charpyJoules.orEmpty(),
+            ibrFormRef = extraDetails?.ibrFormRef.orEmpty(),
+            ibrStampVerified = extraDetails?.ibrStampVerified ?: false,
+            inspectionAgency = extraDetails?.inspectionAgency.orEmpty(),
+            adminOverrideReason = extraDetails?.adminOverrideReason.orEmpty()
         )
         val safeProductName = liveGrn.itemName.ifBlank {
             StoreCatalog.parseStoreLineItems(liveGrn).firstOrNull()?.itemName.orEmpty()

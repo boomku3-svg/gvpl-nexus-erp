@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.ConfigMasterRecord
 import com.example.data.ConfigurationValidation
 import com.example.data.GvplConfigCatalog
+import com.example.data.ValveLifecycleEngine
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpTextField
@@ -942,13 +943,21 @@ private fun PlantMasterFormDialog(
     var colorCode by remember { mutableStateOf(initial.colorCode) }
     var refCode by remember { mutableStateOf(initial.refCode) }
     var details by remember { mutableStateOf(initial.details) }
+    var category by remember { mutableStateOf(initial.category) }
+    var stepOrder by remember { mutableStateOf(if (initial.numericA > 0.0) formatCleanNum(initial.numericA) else "") }
     var activeLabel by remember { mutableStateOf(if (initial.status == "INACTIVE") "Inactive" else "Active") }
+    val isProcessStage = initial.masterType == "PROCESS_STAGE"
+    val scopeOptions = remember {
+        listOf("") + ValveLifecycleEngine.VALVE_FAMILIES + ValveLifecycleEngine.CATALOG.map { it.name }
+    }
 
-    val candidate = remember(initial, code, name, subtitle, colorCode, refCode, details, activeLabel) {
+    val candidate = remember(initial, code, name, subtitle, colorCode, refCode, details, category, stepOrder, activeLabel) {
         initial.copy(
             code = code.trim().uppercase(),
             name = name.trim(),
             subtitle = subtitle.trim(),
+            category = if (isProcessStage) category.trim() else initial.category,
+            numericA = if (isProcessStage) stepOrder.toDoubleOrNull() ?: 0.0 else initial.numericA,
             colorCode = colorCode.trim().uppercase(),
             refCode = refCode.trim(),
             details = details.trim(),
@@ -982,6 +991,23 @@ private fun PlantMasterFormDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ErpTextField(colorCode, { colorCode = it }, "Colour Code", Modifier.weight(1f))
             ErpTextField(refCode, { refCode = it }, "Reference / Link", Modifier.weight(1f))
+        }
+        if (isProcessStage) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ErpDropdownField(
+                    label = "Valve Family / Scope",
+                    selectedValue = category,
+                    options = scopeOptions,
+                    onSelect = { category = it },
+                    modifier = Modifier.weight(1.3f)
+                )
+                ErpTextField(
+                    value = stepOrder,
+                    onValueChange = { stepOrder = it.filter { c -> c.isDigit() || c == '.' } },
+                    label = "Step Order",
+                    modifier = Modifier.weight(0.7f)
+                )
+            }
         }
         ErpTextField(details, { details = it }, "Details / Remarks", singleLine = false, minLines = 2)
     }

@@ -79,6 +79,55 @@ export interface QualityDetails {
   issueTo?: string;
   linkedGaugeRecordId?: string;
   parameters?: QcParameterRow[];
+  // Stage 2: Raw Material / Foundry / MTC / Chem-Mech / IBR
+  componentRole?: string;
+  foundryName?: string;
+  materialGrade?: string;
+  mtcType?: string;
+  mtcVerified?: boolean;
+  chemSpec?: string;
+  tensileMpa?: string;
+  yieldMpa?: string;
+  elongationPct?: string;
+  hardnessBhn?: string;
+  charpyJoules?: string;
+  ibrFormRef?: string;
+  ibrStampVerified?: boolean;
+  // Stage 3: NDT Inspection Checklist
+  ndtVtMssSp55?: string;
+  ndtRtFilmId?: string;
+  ndtUtResult?: string;
+  ndtMpiResult?: string;
+  ndtLpiResult?: string;
+  ndtPmiPre?: string;
+  ndtPmiPost?: string;
+  // Stage 4: Machining & Special Processes
+  machiningChecks?: string;
+  specialProcesses?: string;
+  faceToFaceMm?: string;
+  flangeDimOk?: boolean;
+  utWallThicknessMm?: string;
+  // Stage 6: API 598 / EN 12266 Pressure, Leakage, Chloride & Special Valve Tests
+  backseatBar?: number;
+  closureDirection?: string;
+  testMedium?: string;
+  waterChloridePpm?: number;
+  leakageRate?: string;
+  safetySetBar?: number;
+  safetyBlowdownPct?: number;
+  safetyReseatBar?: number;
+  controlCv?: string;
+  controlStrokeOk?: boolean;
+  heliumLeakRate?: string;
+  cryoTempC?: number;
+  fireSafeRef?: string;
+  fugitiveRef?: string;
+  openingTorqueNm?: number;
+  closingTorqueNm?: number;
+  trunnionBearingOk?: boolean;
+  // Governance
+  inspectionAgency?: string;
+  adminOverrideReason?: string;
 }
 
 export const REJECTION_DECISIONS = [

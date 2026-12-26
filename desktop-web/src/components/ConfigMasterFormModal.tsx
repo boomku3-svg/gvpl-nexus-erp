@@ -19,6 +19,7 @@ import {
   validateAndNormalizeConfigMaster,
 } from '../lib/configurationValidation';
 import type { ConfigMasterRecord } from '../types/erp';
+import { VALVE_FAMILIES, VALVE_LIFECYCLE_CATALOG } from '../lib/valveLifecycleEngine';
 
 export interface ConfigMasterFormModalProps {
   open: boolean;
@@ -555,6 +556,27 @@ export const ConfigMasterFormModal: React.FC<ConfigMasterFormModalProps> = ({
               </div>
               <Field label="Colour Code" value={colorCode} onChange={(v) => setColorCode(v.toUpperCase())} mono />
               <Field label="Reference / Link" value={refCode} onChange={setRefCode} />
+              {tab === 'PROCESS_STAGE' && (
+                <>
+                  <SelectField
+                    label="Valve Family / Scope"
+                    value={category}
+                    options={[
+                      '',
+                      ...VALVE_FAMILIES,
+                      ...VALVE_LIFECYCLE_CATALOG.map((spec) => spec.name),
+                    ]}
+                    onChange={setCategory}
+                  />
+                  <Field
+                    label="Step Sequence Order"
+                    value={numericA}
+                    type="number"
+                    onChange={setNumericA}
+                    placeholder="10"
+                  />
+                </>
+              )}
             </div>
             <TextAreaField label="Details / Remarks" value={details} onChange={setDetails} rows={2} />
           </div>

@@ -49,6 +49,13 @@ import com.example.data.ItemWorkbenchCatalog
 import com.example.data.MachineDowntimeRecord
 import com.example.data.PackingBatchRow
 import com.example.data.PackingDispatchEngine
+import com.example.data.ComplianceGateResult
+import com.example.data.QaComplianceRecord
+import com.example.data.SalesQapMeta
+import com.example.data.Stage8DispatchMeta
+import com.example.data.ValveLifecycleEngine
+import com.example.data.ValveSerialRecord
+import com.example.services.ShareAndLabelService
 import com.example.data.PartyRecord
 import com.example.data.Phase4Engines
 import com.example.data.PodStatus
@@ -59,6 +66,7 @@ import com.example.data.SalesFeasibilityEngine
 import com.example.data.SalesLineItem
 import com.example.data.SalesOrderEngineeringMeta
 import com.example.data.SalesValidation
+import androidx.compose.ui.platform.LocalContext
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DriveAttachmentPickerField
 import com.example.ui.components.ErpDropdownField
@@ -338,7 +346,9 @@ fun SalesDocumentFormDialog(
             )
         )
     }
-    var remark by remember { mutableStateOf(initial?.remark ?: "") }
+    var remark by remember { mutableStateOf(ValveLifecycleEngine.stripSalesQapMeta(initial?.remark ?: "")) }
+    var qapMeta by remember { mutableStateOf(ValveLifecycleEngine.parseSalesQapMeta(initial?.remark)) }
+    var pendingQapGate by remember { mutableStateOf<ComplianceGateResult?>(null) }
 
     var editingLineIndex by remember { mutableStateOf<Int?>(null) }
     var showLineEditor by remember { mutableStateOf(false) }
@@ -431,7 +441,8 @@ fun SalesDocumentFormDialog(
                 isAdmin -> "[ADMIN CREDIT WARNING ACKNOWLEDGED]"
                 else -> "[CREDIT HOLD — PENDING ADMIN APPROVAL]"
             }
-            val finalRemark = listOf(remark.trim(), creditTag).filter { it.isNotBlank() }.joinToString(" | ")
+            val plainFinalRemark = listOf(ValveLifecycleEngine.stripSalesQapMeta(remark.trim()), creditTag).filter { it.isNotBlank() }.joinToString(" | ")
+            val finalRemark = ValveLifecycleEngine.mergeSalesQapMeta(plainFinalRemark, qapMeta)
             val finalStatus = if (breached && !(isAdmin && creditOverrideApproved)) {
                 "PENDING"
             } else {
@@ -822,6 +833,16 @@ fun SalesDocumentFormDialog(
                                 if (onCreatePrcsFromOrder != null) {
                                     OutlinedButton(
                                         onClick = {
+                                            val previewDoc = (initial ?: SalesDocRecord()).copy(
+                                                docType = docType,
+                                                docNo = docNo.trim(),
+                                                remark = ValveLifecycleEngine.mergeSalesQapMeta(remark, qapMeta)
+                                            )
+                                            val gate = ValveLifecycleEngine.evaluateQapGadGate(previewDoc)
+                                            if (!gate.allowed) {
+                                                pendingQapGate = gate
+                                                return@OutlinedButton
+                                            }
                                             onCreatePrcsFromOrder(
                                                 docNo.trim(),
                                                 customerName.trim(),
@@ -891,6 +912,37 @@ fun SalesDocumentFormDialog(
         }
 
         ErpTextField(remark, { remark = it }, "Remark / Note", singleLine = false, minLines = 2)
+        if (docType == "SALES_ORDER" || docType == "QUOTATION") {
+            SalesQapSectionPanel(
+                meta = qapMeta,
+                onChange = { qapMeta = it },
+                configMasters = allConfigs,
+                selectedValveName = lines.firstOrNull()?.itemName.orEmpty()
+            )
+        }
+    }
+
+    pendingQapGate?.let { gate ->
+        ComplianceGateDialog(
+            title = "QAP / GAD Approval Gate",
+            gate = gate,
+            isAdmin = isAdmin,
+            onDismiss = { pendingQapGate = null },
+            onConfirmOverride = { reason ->
+                remark = listOf(ValveLifecycleEngine.stripSalesQapMeta(remark), "QAP ADMIN OVERRIDE: $reason")
+                    .filter { it.isNotBlank() }
+                    .joinToString(" | ")
+                pendingQapGate = null
+                onCreatePrcsFromOrder?.invoke(
+                    docNo.trim(),
+                    customerName.trim(),
+                    lines,
+                    currentOrderMeta.copy(customSpecNote = listOf(currentOrderMeta.customSpecNote, "QAP OVERRIDE: $reason").filter { it.isNotBlank() }.joinToString(" | ")),
+                    deliveryDate.ifBlank { feasibility.maxDeliveryDate }
+                )
+                autoActionNotice = "Created ${lines.size} PRC(s) with audited Admin Override."
+            }
+        )
     }
 
     if (showLineEditor) {
@@ -1449,6 +1501,9 @@ fun DeliveryChallanFormDialog(
     allConfigs: List<ConfigMasterRecord>,
     allParties: List<PartyRecord>,
     qcRecords: List<com.example.data.QcRecord> = emptyList(),
+    qaComplianceRecords: List<QaComplianceRecord> = emptyList(),
+    valveSerials: List<ValveSerialRecord> = emptyList(),
+    companyName: String = "Ghanshyam Valves Pvt. Ltd.",
     allFinanceVouchers: List<FinanceVoucherRecord> = emptyList(),
     isAdmin: Boolean = false,
     fyShort: String,
@@ -1459,6 +1514,7 @@ fun DeliveryChallanFormDialog(
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val context = LocalContext.current
     val isEditing = !initial?.id.isNullOrBlank()
     val initMeta = remember(initial?.boxDetailsText) {
         PackingDispatchEngine.parseLogisticsMeta(initial?.boxDetailsText)
@@ -1487,7 +1543,18 @@ fun DeliveryChallanFormDialog(
     var podStatus by remember { mutableStateOf(initMeta.podStatus) }
     var podDate by remember { mutableStateOf(initMeta.podDate) }
     var receivedBy by remember { mutableStateOf(initMeta.receivedBy) }
-    var boxNotes by remember { mutableStateOf(PackingDispatchEngine.stripLogisticsMeta(initial?.boxDetailsText)) }
+    var boxNotes by remember {
+        mutableStateOf(
+            ValveLifecycleEngine.stripStage8DispatchMeta(
+                PackingDispatchEngine.stripLogisticsMeta(initial?.boxDetailsText)
+            )
+        )
+    }
+    var stage8Meta by remember(initial?.id) {
+        mutableStateOf(ValveLifecycleEngine.parseStage8DispatchMeta(initial?.boxDetailsText))
+    }
+    var dispatchGateState by remember { mutableStateOf<ComplianceGateResult?>(null) }
+    var nameplatePreviewText by remember { mutableStateOf<String?>(null) }
     var photoProofDataUrl by remember { mutableStateOf(initial?.photoProofDataUrl ?: "") }
     var shipTo by remember { mutableStateOf(initial?.shipTo ?: "") }
     var boxCountText by remember { mutableStateOf((initial?.boxCount ?: 1).toString()) }
@@ -1552,89 +1619,127 @@ fun DeliveryChallanFormDialog(
             !initial?.invoiceNo.isNullOrBlank()
         )
 
+    fun executeSaveChallan(overrideReason: String? = null) {
+        val totalQty = lines.sumOf { it.qty }
+        val breached = creditStatus?.isBreached == true
+        val creditTag = when {
+            !breached -> ""
+            isAdmin && creditOverrideApproved -> "[ADMIN CREDIT OVERRIDE]"
+            isAdmin -> "[ADMIN CREDIT WARNING ACKNOWLEDGED]"
+            else -> "[CREDIT HOLD — PENDING ADMIN APPROVAL]"
+        }
+        val overrideTag = if (!overrideReason.isNullOrBlank()) {
+            "[ADMIN DISPATCH OVERRIDE: ${overrideReason.take(120)}]"
+        } else ""
+        val finalRemark = listOf(remark.trim(), creditTag, overrideTag).filter { it.isNotBlank() }.joinToString(" | ")
+        val effectivePodStatus = if (podStatus == PodStatus.DELIVERED || status == "COMPLETED") PodStatus.DELIVERED else podStatus
+        val finalStatus = when {
+            breached && !(isAdmin && creditOverrideApproved) -> "READY"
+            effectivePodStatus == PodStatus.DELIVERED && !status.equals("CANCELLED", true) -> "COMPLETED"
+            else -> status
+        }
+        val effectiveStage8 = if (!overrideReason.isNullOrBlank()) {
+            stage8Meta.copy(adminOverrideReason = overrideReason)
+        } else stage8Meta
+        val hasStage8Data = effectiveStage8.dftMicrons > 0.0 ||
+            effectiveStage8.primerCoat.isNotBlank() ||
+            effectiveStage8.intermediateCoat.isNotBlank() ||
+            effectiveStage8.finishCoat.isNotBlank() ||
+            effectiveStage8.ralCode.isNotBlank() ||
+            effectiveStage8.adhesionOk ||
+            effectiveStage8.nameplateVerified ||
+            effectiveStage8.flowArrowVerified ||
+            effectiveStage8.monogramVerified ||
+            effectiveStage8.adminOverrideReason.isNotBlank()
+        val rawBoxSummary = boxNotes.trim().ifBlank {
+            lines.joinToString("; ") { "${it.itemName} x ${ErpFormatters.qty(it.qty)} ${it.uom}" }
+        }.take(600)
+        val boxWithStage8 = if (hasStage8Data) {
+            ValveLifecycleEngine.mergeStage8DispatchMeta(rawBoxSummary, effectiveStage8)
+        } else rawBoxSummary
+        val encodedBoxDetails = PackingDispatchEngine.serializeBoxDetailsWithLogistics(
+            boxWithStage8,
+            com.example.data.DispatchLogisticsMeta(
+                packingNo = linkedPackingNo.trim(),
+                ewayBillNo = ewayBillNo.trim(),
+                lrDate = lrDate.trim(),
+                driverPhone = driverPhone.trim(),
+                podStatus = effectivePodStatus,
+                podDate = podDate.trim(),
+                receivedBy = receivedBy.trim()
+            )
+        )
+        val candidate = (initial ?: DispatchRecord()).copy(
+            recordType = "DELIVERY_CHALLAN",
+            dispatchNo = dcNo.trim(),
+            dispatchDate = dcDate.trim(),
+            targetDate = dcDate.trim(),
+            prcNo = batchRows.firstOrNull()?.batchNo ?: initial?.prcNo.orEmpty(),
+            customerName = customerName.trim(),
+            customerGstin = customerGstin.trim().uppercase(Locale.US),
+            soNo = soNo.trim(),
+            poNo = poNo.trim(),
+            poDate = poDate.trim(),
+            transportName = transportName.trim(),
+            vehicleNo = vehicleNo.trim().uppercase(Locale.US),
+            lrNo = lrNo.trim(),
+            shipTo = shipTo.trim(),
+            boxDetailsText = encodedBoxDetails,
+            photoProofDataUrl = photoProofDataUrl.trim(),
+            itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
+            productName = lines.firstOrNull()?.itemName ?: "",
+            packingStandard = packingStandard.trim(),
+            packingMaterial = packingMaterial.trim(),
+            qtyPerBox = qtyPerBox,
+            totalQty = totalQty,
+            boxCount = (boxCountText.toIntOrNull() ?: 1).coerceAtLeast(1),
+            netWeightKg = netWeightText.toDoubleOrNull() ?: (initial?.netWeightKg ?: 0.0),
+            grossWeightKg = grossWeightText.toDoubleOrNull() ?: (initial?.grossWeightKg ?: 0.0),
+            batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(batchRows),
+            status = finalStatus,
+            remark = finalRemark
+        )
+        val valRes = SalesValidation.validateDispatchSave(
+            dsp = candidate,
+            existingDispatches = allDispatches,
+            allSalesDocs = salesOrders,
+            items = items,
+            prcs = allPrcs,
+            qcRecords = qcRecords,
+            previousDispatch = initial,
+            financeVouchers = allFinanceVouchers
+        )
+        if (!valRes.valid) {
+            errorText = valRes.errors.joinToString("\n")
+            return
+        }
+        errorText = null
+        onSave(candidate)
+        onDismiss()
+    }
+
     ErpFormDialog(
         title = if (!isEditing) "Add Delivery Challan" else "Edit Delivery Challan (${initial?.dispatchNo})",
         confirmLabel = "Save Delivery Challan",
         onDismiss = onDismiss,
         confirmEnabled = customerName.isNotBlank() && lines.isNotEmpty(),
         onConfirm = {
-            val totalQty = lines.sumOf { it.qty }
-            val breached = creditStatus?.isBreached == true
-            val creditTag = when {
-                !breached -> ""
-                isAdmin && creditOverrideApproved -> "[ADMIN CREDIT OVERRIDE]"
-                isAdmin -> "[ADMIN CREDIT WARNING ACKNOWLEDGED]"
-                else -> "[CREDIT HOLD — PENDING ADMIN APPROVAL]"
-            }
-            val finalRemark = listOf(remark.trim(), creditTag).filter { it.isNotBlank() }.joinToString(" | ")
-            val effectivePodStatus = if (podStatus == PodStatus.DELIVERED || status == "COMPLETED") PodStatus.DELIVERED else podStatus
-            val finalStatus = when {
-                breached && !(isAdmin && creditOverrideApproved) -> "READY"
-                effectivePodStatus == PodStatus.DELIVERED && !status.equals("CANCELLED", true) -> "COMPLETED"
-                else -> status
-            }
-            val defaultBoxSummary = boxNotes.trim().ifBlank {
-                lines.joinToString("; ") { "${it.itemName} x ${ErpFormatters.qty(it.qty)} ${it.uom}" }
-            }
-            val encodedBoxDetails = PackingDispatchEngine.serializeBoxDetailsWithLogistics(
-                defaultBoxSummary,
-                com.example.data.DispatchLogisticsMeta(
-                    packingNo = linkedPackingNo.trim(),
-                    ewayBillNo = ewayBillNo.trim(),
-                    lrDate = lrDate.trim(),
-                    driverPhone = driverPhone.trim(),
-                    podStatus = effectivePodStatus,
-                    podDate = podDate.trim(),
-                    receivedBy = receivedBy.trim()
-                )
-            )
-            val candidate = (initial ?: DispatchRecord()).copy(
-                recordType = "DELIVERY_CHALLAN",
-                dispatchNo = dcNo.trim(),
-                dispatchDate = dcDate.trim(),
-                targetDate = dcDate.trim(),
-                prcNo = batchRows.firstOrNull()?.batchNo ?: initial?.prcNo.orEmpty(),
-                customerName = customerName.trim(),
-                customerGstin = customerGstin.trim().uppercase(Locale.US),
+            val isReleaseAttempt = status != "CANCELLED" && status != "READY" && status != "DELAYED"
+            val gate = ValveLifecycleEngine.evaluateDispatchComplianceGate(
                 soNo = soNo.trim(),
-                poNo = poNo.trim(),
-                poDate = poDate.trim(),
-                transportName = transportName.trim(),
-                vehicleNo = vehicleNo.trim().uppercase(Locale.US),
-                lrNo = lrNo.trim(),
-                shipTo = shipTo.trim(),
-                boxDetailsText = encodedBoxDetails,
-                photoProofDataUrl = photoProofDataUrl.trim(),
-                itemsJson = GvplSalesCatalog.serializeSalesLines(lines),
-                productName = lines.firstOrNull()?.itemName ?: "",
-                packingStandard = packingStandard.trim(),
-                packingMaterial = packingMaterial.trim(),
-                qtyPerBox = qtyPerBox,
-                totalQty = totalQty,
-                boxCount = (boxCountText.toIntOrNull() ?: 1).coerceAtLeast(1),
-                netWeightKg = netWeightText.toDoubleOrNull() ?: (initial?.netWeightKg ?: 0.0),
-                grossWeightKg = grossWeightText.toDoubleOrNull() ?: (initial?.grossWeightKg ?: 0.0),
-                batchDetailsJson = GvplSalesCatalog.serializeChallanBatches(batchRows),
-                status = finalStatus,
-                remark = finalRemark
-            )
-            val valRes = SalesValidation.validateDispatchSave(
-                dsp = candidate,
-                existingDispatches = allDispatches,
-                allSalesDocs = salesOrders,
-                items = items,
-                prcs = allPrcs,
+                prcNo = batchRows.firstOrNull()?.batchNo ?: initial?.prcNo.orEmpty(),
+                salesDocs = salesOrders,
                 qcRecords = qcRecords,
-                previousDispatch = initial,
-                financeVouchers = allFinanceVouchers
+                qaRecords = qaComplianceRecords,
+                valveSerials = valveSerials,
+                stage8 = stage8Meta,
+                requireStage8Checks = isReleaseAttempt
             )
-            if (!valRes.valid) {
-                errorText = valRes.errors.joinToString("\n")
+            if (!gate.allowed && status != "CANCELLED") {
+                dispatchGateState = gate
                 return@ErpFormDialog
             }
-            errorText = null
-            onSave(candidate)
-            onDismiss()
+            executeSaveChallan()
         }
     ) {
         if (dcClosedLock) {
@@ -1955,6 +2060,27 @@ fun DeliveryChallanFormDialog(
 
         ErpTextField(boxNotes, { boxNotes = it }, "Box / Crate Markings", singleLine = false, minLines = 2)
         ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
+        Stage8PaintNameplateSection(
+            meta = stage8Meta,
+            onChange = { stage8Meta = it },
+            onPreviewNameplate = {
+                val prcKey = (batchRows.firstOrNull()?.batchNo ?: initial?.prcNo.orEmpty()).trim().lowercase()
+                val matched = if (prcKey.isNotEmpty()) {
+                    valveSerials.filter { it.prcNo.trim().lowercase() == prcKey }
+                } else emptyList()
+                if (matched.isEmpty()) {
+                    errorText = "No valve serial records found for the linked PRC lot to preview SS Nameplates."
+                } else {
+                    nameplatePreviewText = matched.joinToString("\n\n--------------------------------\n\n") { serial ->
+                        ValveLifecycleEngine.buildSsNameplateText(
+                            companyName = companyName.ifBlank { "Ghanshyam Valves Pvt. Ltd." },
+                            serial = serial,
+                            asm = ValveLifecycleEngine.parseSerialAssemblyMeta(serial.remark)
+                        )
+                    }
+                }
+            }
+        )
         if (viewModel != null) {
             DriveAttachmentPickerField(
                 viewModel = viewModel,
@@ -1966,6 +2092,31 @@ fun DeliveryChallanFormDialog(
                 testTagPrefix = "dc_lr_proof"
             )
         }
+    }
+
+    dispatchGateState?.let { gate ->
+        ComplianceGateDialog(
+            title = "Pre-Dispatch Compliance Gate Blocked",
+            gate = gate,
+            isAdmin = isAdmin,
+            onDismiss = { dispatchGateState = null },
+            onConfirmOverride = { reason ->
+                dispatchGateState = null
+                executeSaveChallan(reason)
+            }
+        )
+    }
+
+    nameplatePreviewText?.let { body ->
+        TextPreviewShareDialog(
+            title = "SS Nameplate Preview",
+            bodyText = body,
+            onDismiss = { nameplatePreviewText = null },
+            onShare = {
+                ShareAndLabelService.shareViaWhatsApp(context, "", body)
+                nameplatePreviewText = null
+            }
+        )
     }
 
     if (showLineEditor) {
@@ -2132,7 +2283,9 @@ fun DeliveryChallanFormDialog(
                         if (res.prefill.packingStandard.isNotBlank()) packingStandard = res.prefill.packingStandard
                         if (res.prefill.packingMaterial.isNotBlank()) packingMaterial = res.prefill.packingMaterial
                         if (res.prefill.qtyPerBox > 0.0) qtyPerBox = res.prefill.qtyPerBox
-                        boxNotes = PackingDispatchEngine.stripLogisticsMeta(res.prefill.boxDetailsText)
+                        boxNotes = ValveLifecycleEngine.stripStage8DispatchMeta(
+                            PackingDispatchEngine.stripLogisticsMeta(res.prefill.boxDetailsText)
+                        )
                         lines = GvplSalesCatalog.parseSalesLines(res.prefill.itemsJson)
                         batchRows = GvplSalesCatalog.parseChallanBatches(res.prefill.batchDetailsJson)
                         if (remark.isBlank()) remark = "From Packing ${pk.dispatchNo}"

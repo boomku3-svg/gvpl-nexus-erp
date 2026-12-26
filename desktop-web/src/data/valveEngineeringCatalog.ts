@@ -442,3 +442,6 @@ export function explodeItemBomRecursive(
   });
   return Array.from(merged.values());
 }
+
+export { VALVE_LIFECYCLE_CATALOG, findValveLifecycleSpec, resolveDynamicProcessSteps } from '../lib/valveLifecycleEngine';
+

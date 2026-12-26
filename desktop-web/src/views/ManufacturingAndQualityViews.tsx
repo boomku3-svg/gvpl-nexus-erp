@@ -15,7 +15,8 @@ import {
   type DispatchRecord,
   type QcRecord,
 } from '../types/erp';
-import { effectiveQcModule } from '../lib/qualityHelpers';
+import { effectiveQcModule, parseQualityDetails, serializeQualityDetails, type QualityDetails } from '../lib/qualityHelpers';
+import { HydroNdtLifecyclePanel } from '../components/ValveLifecyclePanels';
 import { buildQualityRbacCapabilities, validateHydroNdtRecord } from '../lib/qualityValidation';
 import { QualitySuiteView } from './QualitySuiteView';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
@@ -80,6 +81,7 @@ const HydroNdtSubView: React.FC = () => {
   const [result, setResult] = useState<QcRecord['result']>('PASS');
   const [remarks, setRemarks] = useState('');
   const [photoProofDataUrl, setPhotoProofDataUrl] = useState('');
+  const [lifecycleDetails, setLifecycleDetails] = useState<QualityDetails>({});
 
   const prcOptions = useMemo(
     () =>
@@ -138,6 +140,7 @@ const HydroNdtSubView: React.FC = () => {
     setResult(q?.result || 'PASS');
     setRemarks(q?.remarks || '');
     setPhotoProofDataUrl(q?.photoProofDataUrl || '');
+    setLifecycleDetails(q?.detailsJson ? parseQualityDetails(q.detailsJson) : {});
     setFormError(null);
     setOpen(true);
   };
@@ -341,6 +344,7 @@ const HydroNdtSubView: React.FC = () => {
                       result,
                       remarks: remarks.trim().slice(0, 500),
                       photoProofDataUrl,
+                      detailsJson: serializeQualityDetails(lifecycleDetails),
                     },
                     'Quality & NDT',
                     reportNo.trim()
@@ -437,6 +441,17 @@ const HydroNdtSubView: React.FC = () => {
             allowCustom
           />
         </div>
+        <HydroNdtLifecyclePanel
+          details={lifecycleDetails}
+          itemName={productName}
+          onChange={(patch) => setLifecycleDetails((prev) => ({ ...prev, ...patch }))}
+          onApplyPressures={(sh, st, air, hold) => {
+            setShellPressureBar(String(sh));
+            setSeatPressureBar(String(st));
+            setPneumaticPressureBar(String(air));
+            setHoldTimeSec(String(hold));
+          }}
+        />
         <TextAreaField label="Inspection Remarks" value={remarks} onChange={setRemarks} rows={2} />
         <div className="mt-2">
           <DriveAttachmentControl

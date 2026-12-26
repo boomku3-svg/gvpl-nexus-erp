@@ -730,7 +730,9 @@ object PrintAndExportService {
         customer: com.example.data.PartyRecord? = null
     ): String {
         val packBatches = com.example.data.GvplSalesCatalog.parsePackingBatches(dsp.batchDetailsJson)
-        val cleanNotes = com.example.data.PackingDispatchEngine.stripLogisticsMeta(dsp.boxDetailsText)
+        val cleanNotes = com.example.data.ValveLifecycleEngine.stripStage8DispatchMeta(
+            com.example.data.PackingDispatchEngine.stripLogisticsMeta(dsp.boxDetailsText)
+        )
         val custAddr = dsp.shipTo.ifBlank {
             listOfNotNull(
                 customer?.address?.takeIf { it.isNotBlank() },
@@ -1335,7 +1337,9 @@ object PrintAndExportService {
         val lines = com.example.data.GvplSalesCatalog.parseSalesLines(dc.itemsJson)
         val totalQty = if (lines.isNotEmpty()) lines.sumOf { it.qty } else dc.totalQty
         val meta = com.example.data.PackingDispatchEngine.parseLogisticsMeta(dc.boxDetailsText)
-        val cleanBoxNotes = com.example.data.PackingDispatchEngine.stripLogisticsMeta(dc.boxDetailsText)
+        val cleanBoxNotes = com.example.data.ValveLifecycleEngine.stripStage8DispatchMeta(
+            com.example.data.PackingDispatchEngine.stripLogisticsMeta(dc.boxDetailsText)
+        )
         val rowsHtml = if (lines.isNotEmpty()) {
             lines.mapIndexed { idx, l ->
                 """<tr>

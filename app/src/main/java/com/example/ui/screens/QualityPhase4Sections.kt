@@ -18,6 +18,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,7 +38,10 @@ import com.example.data.PrcRecord
 import com.example.data.QaComplianceRecord
 import com.example.data.QualityValidation
 import com.example.data.SalesDocRecord
+import com.example.data.TpiWitnessMeta
+import com.example.data.ValveLifecycleEngine
 import com.example.data.ValveSerialRecord
+import com.example.services.ShareAndLabelService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DriveAttachmentCardViewer
 import com.example.ui.components.DriveAttachmentPickerField
@@ -76,12 +81,15 @@ fun QualityCompliancePhase4Section(
     onDeleteRecord: (QaComplianceRecord) -> Unit
 ) {
     val t = LocalGvplTheme.current
+    val context = LocalContext.current
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val companyInfo by viewModel.companyInfo.collectAsStateWithLifecycle()
     val q = searchQuery.trim()
     var statusFilter by remember(mode) { mutableStateOf("ALL") }
     var editing by remember(mode) { mutableStateOf<QaComplianceRecord?>(null) }
     var prefillStatus by remember(mode) { mutableStateOf<String?>(null) }
     var showDialog by remember(mode) { mutableStateOf(false) }
+    var callLetterPreview by remember(mode) { mutableStateOf<Pair<String, String>?>(null) }
 
     val modeRecords = remember(records, mode) { records.filter { it.recordType == mode } }
     val filtered = remember(modeRecords, statusFilter, q, mode) {
@@ -304,8 +312,32 @@ fun QualityCompliancePhase4Section(
                             onOpenError = { viewModel.showMessage(it) }
                         )
                     }
-                    if (rec.remark.isNotBlank()) {
-                        Text(rec.remark, style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                    val cleanRemark = if (mode == "TPI_INSPECTION") {
+                        ValveLifecycleEngine.stripTpiWitnessMeta(rec.remark)
+                    } else {
+                        rec.remark
+                    }
+                    if (cleanRemark.isNotBlank()) {
+                        Text(cleanRemark, style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                    }
+
+                    if (mode == "TPI_INSPECTION") {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val tm = ValveLifecycleEngine.parseTpiWitnessMeta(rec.remark)
+                                val compName = companyInfo?.companyName?.ifBlank { "Ghanshyam Valves Pvt. Ltd." }
+                                    ?: "Ghanshyam Valves Pvt. Ltd."
+                                val text = ValveLifecycleEngine.buildInspectionCallLetterText(compName, rec, tm)
+                                callLetterPreview = "Call Letter: ${tm.callLetterNo.ifBlank { rec.docNo }}" to text
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("tpi_call_letter_${rec.id}")
+                        ) {
+                            Text("Inspection Call Letter")
+                        }
                     }
 
                     if (canModify && mode == "TPI_INSPECTION" && rec.status != "RELEASED") {
@@ -352,6 +384,18 @@ fun QualityCompliancePhase4Section(
                 showDialog = false
                 editing = null
                 prefillStatus = null
+            }
+        )
+    }
+
+    callLetterPreview?.let { (previewTitle, previewBody) ->
+        TextPreviewShareDialog(
+            title = previewTitle,
+            bodyText = previewBody,
+            onDismiss = { callLetterPreview = null },
+            onShare = {
+                ShareAndLabelService.shareViaWhatsApp(context, "", previewBody)
+                callLetterPreview = null
             }
         )
     }
@@ -409,7 +453,24 @@ private fun QaComplianceDialog(
             }
         )
     }
-    var remark by remember(initial?.id) { mutableStateOf(initial?.remark ?: "") }
+    var remark by remember(initial?.id, mode) {
+        mutableStateOf(
+            if (mode == "TPI_INSPECTION") {
+                ValveLifecycleEngine.stripTpiWitnessMeta(initial?.remark)
+            } else {
+                initial?.remark ?: ""
+            }
+        )
+    }
+    var tpiMeta by remember(initial?.id, mode) {
+        mutableStateOf(
+            if (mode == "TPI_INSPECTION") {
+                ValveLifecycleEngine.parseTpiWitnessMeta(initial?.remark)
+            } else {
+                TpiWitnessMeta()
+            }
+        )
+    }
     var errorText by remember(initial?.id, prefillStatus) {
         mutableStateOf(
             if (prefillStatus == "RELEASED" && initial?.releaseNoteNo.isNullOrBlank()) {
@@ -470,7 +531,11 @@ private fun QaComplianceDialog(
                 ownerName = ownerName.trim(),
                 photoProofDataUrl = photoDataUrl,
                 status = status,
-                remark = remark.trim()
+                remark = if (mode == "TPI_INSPECTION") {
+                    ValveLifecycleEngine.mergeTpiWitnessMeta(remark.trim(), tpiMeta)
+                } else {
+                    remark.trim()
+                }
             )
             val check = QualityValidation.validateQaComplianceRecord(candidate, existingRecords)
             if (!check.valid) {
@@ -521,6 +586,7 @@ private fun QaComplianceDialog(
                     ErpTextField(releaseNoteNo, { releaseNoteNo = it }, "IRN / Release Note No", modifier = Modifier.weight(1f))
                 }
                 ErpDropdownField("TPI Status", status, listOf("SCHEDULED", "WITNESSED", "RELEASED", "HOLD"), { status = it })
+                TpiWitnessHoldPointsSection(meta = tpiMeta, onChange = { tpiMeta = it })
             }
             else -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

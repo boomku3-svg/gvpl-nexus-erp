@@ -34,7 +34,9 @@ import com.example.data.ErpDestination
 import com.example.data.FinancialYearHelper
 import com.example.data.PrcRecord
 import com.example.data.QcRecord
+import com.example.data.QualityDetails
 import com.example.data.QualityValidation
+import com.example.data.GvplQualityCatalog
 import com.example.data.GoogleDriveService
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
@@ -336,6 +338,7 @@ private fun QcFormDialog(
     var result by remember { mutableStateOf(initial.result) }
     var remarks by remember { mutableStateOf(initial.remarks) }
     var photoProofDataUrl by remember { mutableStateOf(initial.photoProofDataUrl) }
+    var lifecycleDetails by remember(initial.id) { mutableStateOf(GvplQualityCatalog.parseDetails(initial.detailsJson)) }
     var errorText by remember(initial.id) { mutableStateOf<String?>(null) }
 
     val prcOptions = remember(prcs) {
@@ -421,7 +424,8 @@ private fun QcFormDialog(
                     inspectorName = inspector.trim(),
                     result = result,
                     remarks = remarks.trim(),
-                    photoProofDataUrl = photoProofDataUrl
+                    photoProofDataUrl = photoProofDataUrl,
+                    detailsJson = GvplQualityCatalog.serializeDetails(lifecycleDetails)
                 )
             )
         }
@@ -501,6 +505,17 @@ private fun QcFormDialog(
             )
             ErpDropdownField("Result", result, listOf("PASS", "HOLD", "FAIL"), { result = it }, modifier = Modifier.weight(0.8f))
         }
+        HydroNdtLifecycleSection(
+            details = lifecycleDetails,
+            itemName = productName,
+            onChange = { lifecycleDetails = it },
+            onApplyPressures = { sh, st, air, hold ->
+                shellBar = sh.toString()
+                seatBar = st.toString()
+                pneuBar = air.toString()
+                holdSec = hold.toString()
+            }
+        )
         ErpTextField(remarks, { remarks = it }, "Observations / Zero-Leakage Notes", singleLine = false, minLines = 2)
         DriveAttachmentPickerField(
             viewModel = viewModel,

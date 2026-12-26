@@ -111,6 +111,8 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
     val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
     val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
     val ibrLogs by viewModel.ibrLogs.collectAsStateWithLifecycle()
+    val qaComplianceRecords by viewModel.qaComplianceRecords.collectAsStateWithLifecycle()
+    val valveSerials by viewModel.valveSerials.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
     val fyShort = remember(selectedFy) { selectedFy.takeLast(5).ifBlank { "26-27" } }
@@ -1052,6 +1054,9 @@ fun PackingDispatchScreen(viewModel: ErpViewModel) {
             allConfigs = configMasters,
             allParties = parties,
             qcRecords = qcPool,
+            qaComplianceRecords = qaComplianceRecords,
+            valveSerials = valveSerials,
+            companyName = company?.companyName?.ifBlank { "Ghanshyam Valves Pvt. Ltd." } ?: "Ghanshyam Valves Pvt. Ltd.",
             allFinanceVouchers = allFinanceVouchers,
             isAdmin = isAdmin,
             fyShort = fyShort,

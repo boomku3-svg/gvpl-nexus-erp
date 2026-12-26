@@ -1252,8 +1252,8 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             existingInwardQc = linkedIqc,
             isAdmin = rbac.canOverrideCompletedQc,
             onDismiss = { inspectingGrn = null },
-            onComplete = { ok, rej, sh, loc, rem, adminOverride ->
-                viewModel.completeInwardQcFromGrn(grn, ok, rej, sh, loc, rem, adminOverride = adminOverride)
+            onComplete = { ok, rej, sh, loc, rem, adminOverride, extraDetails ->
+                viewModel.completeInwardQcFromGrn(grn, ok, rej, sh, loc, rem, adminOverride = adminOverride, extraDetails = extraDetails)
                 inspectingGrn = null
             }
         )

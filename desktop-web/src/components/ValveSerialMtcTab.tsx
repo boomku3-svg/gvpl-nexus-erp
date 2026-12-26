@@ -21,6 +21,13 @@ import {
 } from '../lib/enterpriseEngines';
 import { buildCompleteQualityDossierHtml, openPrintHtmlWindow } from '../lib/phase4Engines';
 import { printEn10204MtcWeb, type ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
+import { printSsNameplateWeb } from '../lib/valveLifecyclePrint';
+import { SerialAssemblyMetaPanel } from './ValveLifecyclePanels';
+import {
+  mergeSerialAssemblyMeta,
+  parseSerialAssemblyMeta,
+  stripSerialAssemblyMeta,
+} from '../lib/valveLifecycleEngine';
 import { buildQualityRbacCapabilities, validateValveSerialRecord } from '../lib/qualityValidation';
 import { FIRESTORE_COLLECTIONS, type ValveSerialRecord } from '../types/erp';
 
@@ -289,6 +296,13 @@ export const ValveSerialMtcTab: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      onClick={() => printSsNameplateWeb(companyInfo, batch)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)]"
+                    >
+                      <Printer className="w-3.5 h-3.5" /> SS Nameplate
+                    </button>
+                    <button
+                      type="button"
                       onClick={() =>
                         openWhatsAppShare(
                           custParty?.mobile,
@@ -521,14 +535,14 @@ export const ValveSerialMtcTab: React.FC = () => {
       {/* Edit Serial Modal */}
       {editing && (
         <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[var(--gvpl-border)] flex items-center justify-between">
+          <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--gvpl-border)] flex items-center justify-between shrink-0">
               <h3 className="text-sm font-bold font-mono text-[var(--gvpl-text)]">Edit {editing.serialNo}</h3>
               <button type="button" onClick={() => setEditing(null)} className="p-1 rounded hover:bg-[var(--gvpl-surface-soft)]">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-3 text-xs">
+            <div className="p-5 space-y-3 text-xs overflow-y-auto flex-1">
               <InlineFormError message={editErr} />
               <div className="grid grid-cols-3 gap-2">
                 <div>
@@ -595,6 +609,15 @@ export const ValveSerialMtcTab: React.FC = () => {
                   <input value={editing.invoiceNo} onChange={(e) => setEditing({ ...editing, invoiceNo: e.target.value })} className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]" />
                 </div>
               </div>
+              <SerialAssemblyMetaPanel
+                meta={parseSerialAssemblyMeta(editing.remark)}
+                onChange={(nextMeta) =>
+                  setEditing({
+                    ...editing,
+                    remark: mergeSerialAssemblyMeta(stripSerialAssemblyMeta(editing.remark), nextMeta),
+                  })
+                }
+              />
             </div>
             <div className="px-5 py-3 border-t border-[var(--gvpl-border)] flex justify-end gap-2 bg-[var(--gvpl-bg)]">
               <button type="button" onClick={() => setEditing(null)} className="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-[var(--gvpl-border)]">Cancel</button>

@@ -43,6 +43,8 @@ import com.example.data.QcRecord
 import com.example.data.QualityDetails
 import com.example.data.QualityValidation
 import com.example.data.StoreTxnRecord
+import com.example.data.ComplianceGateResult
+import com.example.data.ValveLifecycleEngine
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -61,7 +63,7 @@ fun InwardQcInspectDialog(
     existingInwardQc: QcRecord? = null,
     isAdmin: Boolean = false,
     onDismiss: () -> Unit,
-    onComplete: (okQty: Double, rejectQty: Double, shortQty: Double, location: String, remark: String, adminOverride: Boolean) -> Unit
+    onComplete: (okQty: Double, rejectQty: Double, shortQty: Double, location: String, remark: String, adminOverride: Boolean, extraDetails: QualityDetails?) -> Unit
 ) {
     val t = LocalGvplTheme.current
     val stUpper = grn.status.uppercase()
@@ -91,6 +93,10 @@ fun InwardQcInspectDialog(
     var remark by remember(grn.id, existingInwardQc?.id) {
         mutableStateOf(existingInwardQc?.remarks?.ifBlank { grn.remark } ?: grn.remark)
     }
+    var lifecycleDetails by remember(grn.id, existingInwardQc?.id) {
+        mutableStateOf(existingDet ?: QualityDetails())
+    }
+    var pendingMtcGate by remember(grn.id) { mutableStateOf<ComplianceGateResult?>(null) }
     var errorText by remember(grn.id) { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
@@ -114,7 +120,27 @@ fun InwardQcInspectDialog(
             if (isLocked) {
                 pendingOverrideValues = listOf(ok, rej, sh)
             } else {
-                onComplete(ok, rej, sh, location, remark, false)
+                val res = when {
+                    rej > 0.0 && ok <= 0.0 -> "FAIL"
+                    rej > 0.0 || sh > 0.0 -> "HOLD"
+                    else -> "PASS"
+                }
+                val hasMeta = lifecycleDetails.mtcType.isNotBlank() || lifecycleDetails.inspectionAgency.isNotBlank() || lifecycleDetails.foundryName.isNotBlank() || lifecycleDetails.ibrFormRef.isNotBlank()
+                if (res == "PASS" && hasMeta) {
+                    val gate = ValveLifecycleEngine.evaluateInwardMtcGate(
+                        mtcVerified = lifecycleDetails.mtcVerified,
+                        foundryName = lifecycleDetails.foundryName,
+                        inspectionAgency = lifecycleDetails.inspectionAgency,
+                        ibrFormRef = lifecycleDetails.ibrFormRef,
+                        ibrStampVerified = lifecycleDetails.ibrStampVerified,
+                        result = res
+                    )
+                    if (!gate.allowed) {
+                        pendingMtcGate = gate
+                        return@ErpFormDialog
+                    }
+                }
+                onComplete(ok, rej, sh, location, remark, false, lifecycleDetails)
             }
         }
     ) {
@@ -176,6 +202,10 @@ fun InwardQcInspectDialog(
             color = if (liveCheck.valid) t.successInk else t.dangerInk
         )
         ErpTextField(location, { location = it }, "Store Location / Rack")
+        InwardMtcComplianceSection(
+            details = lifecycleDetails,
+            onChange = { lifecycleDetails = it }
+        )
         ErpTextField(remark, { remark = it }, "QC Inspection Remark", singleLine = false, minLines = 2)
     }
     pendingOverrideValues?.let { vals ->
@@ -187,7 +217,7 @@ fun InwardQcInspectDialog(
                 androidx.compose.material3.Button(
                     onClick = {
                         pendingOverrideValues = null
-                        onComplete(vals[0], vals[1], vals[2], location, remark, true)
+                        onComplete(vals[0], vals[1], vals[2], location, remark, true, lifecycleDetails)
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("Confirm Override") }
@@ -197,6 +227,26 @@ fun InwardQcInspectDialog(
                     onClick = { pendingOverrideValues = null },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("Cancel") }
+            }
+        )
+    }
+    pendingMtcGate?.let { gate ->
+        ComplianceGateDialog(
+            title = "Inward MTC / IBR Compliance Gate",
+            gate = gate,
+            isAdmin = isAdmin,
+            onDismiss = { pendingMtcGate = null },
+            onConfirmOverride = { reason ->
+                pendingMtcGate = null
+                val ok = if (okQtyText.isBlank()) 0.0 else okQtyText.toDoubleOrNull() ?: 0.0
+                val rej = if (rejectQtyText.isBlank()) 0.0 else rejectQtyText.toDoubleOrNull() ?: 0.0
+                val sh = if (shortQtyText.isBlank()) 0.0 else shortQtyText.toDoubleOrNull() ?: 0.0
+                onComplete(
+                    ok, rej, sh, location,
+                    listOf(remark.trim(), "MTC ADMIN OVERRIDE: $reason").filter { it.isNotBlank() }.joinToString(" | "),
+                    false,
+                    lifecycleDetails.copy(adminOverrideReason = reason)
+                )
             }
         )
     }

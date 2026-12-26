@@ -26,6 +26,8 @@ import {
   type QcParameterRow,
   type QualityDetails,
 } from '../lib/qualityHelpers';
+import { AdminOverrideModal, InwardMtcCompliancePanel } from '../components/ValveLifecyclePanels';
+import { evaluateInwardMtcGate, type ComplianceGateResult } from '../lib/valveLifecycleEngine';
 import {
   validateCompleteQcChallan,
   validateExactQtyBreakdown,
@@ -200,6 +202,7 @@ export const InwardQcInspectModal: React.FC<{
     remark: string;
     parameters: QcParameterRow[];
     reportImageThumb: string;
+    lifecycleDetails?: Partial<QualityDetails>;
   }) => Promise<void>;
   gaugeOptions: SearchableOption[];
 }> = ({ grn, existingQc = null, isAdmin = false, reportNo, onClose, onSave, gaugeOptions }) => {
@@ -212,6 +215,8 @@ export const InwardQcInspectModal: React.FC<{
   const [remark, setRemark] = useState(existingQc?.remarks || grn?.remark || '');
   const [params, setParams] = useState<QcParameterRow[]>([emptyQcParameterRow()]);
   const [thumb, setThumb] = useState(existingQc?.reportImageThumb || '');
+  const [lifecycleDetails, setLifecycleDetails] = useState<QualityDetails>({});
+  const [mtcGate, setMtcGate] = useState<ComplianceGateResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
@@ -231,6 +236,8 @@ export const InwardQcInspectModal: React.FC<{
     setLocation(det?.location || grn.rack || grn.location || 'RM A-1');
     setRemark(existingQc?.remarks ?? grn.remark ?? '');
     setParams(det?.parameters && det.parameters.length > 0 ? det.parameters : [emptyQcParameterRow()]);
+    setLifecycleDetails(det || {});
+    setMtcGate(null);
     setThumb(existingQc?.reportImageThumb || '');
     setErr(null);
   }, [grn, existingQc]);
@@ -283,6 +290,22 @@ export const InwardQcInspectModal: React.FC<{
                   return;
                 }
               }
+              const computedResult = rej > 0 && ok <= 0 ? 'FAIL' : rej > 0 || sh > 0 ? 'HOLD' : 'PASS';
+              if (!isOverride && computedResult === 'PASS' && (lifecycleDetails.mtcType || lifecycleDetails.inspectionAgency || lifecycleDetails.foundryName || lifecycleDetails.ibrFormRef)) {
+                const gate = evaluateInwardMtcGate({
+                  mtcType: lifecycleDetails.mtcType,
+                  mtcVerified: lifecycleDetails.mtcVerified,
+                  foundryName: lifecycleDetails.foundryName,
+                  inspectionAgency: lifecycleDetails.inspectionAgency,
+                  ibrFormRef: lifecycleDetails.ibrFormRef,
+                  ibrStampVerified: lifecycleDetails.ibrStampVerified,
+                  result: computedResult,
+                });
+                if (!gate.allowed) {
+                  setMtcGate(gate);
+                  return;
+                }
+              }
               setErr(null);
               setSaving(true);
               try {
@@ -298,6 +321,7 @@ export const InwardQcInspectModal: React.FC<{
                   remark: remark.trim(),
                   parameters: params.filter((p) => p.parameter.trim() || p.reading.trim()),
                   reportImageThumb: thumb,
+                  lifecycleDetails,
                 });
                 onClose();
               } catch (e) {
@@ -377,7 +401,46 @@ export const InwardQcInspectModal: React.FC<{
         </label>
         {thumb && <span className="text-xs text-emerald-600 font-semibold">Attachment ready</span>}
       </div>
+      <InwardMtcCompliancePanel
+        details={lifecycleDetails}
+        onChange={(patch) => setLifecycleDetails((prev) => ({ ...prev, ...patch }))}
+      />
       <TextAreaField label="Inward QC Remarks" value={remark} onChange={setRemark} rows={2} />
+      <AdminOverrideModal
+        open={Boolean(mtcGate)}
+        title="Inward MTC / IBR Compliance Gate"
+        gate={mtcGate}
+        isAdmin={isAdmin}
+        onClose={() => setMtcGate(null)}
+        onConfirmOverride={async (reason) => {
+          setMtcGate(null);
+          const ok = Number(okQty) || 0;
+          const rej = Number(rejQty) || 0;
+          const sh = Number(shortQty) || 0;
+          setSaving(true);
+          try {
+            await onSave({
+              grn,
+              existingQcId: existingQc?.id,
+              adminOverride: isOverride,
+              reportNo: activeReportNo,
+              okQty: roundQty(ok),
+              rejQty: roundQty(rej),
+              shortQty: roundQty(sh),
+              location: location.trim(),
+              remark: [remark.trim(), `MTC ADMIN OVERRIDE: ${reason}`].filter(Boolean).join(' | '),
+              parameters: params.filter((p) => p.parameter.trim() || p.reading.trim()),
+              reportImageThumb: thumb,
+              lifecycleDetails: { ...lifecycleDetails, adminOverrideReason: reason },
+            });
+            onClose();
+          } catch (e) {
+            setErr(e instanceof Error ? e.message : 'Failed to complete Inward QC');
+          } finally {
+            setSaving(false);
+          }
+        }}
+      />
     </Modal>
   );
 };

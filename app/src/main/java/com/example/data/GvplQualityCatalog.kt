@@ -90,7 +90,56 @@ data class QualityDetails(
     val issueTo: String = "",
     val linkedGaugeRecordId: String = "",
     // Dimensional / Multi-sample inspection table rows
-    val parameters: List<QcParameterRow> = emptyList()
+    val parameters: List<QcParameterRow> = emptyList(),
+    // Stage 2: Raw Material / Foundry / MTC / Chem-Mech / IBR
+    val componentRole: String = "",
+    val foundryName: String = "",
+    val materialGrade: String = "",
+    val mtcType: String = "",
+    val mtcVerified: Boolean = false,
+    val chemSpec: String = "",
+    val tensileMpa: String = "",
+    val yieldMpa: String = "",
+    val elongationPct: String = "",
+    val hardnessBhn: String = "",
+    val charpyJoules: String = "",
+    val ibrFormRef: String = "",
+    val ibrStampVerified: Boolean = false,
+    // Stage 3: NDT Inspection Checklist
+    val ndtVtMssSp55: String = "",
+    val ndtRtFilmId: String = "",
+    val ndtUtResult: String = "",
+    val ndtMpiResult: String = "",
+    val ndtLpiResult: String = "",
+    val ndtPmiPre: String = "",
+    val ndtPmiPost: String = "",
+    // Stage 4: Machining & Special Processes
+    val machiningChecks: String = "",
+    val specialProcesses: String = "",
+    val faceToFaceMm: String = "",
+    val flangeDimOk: Boolean = false,
+    val utWallThicknessMm: String = "",
+    // Stage 6: API 598 / EN 12266 Pressure, Leakage, Chloride & Special Valve Tests
+    val backseatBar: Double = 0.0,
+    val closureDirection: String = "",
+    val testMedium: String = "",
+    val waterChloridePpm: Double = 0.0,
+    val leakageRate: String = "",
+    val safetySetBar: Double = 0.0,
+    val safetyBlowdownPct: Double = 0.0,
+    val safetyReseatBar: Double = 0.0,
+    val controlCv: String = "",
+    val controlStrokeOk: Boolean = false,
+    val heliumLeakRate: String = "",
+    val cryoTempC: Double = 0.0,
+    val fireSafeRef: String = "",
+    val fugitiveRef: String = "",
+    val openingTorqueNm: Double = 0.0,
+    val closingTorqueNm: Double = 0.0,
+    val trunnionBearingOk: Boolean = false,
+    // Governance
+    val inspectionAgency: String = "",
+    val adminOverrideReason: String = ""
 )
 
 object GvplQualityCatalog {
@@ -234,7 +283,51 @@ object GvplQualityCatalog {
                 handoverTo = o.optString("handoverTo", ""),
                 issueTo = o.optString("issueTo", ""),
                 linkedGaugeRecordId = o.optString("linkedGaugeRecordId", ""),
-                parameters = params
+                parameters = params,
+                componentRole = o.optString("componentRole", ""),
+                foundryName = o.optString("foundryName", ""),
+                materialGrade = o.optString("materialGrade", ""),
+                mtcType = o.optString("mtcType", ""),
+                mtcVerified = o.optBoolean("mtcVerified", false),
+                chemSpec = o.optString("chemSpec", ""),
+                tensileMpa = o.optString("tensileMpa", ""),
+                yieldMpa = o.optString("yieldMpa", ""),
+                elongationPct = o.optString("elongationPct", ""),
+                hardnessBhn = o.optString("hardnessBhn", ""),
+                charpyJoules = o.optString("charpyJoules", ""),
+                ibrFormRef = o.optString("ibrFormRef", ""),
+                ibrStampVerified = o.optBoolean("ibrStampVerified", false),
+                ndtVtMssSp55 = o.optString("ndtVtMssSp55", ""),
+                ndtRtFilmId = o.optString("ndtRtFilmId", ""),
+                ndtUtResult = o.optString("ndtUtResult", ""),
+                ndtMpiResult = o.optString("ndtMpiResult", ""),
+                ndtLpiResult = o.optString("ndtLpiResult", ""),
+                ndtPmiPre = o.optString("ndtPmiPre", ""),
+                ndtPmiPost = o.optString("ndtPmiPost", ""),
+                machiningChecks = o.optString("machiningChecks", ""),
+                specialProcesses = o.optString("specialProcesses", ""),
+                faceToFaceMm = o.optString("faceToFaceMm", ""),
+                flangeDimOk = o.optBoolean("flangeDimOk", false),
+                utWallThicknessMm = o.optString("utWallThicknessMm", ""),
+                backseatBar = o.optDouble("backseatBar", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                closureDirection = o.optString("closureDirection", ""),
+                testMedium = o.optString("testMedium", ""),
+                waterChloridePpm = o.optDouble("waterChloridePpm", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                leakageRate = o.optString("leakageRate", ""),
+                safetySetBar = o.optDouble("safetySetBar", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                safetyBlowdownPct = o.optDouble("safetyBlowdownPct", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                safetyReseatBar = o.optDouble("safetyReseatBar", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                controlCv = o.optString("controlCv", ""),
+                controlStrokeOk = o.optBoolean("controlStrokeOk", false),
+                heliumLeakRate = o.optString("heliumLeakRate", ""),
+                cryoTempC = o.optDouble("cryoTempC", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                fireSafeRef = o.optString("fireSafeRef", ""),
+                fugitiveRef = o.optString("fugitiveRef", ""),
+                openingTorqueNm = o.optDouble("openingTorqueNm", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                closingTorqueNm = o.optDouble("closingTorqueNm", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                trunnionBearingOk = o.optBoolean("trunnionBearingOk", false),
+                inspectionAgency = o.optString("inspectionAgency", ""),
+                adminOverrideReason = o.optString("adminOverrideReason", "")
             )
         }.getOrElse { QualityDetails() }
     }
@@ -284,6 +377,50 @@ object GvplQualityCatalog {
         putIfNotBlank("handoverTo", d.handoverTo)
         putIfNotBlank("issueTo", d.issueTo)
         putIfNotBlank("linkedGaugeRecordId", d.linkedGaugeRecordId)
+        putIfNotBlank("componentRole", d.componentRole)
+        putIfNotBlank("foundryName", d.foundryName)
+        putIfNotBlank("materialGrade", d.materialGrade)
+        putIfNotBlank("mtcType", d.mtcType)
+        if (d.mtcVerified) o.put("mtcVerified", true)
+        putIfNotBlank("chemSpec", d.chemSpec)
+        putIfNotBlank("tensileMpa", d.tensileMpa)
+        putIfNotBlank("yieldMpa", d.yieldMpa)
+        putIfNotBlank("elongationPct", d.elongationPct)
+        putIfNotBlank("hardnessBhn", d.hardnessBhn)
+        putIfNotBlank("charpyJoules", d.charpyJoules)
+        putIfNotBlank("ibrFormRef", d.ibrFormRef)
+        if (d.ibrStampVerified) o.put("ibrStampVerified", true)
+        putIfNotBlank("ndtVtMssSp55", d.ndtVtMssSp55)
+        putIfNotBlank("ndtRtFilmId", d.ndtRtFilmId)
+        putIfNotBlank("ndtUtResult", d.ndtUtResult)
+        putIfNotBlank("ndtMpiResult", d.ndtMpiResult)
+        putIfNotBlank("ndtLpiResult", d.ndtLpiResult)
+        putIfNotBlank("ndtPmiPre", d.ndtPmiPre)
+        putIfNotBlank("ndtPmiPost", d.ndtPmiPost)
+        putIfNotBlank("machiningChecks", d.machiningChecks)
+        putIfNotBlank("specialProcesses", d.specialProcesses)
+        putIfNotBlank("faceToFaceMm", d.faceToFaceMm)
+        if (d.flangeDimOk) o.put("flangeDimOk", true)
+        putIfNotBlank("utWallThicknessMm", d.utWallThicknessMm)
+        if (d.backseatBar != 0.0) o.put("backseatBar", d.backseatBar)
+        putIfNotBlank("closureDirection", d.closureDirection)
+        putIfNotBlank("testMedium", d.testMedium)
+        if (d.waterChloridePpm != 0.0) o.put("waterChloridePpm", d.waterChloridePpm)
+        putIfNotBlank("leakageRate", d.leakageRate)
+        if (d.safetySetBar != 0.0) o.put("safetySetBar", d.safetySetBar)
+        if (d.safetyBlowdownPct != 0.0) o.put("safetyBlowdownPct", d.safetyBlowdownPct)
+        if (d.safetyReseatBar != 0.0) o.put("safetyReseatBar", d.safetyReseatBar)
+        putIfNotBlank("controlCv", d.controlCv)
+        if (d.controlStrokeOk) o.put("controlStrokeOk", true)
+        putIfNotBlank("heliumLeakRate", d.heliumLeakRate)
+        if (d.cryoTempC != 0.0) o.put("cryoTempC", d.cryoTempC)
+        putIfNotBlank("fireSafeRef", d.fireSafeRef)
+        putIfNotBlank("fugitiveRef", d.fugitiveRef)
+        if (d.openingTorqueNm != 0.0) o.put("openingTorqueNm", d.openingTorqueNm)
+        if (d.closingTorqueNm != 0.0) o.put("closingTorqueNm", d.closingTorqueNm)
+        if (d.trunnionBearingOk) o.put("trunnionBearingOk", true)
+        putIfNotBlank("inspectionAgency", d.inspectionAgency)
+        putIfNotBlank("adminOverrideReason", d.adminOverrideReason)
         if (d.parameters.isNotEmpty()) {
             val arr = JSONArray()
             d.parameters.take(25).forEach { p ->

@@ -44,6 +44,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.EnterpriseEngines
 import com.example.data.PrcRecord
 import com.example.data.QualityValidation
+import com.example.data.SerialAssemblyMeta
+import com.example.data.ValveLifecycleEngine
 import com.example.data.ValveSerialRecord
 import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
@@ -104,6 +106,7 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
     var showGenerateDialog by remember { mutableStateOf(false) }
     var editingSerial by remember { mutableStateOf<ValveSerialRecord?>(null) }
     var labelDialogPayloads by remember { mutableStateOf<List<ThermalLabelPayload>?>(null) }
+    var nameplatePreviewText by remember { mutableStateOf<String?>(null) }
 
     val prcOptions = remember(serials) {
         listOf("ALL") + serials.map { it.prcNo }.filter { it.isNotBlank() }.distinct().sortedDescending()
@@ -239,6 +242,18 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Text("Print Nameplates", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    nameplatePreviewText = batchSerials.joinToString("\n\n--------------------------------\n\n") { s ->
+                                        val asm = ValveLifecycleEngine.parseSerialAssemblyMeta(s.remark)
+                                        ValveLifecycleEngine.buildSsNameplateText(company.companyName.ifBlank { "GVPL" }, s, asm)
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("ss_nameplate_preview_$prcNo")
+                            ) {
+                                Text("SS Nameplate", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -404,6 +419,17 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
             labels = payloads,
             defaultSize = ThermalLabelSize.BOX_100X50,
             onDismiss = { labelDialogPayloads = null }
+        )
+    }
+    nameplatePreviewText?.let { text ->
+        TextPreviewShareDialog(
+            title = "SS Nameplate Preview",
+            bodyText = text,
+            onDismiss = { nameplatePreviewText = null },
+            onShare = {
+                ShareAndLabelService.shareViaWhatsApp(context, "", text)
+                nameplatePreviewText = null
+            }
         )
     }
 }
@@ -572,6 +598,7 @@ private fun EditValveSerialDialog(
     var finalResult by remember { mutableStateOf(record.finalResult) }
     var dcNo by remember { mutableStateOf(record.dcNo) }
     var invoiceNo by remember { mutableStateOf(record.invoiceNo) }
+    var asmMeta by remember(record.id) { mutableStateOf(ValveLifecycleEngine.parseSerialAssemblyMeta(record.remark)) }
     var errorText by remember(record.id) { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -615,6 +642,10 @@ private fun EditValveSerialDialog(
                     OutlinedTextField(value = dcNo, onValueChange = { dcNo = it }, label = { Text("DC No") }, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = invoiceNo, onValueChange = { invoiceNo = it }, label = { Text("Invoice No") }, modifier = Modifier.weight(1f))
                 }
+                SerialAssemblySectionPanel(
+                    meta = asmMeta,
+                    onChange = { asmMeta = it }
+                )
             }
         },
         confirmButton = {
@@ -634,7 +665,11 @@ private fun EditValveSerialDialog(
                         ndtStatus = ndtStatus,
                         finalResult = finalResult,
                         dcNo = dcNo.trim(),
-                        invoiceNo = invoiceNo.trim()
+                        invoiceNo = invoiceNo.trim(),
+                        remark = ValveLifecycleEngine.mergeSerialAssemblyMeta(
+                            ValveLifecycleEngine.stripSerialAssemblyMeta(record.remark),
+                            asmMeta
+                        )
                     )
                     val check = QualityValidation.validateValveSerialRecord(candidate)
                     if (!check.valid) {

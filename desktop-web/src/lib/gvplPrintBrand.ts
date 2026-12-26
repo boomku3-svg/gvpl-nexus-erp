@@ -23,6 +23,7 @@ import {
   type OrderMonitorLine,
 } from './salesHelpers';
 import { parseLogisticsMeta, stripLogisticsMeta } from './packingDispatchEngine';
+import { stripStage8DispatchMeta } from './valveLifecycleEngine';
 import { buildSignatureAndSealHtml } from './phase3Engines';
 import { sanitizeImageDataUrl } from './printSanitizer';
 
@@ -982,7 +983,7 @@ export function openOfficialDeliveryChallanPrint(
   const lines = parseSalesLines(dc.itemsJson);
   const batches = parseChallanBatches(dc.batchDetailsJson);
   const meta = parseLogisticsMeta(dc.boxDetailsText);
-  const cleanBoxNotes = stripLogisticsMeta(dc.boxDetailsText);
+  const cleanBoxNotes = stripStage8DispatchMeta(stripLogisticsMeta(dc.boxDetailsText));
   const itemRows = lines.length
     ? lines
         .map(
@@ -1117,7 +1118,7 @@ export function openOfficialPackingListPrint(
   customer?: PartyRecord | null
 ): boolean {
   const batches = parsePackingBatches(pk.batchDetailsJson);
-  const cleanNotes = stripLogisticsMeta(pk.boxDetailsText);
+  const cleanNotes = stripStage8DispatchMeta(stripLogisticsMeta(pk.boxDetailsText));
   const batchTable = batches.length
     ? `<table>
          <thead>

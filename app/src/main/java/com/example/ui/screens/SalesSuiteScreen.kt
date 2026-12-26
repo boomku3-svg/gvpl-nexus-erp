@@ -115,6 +115,7 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val allFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
     val crmServiceRecords by viewModel.crmServiceRecords.collectAsStateWithLifecycle()
     val valveSerials by viewModel.valveSerials.collectAsStateWithLifecycle()
+    val qaComplianceRecords by viewModel.qaComplianceRecords.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSalesPrefill by viewModel.pendingSalesPrefill.collectAsStateWithLifecycle()
@@ -1394,6 +1395,9 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             allConfigs = allConfigs,
             allParties = allParties,
             qcRecords = allQcRecords,
+            qaComplianceRecords = qaComplianceRecords,
+            valveSerials = valveSerials,
+            companyName = company?.companyName?.ifBlank { "Ghanshyam Valves Pvt. Ltd." } ?: "Ghanshyam Valves Pvt. Ltd.",
             allFinanceVouchers = allFinanceVouchers,
             isAdmin = isAdmin,
             fyShort = fyShort,

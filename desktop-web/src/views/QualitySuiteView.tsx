@@ -897,6 +897,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     remark: string;
     parameters: ReturnType<typeof parseQualityDetails>['parameters'];
     reportImageThumb: string;
+    lifecycleDetails?: Partial<ReturnType<typeof parseQualityDetails>>;
   }) => {
     const {
       grn,
@@ -910,6 +911,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       remark,
       parameters,
       reportImageThumb,
+      lifecycleDetails,
     } = input;
     const liveGrn = storeTxns.find((s) => s.id === grn.id) || grn;
     const maxGrnQty = Number(liveGrn.qty || 0);
@@ -951,6 +953,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     try {
       const details = serializeQualityDetails({
         ...(existingQc ? parseQualityDetails(existingQc.detailsJson) : {}),
+        ...(lifecycleDetails || {}),
         grnId: liveGrn.id,
         grnType: liveGrn.grnType,
         poNo: liveGrn.poNo,

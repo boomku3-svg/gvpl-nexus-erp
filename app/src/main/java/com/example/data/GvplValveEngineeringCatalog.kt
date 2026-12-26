@@ -408,5 +408,8 @@ object GvplValveEngineeringCatalog {
         }
     }
 
+    val allLifecycleValveNames: List<String>
+        get() = ValveLifecycleEngine.CATALOG.map { it.name }
+
     private fun round2(v: Double): Double = round(v * 100.0) / 100.0
 }
