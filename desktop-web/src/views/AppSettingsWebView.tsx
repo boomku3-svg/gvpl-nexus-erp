@@ -552,6 +552,9 @@ export const AppSettingsWebView: React.FC<{
               Open Live Web ERP
             </button>
           </div>
+          <div className="p-3 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] text-[11px] text-[var(--gvpl-text-sec)]">
+            Desktop updates download inside the app with IPv4-first routing, byte-range auto-resume, and automatic SHA-256 mirror fallback if GitHub release-assets resets on your ISP. For instant zero-download browser access on Windows without SmartScreen/ZIP warnings, use Open Live Web ERP above.
+          </div>
 
           <div className="pt-3 border-t border-[var(--gvpl-border)] space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

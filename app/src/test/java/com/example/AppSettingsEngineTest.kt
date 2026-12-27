@@ -234,4 +234,35 @@ class AppSettingsEngineTest {
         assertTrue(safeReset.driveLinked)
         assertEquals("ops@gvpl.example", safeReset.driveAccountEmail)
     }
+
+    @Test
+    fun buildDownloadRouteCandidates_enforcesMirrorHashGateAndApiStream() {
+        val primary = "https://github.com/boomku3-svg/gvpl-nexus-erp/releases/download/latest/GVPL-Nexus-ERP.apk"
+        val apiUrl = "https://api.github.com/repos/boomku3-svg/gvpl-nexus-erp/releases/assets/12345"
+
+        val withoutHash = AppSettingsEngine.buildDownloadRouteCandidates(
+            primaryUrl = primary,
+            apiAssetUrl = apiUrl,
+            hasVerifiedHash = false
+        )
+        assertEquals(2, withoutHash.size)
+        assertEquals("Direct GitHub (IPv4)", withoutHash[0].first)
+        assertEquals("GitHub API Stream", withoutHash[1].first)
+
+        val withHash = AppSettingsEngine.buildDownloadRouteCandidates(
+            primaryUrl = primary,
+            apiAssetUrl = apiUrl,
+            hasVerifiedHash = true
+        )
+        assertEquals(4, withHash.size)
+        assertTrue(withHash[2].second.startsWith("https://ghfast.top/https://github.com/"))
+        assertTrue(withHash[3].second.startsWith("https://gh-proxy.com/https://github.com/"))
+
+        assertTrue(AppSettingsEngine.hasVerifiableManifestHash("a".repeat(64), ""))
+        assertTrue(AppSettingsEngine.hasVerifiableManifestHash("", "b".repeat(40)))
+        assertFalse(AppSettingsEngine.hasVerifiableManifestHash("short", "tiny"))
+
+        assertEquals(0L, AppSettingsEngine.normalizeDownloadPartialBytes(500L, 400L))
+        assertEquals(300L, AppSettingsEngine.normalizeDownloadPartialBytes(300L, 400L))
+    }
 }

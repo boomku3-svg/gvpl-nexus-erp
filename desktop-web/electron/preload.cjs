@@ -14,6 +14,52 @@ contextBridge.exposeInMainWorld('gvplDesktop', {
     }
     return ipcRenderer.invoke('gvpl:fetch-json', url);
   },
+  download: {
+    start: (params, handlers) => {
+      const downloadId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      const cleanup = () => {
+        ipcRenderer.removeListener('gvpl:download-progress', onProgress);
+        ipcRenderer.removeListener('gvpl:download-complete', onComplete);
+        ipcRenderer.removeListener('gvpl:download-error', onError);
+      };
+      const onProgress = (_ev, data) => {
+        if (data && data.downloadId === downloadId) {
+          handlers?.onProgress?.(data);
+        }
+      };
+      const onComplete = (_ev, data) => {
+        if (data && data.downloadId === downloadId) {
+          cleanup();
+          handlers?.onComplete?.(data);
+        }
+      };
+      const onError = (_ev, data) => {
+        if (data && data.downloadId === downloadId) {
+          cleanup();
+          handlers?.onError?.(data?.message || 'Download failed');
+        }
+      };
+      ipcRenderer.on('gvpl:download-progress', onProgress);
+      ipcRenderer.on('gvpl:download-complete', onComplete);
+      ipcRenderer.on('gvpl:download-error', onError);
+      ipcRenderer.send('gvpl:download-start', {
+        downloadId,
+        url: params?.url || '',
+        apiAssetUrl: params?.apiAssetUrl || '',
+        fileName: params?.fileName || '',
+        expectedSha256: params?.expectedSha256 || '',
+        expectedSizeBytes: params?.expectedSizeBytes || 0,
+      });
+      return {
+        cancel: () => {
+          cleanup();
+          ipcRenderer.send('gvpl:download-cancel', downloadId);
+        },
+      };
+    },
+    launch: (filePath) => ipcRenderer.invoke('gvpl:download-launch', filePath),
+    reveal: (filePath) => ipcRenderer.invoke('gvpl:download-reveal', filePath),
+  },
   streamPost: (params, handlers) => {
     const requestId = `ai_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     const onChunk = (_ev, data) => {

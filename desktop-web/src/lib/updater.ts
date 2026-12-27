@@ -1,3 +1,9 @@
+export interface AssetSecurityMeta {
+  sha256: string;
+  sizeBytes?: number;
+  apiUrl?: string;
+}
+
 export interface DesktopReleaseManifest {
   version: string;
   buildCode: number;
@@ -12,22 +18,66 @@ export interface DesktopReleaseManifest {
   linuxDebUrl?: string;
   webZipUrl?: string;
   androidApkUrl?: string;
+  assetChecksums?: Record<string, AssetSecurityMeta>;
 }
 
 export type DesktopPlatform = 'windows' | 'mac' | 'linux' | 'web';
 
-export const APP_VERSION = (import.meta.env.VITE_APP_VERSION || '3.0.0').trim();
-export const APP_BUILD_CODE = Number(import.meta.env.VITE_APP_BUILD || '3000') || 3000;
-export const GITHUB_OWNER = (import.meta.env.VITE_GITHUB_REPO_OWNER || 'boomku3-svg').trim();
-export const GITHUB_REPO = (import.meta.env.VITE_GITHUB_REPO_NAME || 'gvpl-nexus-erp').trim();
+export interface DesktopDownloadProgress {
+  downloadId: string;
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  routeLabel: string;
+}
+
+export interface DesktopDownloadComplete {
+  downloadId: string;
+  filePath: string;
+  fileName: string;
+  sha256: string;
+  verified: boolean;
+  sizeBytes: number;
+  routeLabel: string;
+}
+
+const viteEnv = ((import.meta as { env?: Record<string, string | undefined> }).env ?? {});
+export const APP_VERSION = (viteEnv.VITE_APP_VERSION || '3.0.0').trim();
+export const APP_BUILD_CODE = Number(viteEnv.VITE_APP_BUILD || '3000') || 3000;
+export const GITHUB_OWNER = (viteEnv.VITE_GITHUB_REPO_OWNER || 'boomku3-svg').trim();
+export const GITHUB_REPO = (viteEnv.VITE_GITHUB_REPO_NAME || 'gvpl-nexus-erp').trim();
 export const DESKTOP_RELEASE_TAG = 'desktop-latest';
 
 const SKIPPED_UPDATE_STORAGE_KEY = 'gvpl_skipped_desktop_update_v1';
+
+const MIRROR_PREFIXES = [
+  { label: 'Verified Mirror 1 (ghfast)', prefix: 'https://ghfast.top/' },
+  { label: 'Verified Mirror 2 (gh-proxy)', prefix: 'https://gh-proxy.com/' },
+];
 
 interface ElectronDesktopBridge {
   platform?: string;
   openExternal?: (u: string) => void;
   fetchJson?: (url: string) => Promise<{ ok: boolean; status: number; data?: unknown; error?: string }>;
+  download?: {
+    start: (
+      params: {
+        url: string;
+        apiAssetUrl?: string;
+        fileName?: string;
+        expectedSha256?: string;
+        expectedSizeBytes?: number;
+      },
+      handlers: {
+        onProgress?: (p: DesktopDownloadProgress) => void;
+        onComplete?: (c: DesktopDownloadComplete) => void;
+        onError?: (msg: string) => void;
+      }
+    ) => { cancel: () => void };
+    launch: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+    reveal: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  };
 }
 
 function getElectronBridge(): ElectronDesktopBridge | undefined {
@@ -52,6 +102,10 @@ export function isElectronApp(): boolean {
   return Boolean(getElectronBridge());
 }
 
+export function hasDesktopInAppDownloader(): boolean {
+  return Boolean(getElectronBridge()?.download?.start);
+}
+
 export function openExternalUrl(url: string): void {
   const bridge = getElectronBridge();
   if (bridge?.openExternal) {
@@ -59,6 +113,93 @@ export function openExternalUrl(url: string): void {
   } else {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
+}
+
+export function extractFilenameFromUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+    return decodeURIComponent(seg.split('?')[0]);
+  } catch {
+    const raw = (url || '').split('?')[0].split('/').filter(Boolean).pop() || '';
+    return raw;
+  }
+}
+
+export function buildMirrorDownloadUrls(url: string): Array<{ label: string; url: string }> {
+  const clean = (url || '').trim();
+  if (!/^https:\/\/github\.com\//i.test(clean)) return [];
+  return MIRROR_PREFIXES.map((m) => ({
+    label: m.label,
+    url: `${m.prefix}${clean}`,
+  }));
+}
+
+export function getAssetSecurityMeta(
+  manifest: DesktopReleaseManifest | null | undefined,
+  url: string
+): AssetSecurityMeta | null {
+  if (!manifest?.assetChecksums || !url) return null;
+  const filename = extractFilenameFromUrl(url);
+  if (!filename) return null;
+  const exact = manifest.assetChecksums[filename];
+  if (exact) return exact;
+  const lower = filename.toLowerCase();
+  for (const [k, v] of Object.entries(manifest.assetChecksums)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return null;
+}
+
+export function formatTransferBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+export function startDesktopAssetDownload(
+  params: {
+    url: string;
+    manifest?: DesktopReleaseManifest | null;
+    fileName?: string;
+  },
+  handlers: {
+    onProgress?: (p: DesktopDownloadProgress) => void;
+    onComplete?: (c: DesktopDownloadComplete) => void;
+    onError?: (msg: string) => void;
+  }
+): { cancel: () => void } | null {
+  const dl = getElectronBridge()?.download;
+  if (!dl?.start) return null;
+  const meta = getAssetSecurityMeta(params.manifest, params.url);
+  return dl.start(
+    {
+      url: params.url,
+      apiAssetUrl: meta?.apiUrl || '',
+      fileName: params.fileName || extractFilenameFromUrl(params.url),
+      expectedSha256: meta?.sha256 || '',
+      expectedSizeBytes: meta?.sizeBytes || 0,
+    },
+    handlers
+  );
+}
+
+export async function launchDesktopDownloadedFile(
+  filePath: string
+): Promise<{ ok: boolean; error?: string }> {
+  const dl = getElectronBridge()?.download;
+  if (!dl?.launch) return { ok: false, error: 'In-app installer launcher is unavailable.' };
+  return dl.launch(filePath);
+}
+
+export async function revealDesktopDownloadedFile(
+  filePath: string
+): Promise<{ ok: boolean; error?: string }> {
+  const dl = getElectronBridge()?.download;
+  if (!dl?.reveal) return { ok: false, error: 'Folder reveal is unavailable.' };
+  return dl.reveal(filePath);
 }
 
 export function compareVersions(latest: string, current: string): number {
@@ -166,30 +307,37 @@ export async function checkDesktopUpdate(
   const apiTagUrl = `https://api.github.com/repos/${cleanOwner}/${cleanRepo}/releases/tags/${DESKTOP_RELEASE_TAG}`;
   const apiLatestUrl = `https://api.github.com/repos/${cleanOwner}/${cleanRepo}/releases/latest`;
 
-  // 1. In Electron (CORS-free via main-process IPC), try static desktop-update-manifest.json first
+  // 1. In Electron (CORS-free via main-process IPC), try static desktop-update-manifest.json (with mirror fallback)
   if (getElectronBridge()?.fetchJson) {
-    const manifestRes = await fetchJsonCrossPlatform<Partial<DesktopReleaseManifest>>(manifestUrl);
-    if (manifestRes.ok && manifestRes.data && manifestRes.data.version) {
-      const json = manifestRes.data;
-      const manifest: DesktopReleaseManifest = {
-        version: json.version || APP_VERSION,
-        buildCode: Number(json.buildCode || 0),
-        publishedAt: json.publishedAt || '',
-        releaseNotes: json.releaseNotes || 'Latest GVPL Nexus ERP Desktop & Web release.',
-        releasePageUrl: json.releasePageUrl || releasePageUrl,
-        windowsInstallerUrl: json.windowsInstallerUrl,
-        windowsPortableUrl: json.windowsPortableUrl,
-        macArm64Url: json.macArm64Url,
-        macX64Url: json.macX64Url,
-        linuxAppImageUrl: json.linuxAppImageUrl,
-        linuxDebUrl: json.linuxDebUrl,
-        webZipUrl: json.webZipUrl,
-        androidApkUrl: json.androidApkUrl,
-      };
-      return {
-        hasUpdate: isNewerDesktopRelease(manifest.version, manifest.buildCode),
-        manifest,
-      };
+    const manifestCandidates = [
+      manifestUrl,
+      ...MIRROR_PREFIXES.map((m) => `${m.prefix}${manifestUrl}`),
+    ];
+    for (const candidateUrl of manifestCandidates) {
+      const manifestRes = await fetchJsonCrossPlatform<Partial<DesktopReleaseManifest>>(candidateUrl);
+      if (manifestRes.ok && manifestRes.data && manifestRes.data.version) {
+        const json = manifestRes.data;
+        const manifest: DesktopReleaseManifest = {
+          version: json.version || APP_VERSION,
+          buildCode: Number(json.buildCode || 0),
+          publishedAt: json.publishedAt || '',
+          releaseNotes: json.releaseNotes || 'Latest GVPL Nexus ERP Desktop & Web release.',
+          releasePageUrl: json.releasePageUrl || releasePageUrl,
+          windowsInstallerUrl: json.windowsInstallerUrl,
+          windowsPortableUrl: json.windowsPortableUrl,
+          macArm64Url: json.macArm64Url,
+          macX64Url: json.macX64Url,
+          linuxAppImageUrl: json.linuxAppImageUrl,
+          linuxDebUrl: json.linuxDebUrl,
+          webZipUrl: json.webZipUrl,
+          androidApkUrl: json.androidApkUrl,
+          assetChecksums: json.assetChecksums,
+        };
+        return {
+          hasUpdate: isNewerDesktopRelease(manifest.version, manifest.buildCode),
+          manifest,
+        };
+      }
     }
   }
 
@@ -200,7 +348,13 @@ export async function checkDesktopUpdate(
     body?: string;
     published_at?: string;
     html_url?: string;
-    assets?: Array<{ name: string; browser_download_url: string }>;
+    assets?: Array<{
+      name: string;
+      browser_download_url: string;
+      url?: string;
+      size?: number;
+      digest?: string;
+    }>;
   };
 
   let apiRes = await fetchJsonCrossPlatform<GithubReleasePayload>(apiTagUrl);
@@ -234,6 +388,19 @@ export async function checkDesktopUpdate(
 
   const rel = apiRes.data;
   const assets = rel.assets || [];
+  const assetChecksums: Record<string, AssetSecurityMeta> = {};
+  for (const a of assets) {
+    const rawDigest = String(a.digest || '');
+    const sha256 = rawDigest.toLowerCase().startsWith('sha256:')
+      ? rawDigest.slice(7).trim().toLowerCase()
+      : '';
+    assetChecksums[a.name] = {
+      sha256,
+      sizeBytes: Number(a.size || 0) || 0,
+      apiUrl: a.url || undefined,
+    };
+  }
+
   const findExactOrMatch = (exactName: string, pred: (name: string) => boolean) => {
     const exactLower = exactName.toLowerCase();
     const exactHit = assets.find((a) => a.name.toLowerCase() === exactLower);
@@ -259,7 +426,8 @@ export async function checkDesktopUpdate(
     linuxAppImageUrl: findExactOrMatch('GVPL-Nexus-ERP-linux-x64.AppImage', (n) => n.endsWith('.appimage')),
     linuxDebUrl: findExactOrMatch('GVPL-Nexus-ERP-linux-x64.deb', (n) => n.endsWith('.deb')),
     webZipUrl: findExactOrMatch('GVPL-Nexus-ERP-Web.zip', (n) => n.endsWith('.zip') && n.includes('web')),
-    androidApkUrl: `https://github.com/${owner}/${repo}/releases/download/latest/GVPL-Nexus-ERP.apk`,
+    androidApkUrl: `https://github.com/${cleanOwner}/${cleanRepo}/releases/download/latest/GVPL-Nexus-ERP.apk`,
+    assetChecksums,
   };
 
   return {

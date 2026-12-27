@@ -259,9 +259,23 @@ fun ErpRootApp(
         }
         downloadJob?.cancel()
         downloadJob = scope.launch {
-            updateState = UpdateUiState.Downloading(release, 0, 0L, release.sizeBytes)
-            val res = GitHubUpdater.downloadApk(context, release) { pct, dl, total ->
-                updateState = UpdateUiState.Downloading(release, pct, dl, total)
+            var activeRoute = "Connecting (IPv4)..."
+            var lastPct = 0
+            var lastDl = 0L
+            var lastTotal = release.sizeBytes
+            updateState = UpdateUiState.Downloading(release, lastPct, lastDl, lastTotal, activeRoute)
+            val res = GitHubUpdater.downloadApk(
+                context = context,
+                release = release,
+                onRouteChange = { route ->
+                    activeRoute = route
+                    updateState = UpdateUiState.Downloading(release, lastPct, lastDl, lastTotal, activeRoute)
+                }
+            ) { pct, dl, total ->
+                lastPct = pct
+                lastDl = dl
+                lastTotal = total
+                updateState = UpdateUiState.Downloading(release, pct, dl, total, activeRoute)
             }
             res.fold(
                 onSuccess = { file ->

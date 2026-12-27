@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -40,6 +41,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.Inet6Address
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -64,7 +66,8 @@ data class ReleaseUpdateInfo(
     val publishedAt: String = "",
     val sha1: String = "",
     val sha256: String = "",
-    val signingCertSha1: String = ""
+    val signingCertSha1: String = "",
+    val apiAssetUrl: String = ""
 )
 
 sealed interface UpdateUiState {
@@ -80,7 +83,8 @@ sealed interface UpdateUiState {
         val release: ReleaseUpdateInfo,
         val progressPct: Int,
         val downloadedBytes: Long,
-        val totalBytes: Long
+        val totalBytes: Long,
+        val routeLabel: String = ""
     ) : UpdateUiState
     data class ReadyToInstall(
         val release: ReleaseUpdateInfo,
@@ -109,8 +113,15 @@ data class ApkDownloadFailure(
 
 object GitHubUpdater {
 
+    private val ipv4FirstDns = object : Dns {
+        override fun lookup(hostname: String): List<java.net.InetAddress> {
+            return Dns.SYSTEM.lookup(hostname).sortedBy { it is Inet6Address }
+        }
+    }
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(ipv4FirstDns)
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -141,12 +152,13 @@ object GitHubUpdater {
 
     private suspend fun executeWithRetry(
         request: Request,
-        maxAttempts: Int = 3
+        maxAttempts: Int = 3,
+        serviceKey: String = "github_updater"
     ): Response {
         return com.example.data.NetworkResilience.executeWithBackoffAndCircuit(
             client = client,
             request = request,
-            serviceKey = "github_updater",
+            serviceKey = serviceKey,
             maxRetries = (maxAttempts - 1).coerceAtLeast(0),
             baseDelayMs = 600L,
             failureThreshold = 3,
@@ -197,32 +209,36 @@ object GitHubUpdater {
         val releasePageUrl = "https://github.com/$owner/$repo/releases/tag/latest"
         val cacheBuster = System.currentTimeMillis()
 
-        // 1. Try static update-manifest.json with cache-busting query & no-cache headers
-        try {
-            val manifestUrl = "https://github.com/$owner/$repo/releases/download/latest/update-manifest.json?t=$cacheBuster"
-            val req = Request.Builder()
-                .url(manifestUrl)
-                .header("Accept", "application/json")
-                .header("Cache-Control", "no-cache, no-store, max-age=0")
-                .header("Pragma", "no-cache")
-                .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
-                .build()
-            executeWithRetry(req, maxAttempts = 2).use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    val parsed = parseManifestJson(body, owner, repo, releasePageUrl)
-                    if (parsed != null) {
-                        return@withContext Result.success(parsed)
+        // 1. Try static update-manifest.json with IPv4 + verified GitHub mirror fallback
+        val baseManifestUrl = "https://github.com/$owner/$repo/releases/download/latest/update-manifest.json?t=$cacheBuster"
+        val manifestCandidates = listOf(baseManifestUrl) +
+            AppSettingsEngine.MIRROR_PROXY_PREFIXES.map { "${it.second}$baseManifestUrl" }
+        manifestCandidates.forEachIndexed { idx, candidateUrl ->
+            try {
+                val req = Request.Builder()
+                    .url(candidateUrl)
+                    .header("Accept", "application/json")
+                    .header("Cache-Control", "no-cache, no-store, max-age=0")
+                    .header("Pragma", "no-cache")
+                    .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
+                    .build()
+                executeWithRetry(req, maxAttempts = 2, serviceKey = "github_manifest_$idx").use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val parsed = parseManifestJson(body, owner, repo, releasePageUrl)
+                        if (parsed != null) {
+                            return@withContext Result.success(parsed)
+                        }
+                        Log.w(TAG, "Manifest JSON invalid or incomplete (HTTP ${resp.code})")
+                    } else {
+                        Log.w(TAG, "Manifest fetch [$idx] returned HTTP ${resp.code}")
                     }
-                    Log.w(TAG, "Manifest JSON invalid or incomplete (HTTP ${resp.code})")
-                } else {
-                    Log.w(TAG, "Manifest direct fetch returned HTTP ${resp.code}")
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Manifest fetch [$idx] failed: ${e.message}")
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Manifest direct fetch fallback to GitHub API: ${e.message}")
         }
 
         // 2. Fallback to GitHub public Releases API (pinned to Android 'latest' tag)
@@ -234,7 +250,7 @@ object GitHubUpdater {
                 .header("Cache-Control", "no-cache")
                 .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
                 .build()
-            executeWithRetry(req, maxAttempts = 2).use { resp ->
+            executeWithRetry(req, maxAttempts = 2, serviceKey = "github_api_release").use { resp ->
                 if (!resp.isSuccessful) {
                     val hint = if (resp.code == 404) {
                         "No public GitHub release found for $owner/$repo. Ensure the repository is public and GitHub Actions published a release."
@@ -251,6 +267,7 @@ object GitHubUpdater {
                 val assets = json.optJSONArray("assets")
 
                 var apkUrl = "https://github.com/$owner/$repo/releases/download/latest/GVPL-Nexus-ERP.apk"
+                var apiAssetUrl = ""
                 var apkSize = 0L
                 var apiSha256 = ""
                 var manifestAssetUrl = ""
@@ -260,12 +277,16 @@ object GitHubUpdater {
                         val asset = assets.getJSONObject(i)
                         val name = asset.optString("name")
                         val dlUrl = asset.optString("browser_download_url", "")
+                        val rawAssetApiUrl = asset.optString("url", "").trim()
                         if (name.equals("update-manifest.json", ignoreCase = true) && dlUrl.isNotBlank()) {
                             manifestAssetUrl = dlUrl
                         } else if (name.equals("GVPL-Nexus-ERP.apk", ignoreCase = true) ||
                             (name.endsWith(".apk", ignoreCase = true) && apkSize == 0L)
                         ) {
                             if (dlUrl.isNotBlank()) apkUrl = dlUrl
+                            if (rawAssetApiUrl.startsWith("https://api.github.com/", ignoreCase = true)) {
+                                apiAssetUrl = rawAssetApiUrl
+                            }
                             apkSize = asset.optLong("size", 0L).coerceAtLeast(0L)
                             val rawDigest = asset.optString("digest", "")
                             if (rawDigest.startsWith("sha256:", ignoreCase = true)) {
@@ -275,22 +296,33 @@ object GitHubUpdater {
                     }
                 }
 
-                // If API listed update-manifest.json URL explicitly, attempt fetching it cleanly
+                // If API listed update-manifest.json URL explicitly, attempt fetching it cleanly (direct or via mirror)
                 if (manifestAssetUrl.isNotBlank()) {
-                    runCatching {
-                        val mReq = Request.Builder()
-                            .url("$manifestAssetUrl?t=$cacheBuster")
-                            .header("Accept", "application/json")
-                            .header("Cache-Control", "no-cache, no-store")
-                            .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
-                            .build()
-                        executeWithRetry(mReq, maxAttempts = 2).use { mResp ->
-                            if (mResp.isSuccessful) {
-                                parseManifestJson(mResp.body?.string().orEmpty(), owner, repo, htmlUrl)
-                            } else null
+                    val mCandidates = listOf("$manifestAssetUrl?t=$cacheBuster") +
+                        AppSettingsEngine.MIRROR_PROXY_PREFIXES.map { "${it.second}$manifestAssetUrl?t=$cacheBuster" }
+                    for ((mIdx, mUrl) in mCandidates.withIndex()) {
+                        val manifestFromApi = runCatching {
+                            val mReq = Request.Builder()
+                                .url(mUrl)
+                                .header("Accept", "application/json")
+                                .header("Cache-Control", "no-cache, no-store")
+                                .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
+                                .build()
+                            executeWithRetry(mReq, maxAttempts = 2, serviceKey = "github_manifest_api_$mIdx").use { mResp ->
+                                if (mResp.isSuccessful) {
+                                    parseManifestJson(mResp.body?.string().orEmpty(), owner, repo, htmlUrl)
+                                } else null
+                            }
+                        }.getOrNull()
+                        if (manifestFromApi != null) {
+                            return@withContext Result.success(
+                                if (manifestFromApi.apiAssetUrl.isBlank() && apiAssetUrl.isNotBlank()) {
+                                    manifestFromApi.copy(apiAssetUrl = apiAssetUrl)
+                                } else {
+                                    manifestFromApi
+                                }
+                            )
                         }
-                    }.getOrNull()?.let { manifestFromApi ->
-                        return@withContext Result.success(manifestFromApi)
                     }
                 }
 
@@ -310,7 +342,8 @@ object GitHubUpdater {
                         sizeBytes = apkSize,
                         releaseNotes = notes,
                         publishedAt = publishedAt,
-                        sha256 = apiSha256
+                        sha256 = apiSha256,
+                        apiAssetUrl = apiAssetUrl
                     )
                 )
             }
@@ -330,137 +363,250 @@ object GitHubUpdater {
         )
     }
 
+    private fun isResumablePartFileValid(partFile: File, expectedSizeBytes: Long): Boolean {
+        if (!partFile.exists() || !partFile.isFile) return false
+        val len = partFile.length()
+        if (AppSettingsEngine.normalizeDownloadPartialBytes(len, expectedSizeBytes) <= 0L) return false
+        if (len < 4L) return false
+        return runCatching {
+            val magic = ByteArray(4)
+            FileInputStream(partFile).use { input ->
+                input.read(magic) == 4 && AppSettingsEngine.hasZipMagicHeader(magic)
+            }
+        }.getOrDefault(false)
+    }
+
     suspend fun downloadApk(
         context: Context,
         release: ReleaseUpdateInfo,
+        onRouteChange: (String) -> Unit = {},
         onProgress: (progressPct: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean all old cached APKs and stale .tmp files before starting
+        val targetFile = File(updatesDir, "GVPL-Nexus-ERP-v${release.versionCode.coerceAtLeast(1)}.apk")
+        val partFile = File(updatesDir, "GVPL-Nexus-ERP-v${release.versionCode.coerceAtLeast(1)}.apk.part")
+
+        // Clean older cached APKs / temp files while preserving only a valid .part for this build
         updatesDir.listFiles()?.forEach { old ->
-            if (old.isFile && (old.name.endsWith(".apk", true) || old.name.endsWith(".tmp", true))) {
+            if (old.isFile && old.name != partFile.name &&
+                (old.name.endsWith(".apk", true) || old.name.endsWith(".tmp", true) || old.name.endsWith(".part", true))
+            ) {
                 old.delete()
             }
         }
-        val targetFile = File(updatesDir, "GVPL-Nexus-ERP-v${release.versionCode.coerceAtLeast(1)}.apk")
-        val tempFile = File(updatesDir, "GVPL-Nexus-ERP-downloading-${System.currentTimeMillis()}.tmp")
+        if (partFile.exists() && !isResumablePartFileValid(partFile, release.sizeBytes)) {
+            partFile.delete()
+        }
+
+        // Fast-path: if .part already holds the complete valid file for this build, promote immediately
+        if (release.sizeBytes > 0L && partFile.exists() && partFile.length() == release.sizeBytes) {
+            val existingCheck = verifyDownloadedApkChecksumDetailed(partFile, release.sha256, release.sha1)
+            val existingArchiveErr = validateApkArchiveError(context, partFile, release.versionCode)
+            if (existingCheck.status != ChecksumVerifyResult.MISMATCH && existingArchiveErr == null) {
+                if (targetFile.exists()) targetFile.delete()
+                if (partFile.renameTo(targetFile) || run {
+                        partFile.copyTo(targetFile, overwrite = true)
+                        partFile.delete()
+                        targetFile.exists()
+                    }
+                ) {
+                    onRouteChange("Resumed Complete Cache")
+                    onProgress(100, targetFile.length(), targetFile.length())
+                    return@withContext Result.success(targetFile)
+                }
+            } else {
+                partFile.delete()
+            }
+        }
+
+        val hasVerifiedHash = AppSettingsEngine.hasVerifiableManifestHash(release.sha256, release.sha1)
+        val routes = AppSettingsEngine.buildDownloadRouteCandidates(
+            primaryUrl = release.apkUrl,
+            apiAssetUrl = release.apiAssetUrl,
+            hasVerifiedHash = hasVerifiedHash
+        )
+        if (routes.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No valid HTTPS APK download URL in release manifest."))
+        }
+
         var httpStatus = 0
         var downloadedBytes = 0L
+        var lastError: Throwable? = null
+        var transferSucceeded = false
 
         try {
-            val request = Request.Builder()
-                .url(release.apkUrl)
-                .header("Accept", "application/octet-stream, application/vnd.android.package-archive")
-                .header("Cache-Control", "no-cache")
-                .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
-                .build()
+            for ((routeIdx, routePair) in routes.withIndex()) {
+                val (routeLabel, routeUrl) = routePair
+                onRouteChange(routeLabel)
+                try {
+                    val existingBytes = if (isResumablePartFileValid(partFile, release.sizeBytes)) {
+                        partFile.length()
+                    } else {
+                        if (partFile.exists()) partFile.delete()
+                        0L
+                    }
+                    downloadedBytes = existingBytes
 
-            executeWithRetry(request, maxAttempts = 2).use { response ->
-                httpStatus = response.code
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException("APK download failed (HTTP $httpStatus from GitHub Releases).")
-                    )
-                }
-                val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.US)
-                if (contentType.contains("text/html") ||
-                    contentType.contains("application/json") ||
-                    contentType.contains("text/plain")
-                ) {
-                    return@withContext Result.failure(
-                        IllegalStateException(
-                            "Download blocked or redirected to '$contentType' (HTTP $httpStatus) instead of an APK binary. Check Wi-Fi captive portal or GitHub access."
+                    val reqBuilder = Request.Builder()
+                        .url(routeUrl)
+                        .header(
+                            "Accept",
+                            if (routeUrl.startsWith("https://api.github.com/", ignoreCase = true)) {
+                                "application/octet-stream"
+                            } else {
+                                "application/octet-stream, application/vnd.android.package-archive"
+                            }
                         )
-                    )
-                }
-                val body = response.body ?: return@withContext Result.failure(
-                    IllegalStateException("Empty APK response from GitHub (HTTP $httpStatus).")
-                )
-                val headerLength = body.contentLength()
-                val totalBytes = headerLength.takeIf { it > 0L } ?: release.sizeBytes
-                var lastPct = -1
-                var checkedMagic = false
+                        .header("Cache-Control", "no-cache")
+                        .header("User-Agent", "GVPL-Nexus-ERP/${BuildConfig.VERSION_NAME}")
+                    if (existingBytes > 0L) {
+                        reqBuilder.header("Range", "bytes=$existingBytes-")
+                    }
 
-                body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        val magicBuf = ByteArray(4)
-                        var magicCount = 0
-                        while (true) {
-                            if (!isActive) throw CancellationException("Download cancelled")
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            if (!checkedMagic) {
-                                val needed = (4 - magicCount).coerceAtMost(read)
-                                System.arraycopy(buffer, 0, magicBuf, magicCount, needed)
-                                magicCount += needed
-                                if (magicCount == 4) {
-                                    checkedMagic = true
-                                    if (!AppSettingsEngine.hasZipMagicHeader(magicBuf)) {
-                                        return@withContext Result.failure(
-                                            IllegalStateException(
-                                                "Downloaded stream is not a valid APK/ZIP archive (HTTP $httpStatus, Content-Type: ${contentType.ifBlank { "unknown" }})."
-                                            )
-                                        )
+                    executeWithRetry(
+                        request = reqBuilder.build(),
+                        maxAttempts = 2,
+                        serviceKey = "github_dl_route_$routeIdx"
+                    ).use { response ->
+                        httpStatus = response.code
+                        if (httpStatus == 416) {
+                            if (release.sizeBytes > 0L && existingBytes == release.sizeBytes) {
+                                transferSucceeded = true
+                                return@use
+                            }
+                            partFile.delete()
+                            throw IOException("Server rejected resume offset (HTTP 416); cleared partial cache.")
+                        }
+                        if (!response.isSuccessful) {
+                            throw IOException("APK download failed on $routeLabel (HTTP $httpStatus).")
+                        }
+                        val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.US)
+                        if (contentType.contains("text/html") ||
+                            contentType.contains("application/json") ||
+                            contentType.contains("text/plain")
+                        ) {
+                            throw IOException(
+                                "Blocked or redirected to '$contentType' on $routeLabel (HTTP $httpStatus) instead of an APK binary."
+                            )
+                        }
+                        val body = response.body ?: throw IOException("Empty APK response from $routeLabel (HTTP $httpStatus).")
+                        val headerLength = body.contentLength()
+                        val isPartialAppend = (httpStatus == 206 && existingBytes > 0L)
+                        if (!isPartialAppend) {
+                            downloadedBytes = 0L
+                        }
+                        val expectedTransferTotal = when {
+                            isPartialAppend && headerLength > 0L -> existingBytes + headerLength
+                            !isPartialAppend && headerLength > 0L -> headerLength
+                            else -> release.sizeBytes
+                        }
+                        var lastPct = -1
+                        var checkedMagic = isPartialAppend
+
+                        if (expectedTransferTotal > 0L && downloadedBytes > 0L) {
+                            val resumePct = ((downloadedBytes * 100L) / expectedTransferTotal).toInt().coerceIn(0, 99)
+                            lastPct = resumePct
+                            onProgress(resumePct, downloadedBytes, expectedTransferTotal)
+                        }
+
+                        body.byteStream().use { input ->
+                            FileOutputStream(partFile, isPartialAppend).use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                val magicBuf = ByteArray(4)
+                                var magicCount = 0
+                                while (true) {
+                                    if (!isActive) throw CancellationException("Download cancelled")
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    if (!checkedMagic) {
+                                        val needed = (4 - magicCount).coerceAtMost(read)
+                                        System.arraycopy(buffer, 0, magicBuf, magicCount, needed)
+                                        magicCount += needed
+                                        if (magicCount == 4) {
+                                            checkedMagic = true
+                                            if (!AppSettingsEngine.hasZipMagicHeader(magicBuf)) {
+                                                throw IOException(
+                                                    "Stream from $routeLabel is not a valid APK/ZIP archive (HTTP $httpStatus, Content-Type: ${contentType.ifBlank { "unknown" }})."
+                                                )
+                                            }
+                                        }
+                                    }
+                                    output.write(buffer, 0, read)
+                                    downloadedBytes += read
+                                    val pct = if (expectedTransferTotal > 0L) {
+                                        ((downloadedBytes * 100L) / expectedTransferTotal).toInt().coerceIn(0, 100)
+                                    } else {
+                                        0
+                                    }
+                                    if (pct != lastPct || (expectedTransferTotal > 0L && downloadedBytes == expectedTransferTotal)) {
+                                        lastPct = pct
+                                        onProgress(pct, downloadedBytes, expectedTransferTotal)
                                     }
                                 }
-                            }
-                            output.write(buffer, 0, read)
-                            downloadedBytes += read
-                            val pct = if (totalBytes > 0L) {
-                                ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                            } else {
-                                0
-                            }
-                            if (pct != lastPct || downloadedBytes == totalBytes) {
-                                lastPct = pct
-                                onProgress(pct, downloadedBytes, totalBytes)
+                                output.fd.sync()
+                                output.flush()
                             }
                         }
-                        output.fd.sync()
-                        output.flush()
-                    }
-                }
 
-                if (downloadedBytes <= 0L) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Downloaded APK was empty (0 bytes, HTTP $httpStatus).")
-                    )
-                }
-                if (headerLength > 0L && downloadedBytes != headerLength) {
-                    return@withContext Result.failure(
-                        IllegalStateException(
-                            "Incomplete download: received $downloadedBytes of $headerLength bytes (HTTP $httpStatus)."
-                        )
-                    )
-                }
-                if (release.sizeBytes > 0L && downloadedBytes != release.sizeBytes) {
-                    return@withContext Result.failure(
-                        IllegalStateException(
-                            "Package size mismatch: downloaded $downloadedBytes bytes, manifest expected ${release.sizeBytes} bytes (HTTP $httpStatus)."
-                        )
-                    )
+                        if (!checkedMagic && downloadedBytes < 4L) {
+                            partFile.delete()
+                            throw IOException("Downloaded APK stream was incomplete ($downloadedBytes bytes, HTTP $httpStatus).")
+                        }
+                        if (downloadedBytes <= 0L) {
+                            partFile.delete()
+                            throw IOException("Downloaded APK was empty (0 bytes, HTTP $httpStatus).")
+                        }
+                        if (expectedTransferTotal > 0L && downloadedBytes != expectedTransferTotal) {
+                            throw IOException(
+                                "Incomplete transfer on $routeLabel: received $downloadedBytes of $expectedTransferTotal bytes (HTTP $httpStatus)."
+                            )
+                        }
+                        if (release.sizeBytes > 0L && downloadedBytes != release.sizeBytes) {
+                            partFile.delete()
+                            throw IOException(
+                                "Package size mismatch on $routeLabel: downloaded $downloadedBytes bytes, manifest expected ${release.sizeBytes} bytes."
+                            )
+                        }
+                        transferSucceeded = true
+                    }
+                    if (transferSucceeded) break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "APK route '$routeLabel' failed at $downloadedBytes bytes: ${e.message}")
+                    if (partFile.exists() && !isResumablePartFileValid(partFile, release.sizeBytes)) {
+                        partFile.delete()
+                    }
                 }
             }
 
-            // Validate archive integrity & checksum BEFORE committing .tmp -> .apk
-            val check = verifyDownloadedApkChecksumDetailed(tempFile, release.sha256, release.sha1)
+            if (!transferSucceeded) {
+                return@withContext Result.failure(
+                    lastError ?: IOException("Failed to download APK from GitHub or verified mirrors.")
+                )
+            }
+
+            // Validate archive integrity & checksum BEFORE committing .part -> .apk
+            val check = verifyDownloadedApkChecksumDetailed(partFile, release.sha256, release.sha1)
             if (check.status == ChecksumVerifyResult.MISMATCH) {
                 val diag = buildChecksumMismatchMessage(check, downloadedBytes, release.sizeBytes, httpStatus)
                 Log.e(TAG, diag)
+                partFile.delete()
                 return@withContext Result.failure(IllegalStateException(diag))
             }
 
-            val pkgCheckError = validateApkArchiveError(context, tempFile, release.versionCode)
+            val pkgCheckError = validateApkArchiveError(context, partFile, release.versionCode)
             if (pkgCheckError != null) {
                 Log.e(TAG, pkgCheckError)
+                partFile.delete()
                 return@withContext Result.failure(IllegalStateException(pkgCheckError))
             }
 
             if (targetFile.exists()) targetFile.delete()
-            val promoted = tempFile.renameTo(targetFile) || run {
-                tempFile.copyTo(targetFile, overwrite = true)
-                tempFile.delete()
+            val promoted = partFile.renameTo(targetFile) || run {
+                partFile.copyTo(targetFile, overwrite = true)
+                partFile.delete()
                 targetFile.exists()
             }
             if (!promoted || !targetFile.exists() || targetFile.length() <= 0L) {
@@ -475,10 +621,6 @@ object GitHubUpdater {
         } catch (e: Exception) {
             Log.e(TAG, "APK download failed (HTTP $httpStatus, bytes=$downloadedBytes)", e)
             Result.failure(e)
-        } finally {
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
         }
     }
 
@@ -549,7 +691,9 @@ object GitHubUpdater {
     fun getUpdateCacheStats(context: Context): Pair<Int, Long> {
         val updatesDir = File(context.cacheDir, "updates")
         if (!updatesDir.exists()) return 0 to 0L
-        val files = updatesDir.listFiles()?.filter { it.isFile && (it.name.endsWith(".apk") || it.name.endsWith(".tmp")) }.orEmpty()
+        val files = updatesDir.listFiles()?.filter {
+            it.isFile && (it.name.endsWith(".apk", true) || it.name.endsWith(".tmp", true) || it.name.endsWith(".part", true))
+        }.orEmpty()
         return files.size to files.sumOf { it.length() }
     }
 
@@ -558,7 +702,7 @@ object GitHubUpdater {
         if (!updatesDir.exists()) return 0L
         var freed = 0L
         updatesDir.listFiles()?.forEach { f ->
-            if (f.isFile && (f.name.endsWith(".apk") || f.name.endsWith(".tmp"))) {
+            if (f.isFile && (f.name.endsWith(".apk", true) || f.name.endsWith(".tmp", true) || f.name.endsWith(".part", true))) {
                 val len = f.length()
                 if (f.delete()) freed += len
             }

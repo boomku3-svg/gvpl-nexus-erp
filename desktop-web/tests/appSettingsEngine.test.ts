@@ -12,6 +12,12 @@ import {
   validateGithubRepo,
   verifyChecksum,
 } from '../src/lib/appSettingsEngine.ts';
+import {
+  buildMirrorDownloadUrls,
+  extractFilenameFromUrl,
+  formatTransferBytes,
+  getAssetSecurityMeta,
+} from '../src/lib/updater.ts';
 
 test('validateGithubRepo accepts valid owner/repo and rejects invalid inputs', () => {
   const ok = validateGithubRepo('boomku3-svg', 'gvpl-nexus-erp');
@@ -113,4 +119,31 @@ test('formatExportFilename and formatCurrencySetting respect settings', () => {
     formatCurrencySetting(425000, { ...DEFAULT_WEB_APP_SETTINGS, maskFinancialValues: true }),
     'INR ****'
   );
+});
+
+test('updater helpers build mirrors, extract filenames, lookup checksums, and format bytes', () => {
+  const setupUrl = 'https://github.com/boomku3-svg/gvpl-nexus-erp/releases/download/desktop-latest/GVPL-Nexus-ERP-Setup-win-x64.exe?t=123';
+  assert.equal(extractFilenameFromUrl(setupUrl), 'GVPL-Nexus-ERP-Setup-win-x64.exe');
+
+  const mirrors = buildMirrorDownloadUrls('https://github.com/boomku3-svg/gvpl-nexus-erp/releases/download/desktop-latest/GVPL-Nexus-ERP-Setup-win-x64.exe');
+  assert.equal(mirrors.length, 2);
+  assert.ok(mirrors[0].url.startsWith('https://ghfast.top/https://github.com/'));
+  assert.equal(buildMirrorDownloadUrls('https://evil.example.com/app.exe').length, 0);
+
+  const manifest = {
+    version: '3.0.77',
+    buildCode: 3077,
+    publishedAt: '2026-12-27',
+    releaseNotes: 'Test',
+    releasePageUrl: 'https://github.com/boomku3-svg/gvpl-nexus-erp/releases/tag/desktop-latest',
+    assetChecksums: {
+      'GVPL-Nexus-ERP-Setup-win-x64.exe': {
+        sha256: '5e1f282ae57e1f57b3178cf2e4f77a0000000000000000000000000000000000',
+        sizeBytes: 102348800,
+      },
+    },
+  };
+  const meta = getAssetSecurityMeta(manifest, setupUrl);
+  assert.equal(meta?.sizeBytes, 102348800);
+  assert.equal(formatTransferBytes(102348800), '97.6 MB');
 });

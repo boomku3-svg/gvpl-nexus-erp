@@ -186,6 +186,43 @@ object AppSettingsEngine {
             firstFourBytes[3] == 0x04.toByte()
     }
 
+    val MIRROR_PROXY_PREFIXES: List<Pair<String, String>> = listOf(
+        "Verified Mirror 1 (ghfast)" to "https://ghfast.top/",
+        "Verified Mirror 2 (gh-proxy)" to "https://gh-proxy.com/"
+    )
+
+    fun hasVerifiableManifestHash(sha256: String, sha1: String): Boolean {
+        return normalizeHexHash(sha256).length == 64 || normalizeHexHash(sha1).length == 40
+    }
+
+    fun normalizeDownloadPartialBytes(existingBytes: Long, expectedSizeBytes: Long): Long {
+        if (existingBytes <= 0L) return 0L
+        if (expectedSizeBytes > 0L && existingBytes > expectedSizeBytes) return 0L
+        return existingBytes
+    }
+
+    fun buildDownloadRouteCandidates(
+        primaryUrl: String,
+        apiAssetUrl: String = "",
+        hasVerifiedHash: Boolean = false
+    ): List<Pair<String, String>> {
+        val cleanPrimary = primaryUrl.trim()
+        val cleanApi = apiAssetUrl.trim()
+        val routes = mutableListOf<Pair<String, String>>()
+        if (cleanPrimary.startsWith("https://", ignoreCase = true)) {
+            routes += ("Direct GitHub (IPv4)" to cleanPrimary)
+        }
+        if (cleanApi.startsWith("https://api.github.com/", ignoreCase = true)) {
+            routes += ("GitHub API Stream" to cleanApi)
+        }
+        if (hasVerifiedHash && cleanPrimary.startsWith("https://github.com/", ignoreCase = true)) {
+            for ((label, prefix) in MIRROR_PROXY_PREFIXES) {
+                routes += (label to "$prefix$cleanPrimary")
+            }
+        }
+        return routes.distinctBy { it.second }
+    }
+
     fun compareSemanticVersions(remoteVersion: String, currentVersion: String): Int {
         fun parts(raw: String): List<Int> =
             raw.trim()

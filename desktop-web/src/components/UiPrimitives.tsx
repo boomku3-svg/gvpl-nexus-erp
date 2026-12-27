@@ -8,18 +8,33 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  FolderOpen,
+  Globe,
   Loader2,
+  Play,
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import {
   APP_BUILD_CODE,
   APP_VERSION,
+  GITHUB_OWNER,
+  GITHUB_REPO,
+  buildMirrorDownloadUrls,
   detectPlatform,
+  formatTransferBytes,
+  getAssetSecurityMeta,
+  hasDesktopInAppDownloader,
+  launchDesktopDownloadedFile,
   openExternalUrl,
   recommendedDownloadForPlatform,
+  revealDesktopDownloadedFile,
+  startDesktopAssetDownload,
+  type DesktopDownloadComplete,
+  type DesktopDownloadProgress,
   type DesktopReleaseManifest,
 } from '../lib/updater';
 import { filterProjectedRowsInWorker } from '../lib/erpWorkerClient';
@@ -616,19 +631,101 @@ export const UpdateModal: React.FC<{
   onSkip?: () => void;
 }> = ({ open, checking, hasUpdate, manifest, error, releasesUrl, onClose, onRecheck, onSkip }) => {
   const platform = detectPlatform();
+  const canInAppDownload = hasDesktopInAppDownloader();
   const rec = manifest ? recommendedDownloadForPlatform(manifest, platform) : null;
-  const fallbackReleasesUrl = releasesUrl || 'https://github.com/boomku3-svg/gvpl-nexus-erp/releases';
+  const fallbackReleasesUrl = releasesUrl || `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
+  const liveWebErpUrl = `https://${GITHUB_OWNER.toLowerCase()}.github.io/${GITHUB_REPO}/`;
+
+  const [dlPhase, setDlPhase] = useState<'IDLE' | 'DOWNLOADING' | 'READY' | 'ERROR'>('IDLE');
+  const [dlTargetLabel, setDlTargetLabel] = useState('');
+  const [dlTargetUrl, setDlTargetUrl] = useState('');
+  const [dlProgress, setDlProgress] = useState<DesktopDownloadProgress | null>(null);
+  const [dlComplete, setDlComplete] = useState<DesktopDownloadComplete | null>(null);
+  const [dlError, setDlError] = useState<string | null>(null);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const activeHandleRef = useRef<{ cancel: () => void } | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      activeHandleRef.current?.cancel();
+      activeHandleRef.current = null;
+      setDlPhase('IDLE');
+      setDlProgress(null);
+      setDlComplete(null);
+      setDlError(null);
+      setLaunchError(null);
+    }
+  }, [open]);
+
+  const handleStartAssetAction = (label: string, url: string) => {
+    if (!url) return;
+    if (!canInAppDownload) {
+      openExternalUrl(url);
+      return;
+    }
+    activeHandleRef.current?.cancel();
+    setDlPhase('DOWNLOADING');
+    setDlTargetLabel(label);
+    setDlTargetUrl(url);
+    setDlProgress(null);
+    setDlComplete(null);
+    setDlError(null);
+    setLaunchError(null);
+
+    const handle = startDesktopAssetDownload(
+      { url, manifest },
+      {
+        onProgress: (p) => setDlProgress(p),
+        onComplete: (done) => {
+          activeHandleRef.current = null;
+          setDlComplete(done);
+          setDlPhase('READY');
+          void launchDesktopDownloadedFile(done.filePath).then((res) => {
+            if (!res.ok && res.error) {
+              setLaunchError(res.error);
+            }
+          });
+        },
+        onError: (msg) => {
+          activeHandleRef.current = null;
+          setDlError(msg);
+          setDlPhase('ERROR');
+        },
+      }
+    );
+    if (!handle) {
+      setDlPhase('IDLE');
+      openExternalUrl(url);
+      return;
+    }
+    activeHandleRef.current = handle;
+  };
+
+  const handleCancelDownload = () => {
+    activeHandleRef.current?.cancel();
+    activeHandleRef.current = null;
+    setDlPhase('IDLE');
+    setDlProgress(null);
+  };
+
+  const recMeta = rec && manifest ? getAssetSecurityMeta(manifest, rec.url) : null;
+  const recMirrors = rec ? buildMirrorDownloadUrls(rec.url) : [];
+  const activeUrlMirrors = dlTargetUrl ? buildMirrorDownloadUrls(dlTargetUrl) : recMirrors;
 
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        if (dlPhase === 'DOWNLOADING') return;
+        onClose();
+      }}
+      disableEscape={dlPhase === 'DOWNLOADING'}
       title="GVPL Nexus ERP — Desktop & Web Updates"
       subtitle={`Installed: v${APP_VERSION} (Build ${APP_BUILD_CODE}) • Platform: ${platform.toUpperCase()}`}
       maxWidthClass="max-w-lg"
       footer={
         <>
-          {hasUpdate && manifest && onSkip && (
+          {hasUpdate && manifest && onSkip && dlPhase === 'IDLE' && (
             <button
               type="button"
               onClick={onSkip}
@@ -639,7 +736,7 @@ export const UpdateModal: React.FC<{
           )}
           <button
             type="button"
-            disabled={checking}
+            disabled={checking || dlPhase === 'DOWNLOADING'}
             onClick={onRecheck}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[var(--gvpl-border)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] disabled:opacity-60 disabled:cursor-not-allowed"
           >
@@ -648,8 +745,9 @@ export const UpdateModal: React.FC<{
           </button>
           <button
             type="button"
+            disabled={dlPhase === 'DOWNLOADING'}
             onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+            className="px-4 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white disabled:opacity-60"
           >
             Close
           </button>
@@ -659,58 +757,199 @@ export const UpdateModal: React.FC<{
       {checking ? (
         <div className="py-6 flex flex-col items-center justify-center gap-2 text-center text-sm text-[var(--gvpl-text-sec)]">
           <Loader2 className="w-5 h-5 animate-spin text-[var(--gvpl-accent)]" />
-          <span>Checking GitHub Releases for the latest GVPL Nexus ERP build...</span>
+          <span>Checking GitHub Releases (IPv4 + mirror fallback)...</span>
         </div>
       ) : error ? (
         <div className="space-y-3">
           <div className="p-3.5 rounded-lg border border-rose-300 bg-rose-50 dark:bg-rose-950/50 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
             {error}
           </div>
-          <button
-            type="button"
-            onClick={() => openExternalUrl(fallbackReleasesUrl)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            Open GitHub Releases Page
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => openExternalUrl(liveWebErpUrl)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Open Live Web ERP
+            </button>
+            <button
+              type="button"
+              onClick={() => openExternalUrl(fallbackReleasesUrl)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-[var(--gvpl-border)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Open GitHub Releases Page
+            </button>
+          </div>
         </div>
       ) : manifest ? (
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <StatusBadge label={hasUpdate ? 'NEW VERSION AVAILABLE' : 'UP TO DATE'} />
             <span className="font-mono text-xs text-[var(--gvpl-text-sec)]">
               Latest: v{manifest.version}{manifest.buildCode > 0 ? ` (Build ${manifest.buildCode})` : ''}
             </span>
           </div>
+
           <div className="p-3 rounded-lg bg-[var(--gvpl-header)] border border-[var(--gvpl-border)] text-xs text-[var(--gvpl-text-sec)] whitespace-pre-wrap">
             {manifest.releaseNotes}
           </div>
-          {rec && (
-            <button
-              type="button"
-              onClick={() => openExternalUrl(rec.url)}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[var(--gvpl-accent)] text-white text-sm font-semibold hover:opacity-95"
-            >
-              <Download className="w-4 h-4" />
-              {rec.label}
-            </button>
+
+          {dlPhase === 'DOWNLOADING' && (
+            <div className="p-3.5 rounded-lg border border-blue-400/50 bg-blue-50/70 dark:bg-blue-950/30 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[var(--gvpl-text)] truncate">{dlTargetLabel}</span>
+                <span className="px-2 py-0.5 rounded bg-blue-600/15 text-blue-700 dark:text-blue-300 font-mono text-[10px] shrink-0">
+                  {dlProgress?.routeLabel || 'Connecting (IPv4)...'}
+                </span>
+              </div>
+              <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-[var(--gvpl-accent)] transition-[width] duration-150"
+                  style={{ width: `${Math.min(100, Math.max(3, dlProgress?.percent || 3))}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] font-mono text-[var(--gvpl-text-sec)]">
+                <span>
+                  {dlProgress?.percent ?? 0}% • {formatTransferBytes(dlProgress?.downloadedBytes || 0)}
+                  {dlProgress?.totalBytes ? ` / ${formatTransferBytes(dlProgress.totalBytes)}` : ''}
+                </span>
+                <span>
+                  {dlProgress?.speedBytesPerSec ? `${formatTransferBytes(dlProgress.speedBytesPerSec)}/s` : 'Negotiating...'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelDownload}
+                className="w-full py-2 text-xs font-semibold rounded-md border border-rose-400 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+              >
+                Cancel Download
+              </button>
+            </div>
           )}
+
+          {dlPhase === 'READY' && dlComplete && (
+            <div className="p-3.5 rounded-lg border border-emerald-400/60 bg-emerald-50/70 dark:bg-emerald-950/30 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <StatusBadge label={dlComplete.verified ? 'SHA-256 VERIFIED' : 'DOWNLOAD READY'} />
+                <span className="font-mono text-[11px] text-[var(--gvpl-text-sec)]">
+                  {formatTransferBytes(dlComplete.sizeBytes)} • {dlComplete.routeLabel}
+                </span>
+              </div>
+              <div className="text-xs text-[var(--gvpl-text)] font-medium truncate" title={dlComplete.filePath}>
+                Saved: {dlComplete.fileName}
+              </div>
+              <div className="text-[10px] font-mono text-[var(--gvpl-text-meta)] truncate">
+                SHA-256: {dlComplete.sha256}
+              </div>
+              {launchError && (
+                <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                  Installer prompt notice: {launchError}
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLaunchError(null);
+                    void launchDesktopDownloadedFile(dlComplete.filePath).then((res) => {
+                      if (!res.ok && res.error) setLaunchError(res.error);
+                    });
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Launch Installer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void revealDesktopDownloadedFile(dlComplete.filePath)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Open Folder
+                </button>
+              </div>
+            </div>
+          )}
+
+          {dlPhase === 'ERROR' && dlError && (
+            <div className="p-3.5 rounded-lg border border-rose-400/60 bg-rose-50/70 dark:bg-rose-950/30 space-y-2.5">
+              <div className="text-xs text-rose-700 dark:text-rose-300 font-medium">{dlError}</div>
+              <div className="flex flex-wrap gap-2">
+                {dlTargetUrl && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartAssetAction(dlTargetLabel || 'Retry Update', dlTargetUrl)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-semibold"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Retry &amp; Resume
+                  </button>
+                )}
+                {activeUrlMirrors[0] && (
+                  <button
+                    type="button"
+                    onClick={() => openExternalUrl(activeUrlMirrors[0].url)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)]"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Open Verified Mirror in Browser
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {dlPhase !== 'DOWNLOADING' && rec && (
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => handleStartAssetAction(rec.label, rec.url)}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[var(--gvpl-accent)] text-white text-sm font-semibold hover:opacity-95"
+              >
+                <Download className="w-4 h-4" />
+                {canInAppDownload ? `${rec.label} (In-App Auto-Resume)` : rec.label}
+              </button>
+              {recMeta?.sha256 && (
+                <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--gvpl-text-meta)] px-0.5">
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <ShieldCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+                    SHA-256: {recMeta.sha256.slice(0, 16)}...
+                  </span>
+                  {recMeta.sizeBytes ? <span>{formatTransferBytes(recMeta.sizeBytes)}</span> : null}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2 pt-1">
             {manifest.windowsPortableUrl && (
               <button
                 type="button"
-                onClick={() => openExternalUrl(manifest.windowsPortableUrl!)}
-                className="px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-left"
+                disabled={dlPhase === 'DOWNLOADING'}
+                onClick={() => handleStartAssetAction('Windows Portable (.exe)', manifest.windowsPortableUrl!)}
+                className="px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-left disabled:opacity-50"
               >
                 Windows Portable (.exe)
+              </button>
+            )}
+            {manifest.webZipUrl && (
+              <button
+                type="button"
+                onClick={() => openExternalUrl(manifest.webZipUrl!)}
+                className="px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-left"
+              >
+                Pure Web Bundle (.zip)
               </button>
             )}
             {manifest.macArm64Url && (
               <button
                 type="button"
-                onClick={() => openExternalUrl(manifest.macArm64Url!)}
-                className="px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-left"
+                disabled={dlPhase === 'DOWNLOADING'}
+                onClick={() => handleStartAssetAction('macOS Apple Silicon (.dmg)', manifest.macArm64Url!)}
+                className="px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-left disabled:opacity-50"
               >
                 macOS Apple Silicon (.dmg)
               </button>
@@ -718,19 +957,38 @@ export const UpdateModal: React.FC<{
             {manifest.linuxDebUrl && (
               <button
                 type="button"
-                onClick={() => openExternalUrl(manifest.linuxDebUrl!)}
-                className="px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-left"
+                disabled={dlPhase === 'DOWNLOADING'}
+                onClick={() => handleStartAssetAction('Linux Debian/Ubuntu (.deb)', manifest.linuxDebUrl!)}
+                className="px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)] text-left disabled:opacity-50"
               >
                 Linux Debian/Ubuntu (.deb)
               </button>
             )}
+            {recMirrors[0] && (
+              <button
+                type="button"
+                onClick={() => openExternalUrl(recMirrors[0].url)}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Browser Mirror Link
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => openExternalUrl(liveWebErpUrl)}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Live Web ERP (No ZIP)
+            </button>
             <button
               type="button"
               onClick={() => openExternalUrl(manifest.releasePageUrl)}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
+              className="col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs rounded border border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              All GitHub Downloads
+              All GitHub Release Downloads
             </button>
           </div>
         </div>

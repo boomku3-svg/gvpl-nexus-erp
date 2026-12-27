@@ -47,6 +47,7 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
+import com.example.data.AppSettingsEngine
 import com.example.data.ChecksumVerifyResult
 import com.example.updater.GitHubUpdater
 import com.example.updater.ReleaseUpdateInfo
@@ -195,7 +196,16 @@ fun InAppUpdateModalDialog(
 
                         is UpdateUiState.Downloading -> {
                             val rel = state.release
-                            StatusBadge(label = "DOWNLOADING UPDATE", tone = BadgeTone.INFO)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusBadge(label = "DOWNLOADING UPDATE", tone = BadgeTone.INFO)
+                                if (state.routeLabel.isNotBlank()) {
+                                    StatusBadge(label = state.routeLabel, tone = BadgeTone.NEUTRAL)
+                                }
+                            }
                             Text(
                                 text = "Downloading v${rel.versionName} (Build ${rel.versionCode})...",
                                 style = MaterialTheme.typography.titleSmall,
@@ -224,6 +234,11 @@ fun InAppUpdateModalDialog(
                                     color = t.textSecondary
                                 )
                             }
+                            Text(
+                                text = "Supports IPv4 auto-resume and SHA-256 verified mirror failover if connection drops.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.textMeta
+                            )
                         }
 
                         is UpdateUiState.ReadyToInstall -> {
@@ -299,6 +314,30 @@ fun InAppUpdateModalDialog(
                                     border = BorderStroke(1.dp, t.accentPrimary)
                                 ) {
                                     Text("Open GitHub Release in Browser", color = t.accentPrimary)
+                                }
+                                val hasHash = AppSettingsEngine.hasVerifiableManifestHash(state.release.sha256, state.release.sha1)
+                                val mirrorPrefix = AppSettingsEngine.MIRROR_PROXY_PREFIXES.firstOrNull()?.second
+                                if (hasHash && mirrorPrefix != null && state.release.apkUrl.startsWith("https://github.com/", ignoreCase = true)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("$mirrorPrefix${state.release.apkUrl}")).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                if (intent.resolveActivity(context.packageManager) != null) {
+                                                    context.startActivity(intent)
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("update_open_mirror_btn"),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(1.dp, t.border)
+                                    ) {
+                                        Text("Open Verified Mirror in Browser", color = t.textPrimary)
+                                    }
                                 }
                             }
                         }

@@ -191,11 +191,18 @@ jobs:
           npm install --no-audit --no-fund
           npm run dist:win
 
-      - name: Upload Windows Artifact
+      - name: Upload Windows Setup Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GVPL-Nexus-ERP-Windows
-          path: desktop-web/release/*.exe
+          name: GVPL-Nexus-ERP-Setup-Windows
+          path: desktop-web/release/*Setup*.exe
+          retention-days: 30
+
+      - name: Upload Windows Portable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GVPL-Nexus-ERP-Portable-Windows
+          path: desktop-web/release/*Portable*.exe
           retention-days: 30
 
   build-linux:
@@ -326,27 +333,46 @@ jobs:
           [ -n "$LIN_APP" ] && cp "$LIN_APP" "GVPL-Nexus-ERP-linux-x64.AppImage"
           [ -n "$LIN_DEB" ] && cp "$LIN_DEB" "GVPL-Nexus-ERP-linux-x64.deb"
 
-          COMMIT_MSG=$(git log -1 --pretty=%s | tr '\n\r' ' ' | sed 's/\\/\\\\/g; s/"/\\"/g')
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '\n\r' ' ')
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-          cat > desktop-update-manifest.json <<EOF
-          {
-            "version": "${APP_VER}",
-            "buildCode": ${APP_BUILD},
-            "publishedAt": "${PUBLISHED_AT}",
-            "releaseNotes": "${COMMIT_MSG}",
-            "releasePageUrl": "https://github.com/${REPO_FULL}/releases/tag/desktop-latest",
-            "windowsInstallerUrl": "${BASE}/GVPL-Nexus-ERP-Setup-win-x64.exe",
-            "windowsPortableUrl": "${BASE}/GVPL-Nexus-ERP-Portable-win-x64.exe",
-            "macArm64Url": "${BASE}/GVPL-Nexus-ERP-mac-arm64.dmg",
-            "macX64Url": "${BASE}/GVPL-Nexus-ERP-mac-x64.dmg",
-            "linuxAppImageUrl": "${BASE}/GVPL-Nexus-ERP-linux-x64.AppImage",
-            "linuxDebUrl": "${BASE}/GVPL-Nexus-ERP-linux-x64.deb",
-            "webZipUrl": "${BASE}/GVPL-Nexus-ERP-Web.zip",
-            "androidApkUrl": "${ANDROID_BASE}/GVPL-Nexus-ERP.apk"
-          }
-          EOF
-          node -e 'JSON.parse(require("fs").readFileSync("desktop-update-manifest.json", "utf8"))'
+          COMMIT_MSG="$COMMIT_MSG" \
+          PUBLISHED_AT="$PUBLISHED_AT" \
+          BASE_URL="$BASE" \
+          ANDROID_BASE_URL="$ANDROID_BASE" \
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const files = fs.readdirSync(".").filter((f) => f.startsWith("GVPL-Nexus-ERP-") && !f.endsWith("SHA256SUMS.txt")).sort();
+            const assetChecksums = {};
+            const sumLines = [];
+            for (const f of files) {
+              const buf = fs.readFileSync(f);
+              const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+              assetChecksums[f] = { sha256, sizeBytes: buf.length };
+              sumLines.push(`${sha256}  ${f}`);
+            }
+            fs.writeFileSync("GVPL-Nexus-ERP-SHA256SUMS.txt", sumLines.join("\n") + "\n");
+            const base = process.env.BASE_URL;
+            const manifest = {
+              version: process.env.APP_VER,
+              buildCode: Number(process.env.APP_BUILD || 0),
+              publishedAt: process.env.PUBLISHED_AT,
+              releaseNotes: process.env.COMMIT_MSG,
+              releasePageUrl: `https://github.com/${process.env.REPO_FULL}/releases/tag/desktop-latest`,
+              windowsInstallerUrl: `${base}/GVPL-Nexus-ERP-Setup-win-x64.exe`,
+              windowsPortableUrl: `${base}/GVPL-Nexus-ERP-Portable-win-x64.exe`,
+              macArm64Url: `${base}/GVPL-Nexus-ERP-mac-arm64.dmg`,
+              macX64Url: `${base}/GVPL-Nexus-ERP-mac-x64.dmg`,
+              linuxAppImageUrl: `${base}/GVPL-Nexus-ERP-linux-x64.AppImage`,
+              linuxDebUrl: `${base}/GVPL-Nexus-ERP-linux-x64.deb`,
+              webZipUrl: `${base}/GVPL-Nexus-ERP-Web.zip`,
+              androidApkUrl: `${process.env.ANDROID_BASE_URL}/GVPL-Nexus-ERP.apk`,
+              assetChecksums,
+            };
+            fs.writeFileSync("desktop-update-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+            JSON.parse(fs.readFileSync("desktop-update-manifest.json", "utf8"));
+          '
 
       - name: Upload Desktop & Web files to GitHub Release (desktop-latest)
         env:
@@ -359,8 +385,10 @@ jobs:
             echo "::error::No desktop files found to upload."
             exit 1
           fi
+          OWNER_LOWER=$(echo "${GITHUB_REPOSITORY%%/*}" | tr '[:upper:]' '[:lower:]')
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
           COMMIT_MSG=$(git log -1 --pretty=%s)
-          NOTES="GVPL Nexus ERP Desktop & Web v${APP_VER} (Build ${APP_BUILD}) — ${COMMIT_MSG}"
+          NOTES="GVPL Nexus ERP Desktop & Web v${APP_VER} (Build ${APP_BUILD}) — ${COMMIT_MSG}. Live Web ERP (zero download): https://${OWNER_LOWER}.github.io/${REPO_NAME}/ | In-app Desktop updater verifies SHA-256 checksums automatically from desktop-update-manifest.json."
           if gh release view desktop-latest >/dev/null 2>&1; then
             # Prune superseded versioned desktop binaries from desktop-latest so old versions never shadow new aliases
             OLD_DESKTOP=$(gh release view desktop-latest --json assets --jq '.assets[].name | select(test("-[0-9]+\\.[0-9]+\\.[0-9]+-"))' 2>/dev/null || true)

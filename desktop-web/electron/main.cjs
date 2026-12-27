@@ -4,6 +4,16 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const crypto = require('crypto');
+const dns = require('dns');
+
+try {
+  if (typeof dns.setDefaultResultOrder === 'function') {
+    dns.setDefaultResultOrder('ipv4first');
+  }
+} catch {
+  // ignore on runtimes without setDefaultResultOrder
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -167,6 +177,11 @@ async function createWindow() {
   });
 }
 
+const VERIFIED_MIRROR_PREFIXES = [
+  { label: 'Verified Mirror 1 (ghfast)', prefix: 'https://ghfast.top/' },
+  { label: 'Verified Mirror 2 (gh-proxy)', prefix: 'https://gh-proxy.com/' },
+];
+
 function isAllowedGithubUpdateUrl(rawUrl) {
   try {
     const u = new URL(rawUrl);
@@ -175,7 +190,10 @@ function isAllowedGithubUpdateUrl(rawUrl) {
     return (
       host === 'github.com' ||
       host === 'api.github.com' ||
-      host.endsWith('.githubusercontent.com')
+      host.endsWith('.githubusercontent.com') ||
+      host === 'ghfast.top' ||
+      host === 'gh-proxy.com' ||
+      host === 'mirror.ghproxy.com'
     );
   } catch {
     return false;
@@ -195,7 +213,7 @@ ipcMain.handle('gvpl:fetch-json', async (_event, url) => {
   let lastError = 'Network error';
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
+    const timer = setTimeout(() => controller.abort(), 10_000);
     try {
       const res = await fetch(url, {
         redirect: 'follow',
@@ -218,7 +236,7 @@ ipcMain.handle('gvpl:fetch-json', async (_event, url) => {
     } catch (err) {
       lastError =
         err instanceof Error && err.name === 'AbortError'
-          ? 'Request timed out (12s)'
+          ? 'Request timed out (10s)'
           : err instanceof Error
           ? err.message
           : 'Network error';
@@ -230,6 +248,409 @@ ipcMain.handle('gvpl:fetch-json', async (_event, url) => {
     }
   }
   return { ok: false, status: 0, error: lastError };
+});
+
+const activeDownloads = new Map();
+
+function getUpdatesDownloadDir() {
+  const dir = path.join(app.getPath('downloads'), 'GVPL-Nexus-ERP-Updates');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function sanitizeDownloadFilename(rawName, fallbackUrl) {
+  let candidate = String(rawName || '').trim();
+  if (!candidate) {
+    try {
+      const u = new URL(fallbackUrl);
+      candidate = path.basename(u.pathname) || 'GVPL-Nexus-ERP-Update.exe';
+    } catch {
+      candidate = 'GVPL-Nexus-ERP-Update.exe';
+    }
+  }
+  const clean = path.basename(candidate).replace(/[^A-Za-z0-9._-]/g, '_');
+  if (!/\.(exe|dmg|AppImage|deb|zip)$/i.test(clean)) {
+    return `${clean}.exe`;
+  }
+  return clean;
+}
+
+function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+    stream.on('error', reject);
+  });
+}
+
+async function streamRouteWithResume({
+  route,
+  partPath,
+  expectedSizeBytes,
+  cancelState,
+  onProgress,
+}) {
+  const existingBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+  if (expectedSizeBytes > 0 && existingBytes === expectedSizeBytes) {
+    onProgress(existingBytes, expectedSizeBytes, 0);
+    return { status: 206, totalBytes: expectedSizeBytes };
+  }
+  const headers = {
+    'User-Agent': 'GVPL-Nexus-ERP-Desktop',
+    Accept: 'application/octet-stream, */*',
+    'Cache-Control': 'no-cache',
+    ...(route.headers || {}),
+  };
+  let offset = existingBytes > 0 ? existingBytes : 0;
+  if (offset > 0) {
+    headers.Range = `bytes=${offset}-`;
+  }
+
+  const attemptController = new AbortController();
+  cancelState.abortCurrent = () => attemptController.abort();
+
+  let stallTimer = null;
+  const resetStallWatchdog = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      cancelState.stallTriggered = true;
+      attemptController.abort();
+    }, 22_000);
+  };
+  cancelState.stallTriggered = false;
+  resetStallWatchdog();
+
+  try {
+    const res = await fetch(route.url, {
+      redirect: 'follow',
+      signal: attemptController.signal,
+      headers,
+    });
+    if (res.status === 416 && expectedSizeBytes > 0 && offset >= expectedSizeBytes) {
+      return { status: 416, totalBytes: expectedSizeBytes };
+    }
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${route.label}`);
+    }
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html') || contentType.includes('application/json') || contentType.includes('text/plain')) {
+      throw new Error(`Unexpected response type "${contentType}" from ${route.label}`);
+    }
+
+    const isPartial = res.status === 206;
+    if (!isPartial && offset > 0) {
+      offset = 0;
+    }
+
+    const contentLen = Number(res.headers.get('content-length') || 0) || 0;
+    const totalBytes =
+      isPartial && res.headers.get('content-range')
+        ? Number(String(res.headers.get('content-range')).split('/').pop() || 0) || (offset + contentLen)
+        : contentLen > 0
+        ? offset + contentLen
+        : expectedSizeBytes;
+
+    const body = res.body;
+    if (!body) {
+      throw new Error(`Empty response stream from ${route.label}`);
+    }
+
+    const writer = fs.createWriteStream(partPath, { flags: isPartial && offset > 0 ? 'a' : 'w' });
+    let downloadedBytes = offset;
+    let lastReportAt = 0;
+    let windowStart = Date.now();
+    let windowBytes = 0;
+    let currentSpeed = 0;
+
+    try {
+      const reader = body.getReader();
+      while (true) {
+        if (cancelState.cancelled) {
+          throw new Error('DOWNLOAD_CANCELLED');
+        }
+        const { value, done } = await reader.read();
+        if (done) break;
+        resetStallWatchdog();
+        if (value && value.byteLength > 0) {
+          await new Promise((resolveWrite, rejectWrite) => {
+            const ok = writer.write(Buffer.from(value), (err) => {
+              if (err) rejectWrite(err);
+              else resolveWrite();
+            });
+            if (!ok) {
+              writer.once('drain', resolveWrite);
+            }
+          });
+          downloadedBytes += value.byteLength;
+          windowBytes += value.byteLength;
+          const now = Date.now();
+          const elapsed = now - windowStart;
+          if (elapsed >= 500) {
+            currentSpeed = Math.round((windowBytes * 1000) / elapsed);
+            windowStart = now;
+            windowBytes = 0;
+          }
+          if (now - lastReportAt >= 120 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
+            lastReportAt = now;
+            onProgress(downloadedBytes, totalBytes, currentSpeed);
+          }
+        }
+      }
+      await new Promise((resolveEnd, rejectEnd) => {
+        writer.end((err) => (err ? rejectEnd(err) : resolveEnd()));
+      });
+    } catch (streamErr) {
+      try {
+        writer.destroy();
+      } catch {
+        // ignore
+      }
+      throw streamErr;
+    }
+
+    return { status: res.status, totalBytes: totalBytes || downloadedBytes };
+  } catch (err) {
+    if (cancelState.cancelled) {
+      throw new Error('DOWNLOAD_CANCELLED');
+    }
+    if (cancelState.stallTriggered) {
+      throw new Error(`Connection stalled on ${route.label} (22s timeout)`);
+    }
+    throw err;
+  } finally {
+    if (stallTimer) clearTimeout(stallTimer);
+    cancelState.abortCurrent = null;
+  }
+}
+
+ipcMain.on('gvpl:download-start', async (event, payload) => {
+  const { downloadId, url, apiAssetUrl, fileName, expectedSha256, expectedSizeBytes } = payload || {};
+  if (!downloadId || typeof downloadId !== 'string') return;
+  if (typeof url !== 'string' || !isAllowedGithubUpdateUrl(url)) {
+    event.sender.send('gvpl:download-error', {
+      downloadId,
+      message: 'Unsupported or unsafe download URL.',
+    });
+    return;
+  }
+
+  const normalizedSha256 = String(expectedSha256 || '').trim().toLowerCase().replace(/[^0-9a-f]/g, '');
+  const hasVerifiedSha256 = normalizedSha256.length === 64;
+  const cleanSize = Math.max(0, Number(expectedSizeBytes || 0) || 0);
+  const safeName = sanitizeDownloadFilename(fileName, url);
+  const targetDir = getUpdatesDownloadDir();
+  const targetPath = path.join(targetDir, safeName);
+  const partPath = path.join(targetDir, `${safeName}.part`);
+
+  const cancelState = {
+    cancelled: false,
+    stallTriggered: false,
+    abortCurrent: null,
+  };
+  activeDownloads.set(downloadId, cancelState);
+
+  const routes = [{ label: 'Direct GitHub (IPv4)', url }];
+  if (typeof apiAssetUrl === 'string' && /^https:\/\/api\.github\.com\//i.test(apiAssetUrl)) {
+    routes.push({
+      label: 'GitHub API Stream',
+      url: apiAssetUrl,
+      headers: { Accept: 'application/octet-stream' },
+    });
+  }
+  if (hasVerifiedSha256) {
+    for (const mirror of VERIFIED_MIRROR_PREFIXES) {
+      routes.push({
+        label: mirror.label,
+        url: `${mirror.prefix}${url}`,
+      });
+    }
+  }
+
+  try {
+    // Clear stale partial file if target size is known and existing part is larger
+    if (fs.existsSync(partPath)) {
+      const staleLen = fs.statSync(partPath).size;
+      if (cleanSize > 0 && staleLen > cleanSize) {
+        fs.unlinkSync(partPath);
+      }
+    }
+
+    let completed = false;
+    let activeRouteLabel = routes[0].label;
+    let lastErrMsg = 'Network connection failed.';
+
+    for (const route of routes) {
+      if (cancelState.cancelled) break;
+      activeRouteLabel = route.label;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (cancelState.cancelled) break;
+        try {
+          if (!event.sender.isDestroyed()) {
+            const currentBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+            const pct = cleanSize > 0 ? Math.min(99, Math.round((currentBytes * 100) / cleanSize)) : 0;
+            event.sender.send('gvpl:download-progress', {
+              downloadId,
+              percent: pct,
+              downloadedBytes: currentBytes,
+              totalBytes: cleanSize,
+              speedBytesPerSec: 0,
+              routeLabel: attempt > 0 ? `${route.label} (Retry)` : route.label,
+            });
+          }
+          await streamRouteWithResume({
+            route,
+            partPath,
+            expectedSizeBytes: cleanSize,
+            cancelState,
+            onProgress: (downloadedBytes, totalBytes, speedBytesPerSec) => {
+              if (!event.sender.isDestroyed()) {
+                const denom = totalBytes || cleanSize;
+                const percent = denom > 0 ? Math.min(99, Math.round((downloadedBytes * 100) / denom)) : 0;
+                event.sender.send('gvpl:download-progress', {
+                  downloadId,
+                  percent,
+                  downloadedBytes,
+                  totalBytes: denom,
+                  speedBytesPerSec,
+                  routeLabel: route.label,
+                });
+              }
+            },
+          });
+          completed = true;
+          break;
+        } catch (err) {
+          if (cancelState.cancelled || (err instanceof Error && err.message === 'DOWNLOAD_CANCELLED')) {
+            throw new Error('DOWNLOAD_CANCELLED');
+          }
+          lastErrMsg = err instanceof Error ? err.message : 'Download stream interrupted';
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+          }
+        }
+      }
+      if (completed) break;
+    }
+
+    if (cancelState.cancelled) {
+      return;
+    }
+    if (!completed || !fs.existsSync(partPath)) {
+      throw new Error(
+        hasVerifiedSha256
+          ? `All download routes failed (${lastErrMsg}).`
+          : `${lastErrMsg} Note: Mirror relays skipped because release SHA-256 was missing.`
+      );
+    }
+
+    const finalBytes = fs.statSync(partPath).size;
+    if (finalBytes < 1024) {
+      try {
+        fs.unlinkSync(partPath);
+      } catch {
+        // ignore
+      }
+      throw new Error(`Downloaded file was incomplete (${finalBytes} bytes).`);
+    }
+    if (cleanSize > 0 && finalBytes !== cleanSize) {
+      throw new Error(`Downloaded size mismatch (${finalBytes} of ${cleanSize} bytes). Resume or retry.`);
+    }
+
+    const actualSha256 = await computeFileSha256(partPath);
+    if (hasVerifiedSha256 && actualSha256 !== normalizedSha256) {
+      try {
+        fs.unlinkSync(partPath);
+      } catch {
+        // ignore
+      }
+      throw new Error(
+        `SHA-256 security check failed (expected ${normalizedSha256.slice(0, 12)}..., got ${actualSha256.slice(0, 12)}...). Removed unsafe file.`
+      );
+    }
+
+    if (fs.existsSync(targetPath)) {
+      try {
+        fs.unlinkSync(targetPath);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      fs.renameSync(partPath, targetPath);
+    } catch {
+      fs.copyFileSync(partPath, targetPath);
+      fs.unlinkSync(partPath);
+    }
+
+    if (!event.sender.isDestroyed()) {
+      event.sender.send('gvpl:download-complete', {
+        downloadId,
+        filePath: targetPath,
+        fileName: safeName,
+        sha256: actualSha256,
+        verified: hasVerifiedSha256,
+        sizeBytes: finalBytes,
+        routeLabel: activeRouteLabel,
+      });
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Download failed';
+    if (msg !== 'DOWNLOAD_CANCELLED' && !event.sender.isDestroyed()) {
+      event.sender.send('gvpl:download-error', {
+        downloadId,
+        message: msg,
+      });
+    }
+  } finally {
+    activeDownloads.delete(downloadId);
+  }
+});
+
+ipcMain.on('gvpl:download-cancel', (_event, downloadId) => {
+  const st = activeDownloads.get(downloadId);
+  if (st) {
+    st.cancelled = true;
+    if (typeof st.abortCurrent === 'function') {
+      st.abortCurrent();
+    }
+    activeDownloads.delete(downloadId);
+  }
+});
+
+ipcMain.handle('gvpl:download-launch', async (_event, filePath) => {
+  try {
+    const resolved = path.resolve(String(filePath || ''));
+    const allowedDir = path.resolve(getUpdatesDownloadDir());
+    if (!resolved.startsWith(allowedDir + path.sep) || !fs.existsSync(resolved)) {
+      return { ok: false, error: 'Downloaded installer file was not found.' };
+    }
+    if (!/\.(exe|dmg|AppImage|deb|zip)$/i.test(resolved)) {
+      return { ok: false, error: 'Unsupported installer file type.' };
+    }
+    const errMsg = await shell.openPath(resolved);
+    if (errMsg) {
+      return { ok: false, error: errMsg };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to launch installer' };
+  }
+});
+
+ipcMain.handle('gvpl:download-reveal', async (_event, filePath) => {
+  try {
+    const resolved = path.resolve(String(filePath || ''));
+    const allowedDir = path.resolve(getUpdatesDownloadDir());
+    if (!resolved.startsWith(allowedDir + path.sep) || !fs.existsSync(resolved)) {
+      return { ok: false, error: 'Downloaded file was not found.' };
+    }
+    shell.showItemInFolder(resolved);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Failed to open folder' };
+  }
 });
 
 function isAllowedAiStreamUrl(rawUrl) {
