@@ -1280,7 +1280,7 @@ export function generateLotHeatNumber(prefix = 'HT', existingCount = 0): string 
   return `${clean}-${ym}-${seq}`;
 }
 
-export function buildNextMrOrMivDocNo(prefix: 'MR' | 'MIV' | 'SCO' | 'DC' | 'GRNSC' | 'MRP', fy: string, existingDocs: string[]): string {
+export function buildNextMrOrMivDocNo(prefix: 'MR' | 'MIV' | 'SCO' | 'DC' | 'GRNSC' | 'MRP' | 'IUT' | 'IQC', fy: string, existingDocs: string[]): string {
   const normPrefix = `${prefix}/${fy}/`;
   let maxSeq = 0;
   existingDocs.forEach((d) => {

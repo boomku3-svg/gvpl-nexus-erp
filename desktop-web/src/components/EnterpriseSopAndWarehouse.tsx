@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, InlineFormError, Modal, SaveActionButton, SelectField } from './UiPrimitives';
-import { SearchableSelect } from './SearchableSelect';
+import { SearchableSelect, type SearchableOption } from './SearchableSelect';
 import { todayIsoDate } from '../lib/csv';
 import {
   buildDefaultPrcMaterials,
@@ -1161,28 +1161,26 @@ th { background: #f1f5f9; font-size: 9.5px; text-transform: uppercase; }
             label="Item & Warehouse Lot *"
             value={iutItemName}
             options={Array.from(
-              new Map(
-                [
-                  ...ledger.rows.map((r) => [
-                    `${r.itemName}|${r.warehouse}|${r.heatBatchNo}`,
-                    {
-                      value: `${r.itemName}||${r.heatBatchNo}||${r.warehouse}||${r.salesOrderRef}`,
-                      label: r.itemName,
-                      sublabel: `${r.warehouse} • Lot: ${r.heatBatchNo} • Bal: ${r.qty.toFixed(2)} ${r.uom}`,
-                      badge: r.warehouse,
-                    },
-                  ]),
-                  ...items.map((i) => [
-                    `${i.itemName}|MASTER`,
-                    {
-                      value: `${i.itemName}||GENERAL||RAW||`,
-                      label: i.itemName,
-                      sublabel: `Master Stock: ${i.stockQty} ${i.uom}`,
-                      badge: i.itemType,
-                    },
-                  ]),
-                ]
-              ).values()
+              new Map<string, SearchableOption>([
+                ...ledger.rows.map((r): [string, SearchableOption] => [
+                  `${r.itemName}|${r.warehouse}|${r.heatBatchNo}`,
+                  {
+                    value: `${r.itemName}||${r.heatBatchNo}||${r.warehouse}||${r.salesOrderRef}`,
+                    label: r.itemName,
+                    sublabel: `${r.warehouse} • Lot: ${r.heatBatchNo} • Bal: ${r.qty.toFixed(2)} ${r.uom}`,
+                    badge: r.warehouse,
+                  },
+                ]),
+                ...items.map((i): [string, SearchableOption] => [
+                  `${i.itemName}|MASTER`,
+                  {
+                    value: `${i.itemName}||GENERAL||RAW||`,
+                    label: i.itemName,
+                    sublabel: `Master Stock: ${i.stockQty} ${i.uom}`,
+                    badge: i.itemType,
+                  },
+                ]),
+              ]).values()
             )}
             onChange={(val) => {
               const parts = val.split('||');
