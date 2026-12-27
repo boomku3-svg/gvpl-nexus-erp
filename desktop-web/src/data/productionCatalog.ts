@@ -914,9 +914,9 @@ export function parsePrcRequiredMaterials(rawJson?: string): PrcRequiredMaterial
         heatBatchNo: String(r?.heatBatchNo || '').trim(),
         requiredInProcess: String(r?.requiredInProcess || 'Cutting').trim() || 'Cutting',
         remark: String(r?.remark || '').trim(),
-        rackBin: String(r?.rackBin || '').trim(),
-        pickedBy: String(r?.pickedBy || '').trim(),
-        pickedAt: String(r?.pickedAt || '').trim(),
+        ...(String(r?.rackBin || '').trim() ? { rackBin: String(r?.rackBin || '').trim() } : {}),
+        ...(String(r?.pickedBy || '').trim() ? { pickedBy: String(r?.pickedBy || '').trim() } : {}),
+        ...(String(r?.pickedAt || '').trim() ? { pickedAt: String(r?.pickedAt || '').trim() } : {}),
       }))
       .filter((r) => Boolean(r.itemName));
   } catch {
