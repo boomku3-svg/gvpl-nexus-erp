@@ -46,7 +46,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.CloudSyncLevel
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpDestination
+import com.example.data.GvplSalesCatalog
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.GvplCard
@@ -69,7 +71,8 @@ fun DashboardScreen(
     onOpenAiAssistant: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onOpenGlobalSearch: () -> Unit = {},
-    onCheckUpdatesNow: () -> Unit = {}
+    onCheckUpdatesNow: () -> Unit = {},
+    onOpenApprovalsInbox: () -> Unit = {}
 ) {
     val t = LocalGvplTheme.current
     val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
@@ -87,6 +90,14 @@ fun DashboardScreen(
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
+    val allDispatches by viewModel.allDispatches.collectAsStateWithLifecycle()
+    val bomDefinitions by viewModel.bomDefinitions.collectAsStateWithLifecycle()
+    val allPurchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
+    val allStoreTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
+    val allOutsourceChallans by viewModel.allOutsourceChallans.collectAsStateWithLifecycle()
+    val allQcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
+    val allFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
     var stageFilter by remember { mutableStateOf("ACTIVE") }
 
     val onlineUsers = remember(members) { members.count { it.active && it.role != "pending" && it.online } }
@@ -108,6 +119,59 @@ fun DashboardScreen(
     }
     val visibleStages = remember(kpis.stageWorkloads, activeStageWorkloads, stageFilter) {
         if (stageFilter == "ACTIVE") activeStageWorkloads else kpis.stageWorkloads
+    }
+    val topBottleneckStage = remember(kpis.stageWorkloads) {
+        kpis.stageWorkloads
+            .filter { (it.pendingQty + it.pendingQc) > 0.0 }
+            .maxByOrNull { it.pendingQty + it.pendingQc }
+    }
+    val orderAgingSummary = remember(allSalesDocs, allDispatches) {
+        val soDateMap = allSalesDocs
+            .filter { it.docType == "SALES_ORDER" && it.docNo.isNotBlank() }
+            .mapNotNull { so ->
+                val dt = GvplSalesCatalog.parseAnyDate(so.docDate)
+                if (dt != null) so.docNo.trim().lowercase(Locale.US) to dt.time else null
+            }.toMap()
+        val dispatchedDays = allDispatches
+            .filter { !it.recordType.equals("PACKING", true) && it.soNo.isNotBlank() }
+            .mapNotNull { dc ->
+                val soMs = soDateMap[dc.soNo.trim().lowercase(Locale.US)]
+                val dcDt = GvplSalesCatalog.parseAnyDate(dc.dispatchDate)
+                if (soMs != null && dcDt != null) {
+                    ((dcDt.time - soMs) / 86400000L).coerceAtLeast(0L).toDouble()
+                } else null
+            }
+        if (dispatchedDays.isNotEmpty()) {
+            Triple(dispatchedDays.average(), dispatchedDays.size, "Dispatched SOs")
+        } else {
+            val nowMs = System.currentTimeMillis()
+            val openDays = allSalesDocs
+                .filter { it.docType == "SALES_ORDER" && it.status !in listOf("COMPLETED", "CLOSED", "CANCELLED") }
+                .mapNotNull { so ->
+                    GvplSalesCatalog.parseAnyDate(so.docDate)?.let {
+                        ((nowMs - it.time) / 86400000L).coerceAtLeast(0L).toDouble()
+                    }
+                }
+            if (openDays.isNotEmpty()) {
+                Triple(openDays.average(), openDays.size, "Open SO Aging")
+            } else {
+                Triple(null, 0, "No SO Dates")
+            }
+        }
+    }
+    val openApprovalQueue = remember(
+        allSalesDocs, bomDefinitions, allPurchaseDocs, allStoreTxns,
+        allOutsourceChallans, allQcRecords, allFinanceVouchers
+    ) {
+        EnterpriseUpgradeEngine.buildApprovalsInboxItems(
+            salesDocs = allSalesDocs,
+            bomDefinitions = bomDefinitions,
+            purchaseDocs = allPurchaseDocs,
+            storeTxns = allStoreTxns,
+            outsourceChallans = allOutsourceChallans,
+            qcRecords = allQcRecords,
+            financeVouchers = allFinanceVouchers
+        )
     }
 
     val demandDisplayValue = kpis.demandCoveragePct?.let { ErpFormatters.pct(it) } ?: "No Demand"
@@ -620,6 +684,42 @@ fun DashboardScreen(
                         onClick = { viewModel.navigateTo(ErpDestination.PRODUCTION) }
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    KpiTile(
+                        title = "Top WIP Bottleneck",
+                        value = topBottleneckStage?.stageName ?: "Clear",
+                        subtitle = if (topBottleneckStage != null) {
+                            "${ErpFormatters.qty(topBottleneckStage.pendingQty)} pend • ${ErpFormatters.qty(topBottleneckStage.pendingQc)} QC"
+                        } else {
+                            "Zero WIP/QC stage backlog"
+                        },
+                        icon = GvplIcons.ValveProcess,
+                        accentColor = if (topBottleneckStage != null) t.warningInk else t.successInk,
+                        modifier = Modifier.weight(1f).testTag("kpi_wip_bottleneck"),
+                        onClick = { viewModel.navigateTo(ErpDestination.PRODUCTION) }
+                    )
+                    KpiTile(
+                        title = "Order-to-Dispatch",
+                        value = orderAgingSummary.first?.let { String.format(Locale.US, "%.1f d", it) } ?: "—",
+                        subtitle = "${orderAgingSummary.third} (${orderAgingSummary.second})",
+                        icon = GvplIcons.ClockPending,
+                        accentColor = t.accentPrimary,
+                        modifier = Modifier.weight(1f).testTag("kpi_order_aging"),
+                        onClick = { viewModel.navigateTo(ErpDestination.PACKING_DISPATCH) }
+                    )
+                }
+                KpiTile(
+                    title = "Open Approval Queue",
+                    value = ErpFormatters.count(openApprovalQueue.size + pendingApprovals.size),
+                    subtitle = "${openApprovalQueue.size} maker-checker docs • ${pendingApprovals.size} staff requests",
+                    icon = GvplIcons.AlertTriangle,
+                    accentColor = if ((openApprovalQueue.size + pendingApprovals.size) > 0) t.warningInk else t.successInk,
+                    modifier = Modifier.fillMaxWidth().testTag("kpi_approval_queue"),
+                    onClick = { onOpenApprovalsInbox() }
+                )
             }
         }
 

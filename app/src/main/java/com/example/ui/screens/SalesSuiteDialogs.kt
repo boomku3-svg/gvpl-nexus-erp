@@ -44,6 +44,7 @@ import com.example.data.DispatchRecord
 import com.example.data.ApprovalStateValues
 import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpValidation
+import com.example.data.ExportCratingMeta
 import com.example.data.FinanceVoucherRecord
 import com.example.data.GvplSalesCatalog
 import com.example.data.ItemRecord
@@ -346,12 +347,24 @@ fun SalesDocumentFormDialog(
     val initialGovMeta = remember(seedDoc?.termsAndConditions, seedDoc?.status, seedDoc?.docNo) {
         EnterpriseUpgradeEngine.parseSalesGovernanceMeta(seedDoc ?: SalesDocRecord())
     }
+    var docStatus by remember { mutableStateOf(initial?.status?.ifBlank { "PENDING" } ?: "PENDING") }
     var govSubVoucherType by remember { mutableStateOf(initialGovMeta.subVoucherType) }
     var govIncoterms by remember { mutableStateOf(initialGovMeta.incoterms) }
     var govPaymentTerms by remember { mutableStateOf(initialGovMeta.paymentTerms) }
     var govShipVia by remember { mutableStateOf(initialGovMeta.shipVia) }
     var govCpcCode by remember { mutableStateOf(initialGovMeta.cpcCode) }
     var govIsIbrOrder by remember { mutableStateOf(initialGovMeta.isIbrOrder) }
+    var govFirmed by remember { mutableStateOf(initialGovMeta.firmed) }
+    var govHeld by remember { mutableStateOf(initialGovMeta.held) }
+    var govHeldReason by remember { mutableStateOf(initialGovMeta.heldReason) }
+    var govProgressPayments by remember { mutableStateOf(initialGovMeta.progressPaymentsSummary) }
+    var govDeallocatedAt by remember { mutableStateOf(initialGovMeta.deallocatedAt) }
+    var govCloseShortQty by remember { mutableStateOf(initialGovMeta.closeShortQty) }
+    var showPayRow by remember { mutableStateOf(false) }
+    var payMilestone by remember { mutableStateOf("Advance 30%") }
+    var payAmountText by remember { mutableStateOf("") }
+    var showRevHistory by remember { mutableStateOf(false) }
+    var govActionNotice by remember { mutableStateOf<String?>(null) }
 
     var terms by remember {
         mutableStateOf(
@@ -468,10 +481,11 @@ fun SalesDocumentFormDialog(
                 nowStamp = GvplSalesCatalog.todayIso()
             )
             val finalStatus = when {
+                docStatus == "SHORT_CLOSED" -> "SHORT_CLOSED"
                 breached && !(isAdmin && creditOverrideApproved) -> "PENDING"
                 docType == "SALES_ORDER" && initial == null && approval.approvalState == ApprovalStateValues.PENDING_APPROVAL -> "PENDING"
                 docType == "SALES_ORDER" && initial == null && approval.approvalState == ApprovalStateValues.APPROVED && !strictMakerCheckerEnabled -> "APPROVED"
-                else -> initial?.status?.ifBlank { "PENDING" } ?: "PENDING"
+                else -> docStatus.ifBlank { "PENDING" }
             }
             val nextGovMeta = SalesGovernanceMeta(
                 subVoucherType = if (govIsIbrOrder) "IBR_ORDER" else govSubVoucherType,
@@ -480,18 +494,22 @@ fun SalesDocumentFormDialog(
                 shipVia = govShipVia.trim().ifBlank { "Road Transport" },
                 cpcCode = govCpcCode.trim(),
                 isIbrOrder = govIsIbrOrder || govSubVoucherType == "IBR_ORDER",
-                closeShortQty = initialGovMeta.closeShortQty,
-                approvalState = if (initial != null && initial.status == "APPROVED") {
-                    initialGovMeta.approvalState
-                } else if (finalStatus == "APPROVED") {
-                    ApprovalStateValues.APPROVED
-                } else {
-                    ApprovalStateValues.PENDING_APPROVAL
+                closeShortQty = govCloseShortQty,
+                approvalState = when {
+                    finalStatus == "SHORT_CLOSED" -> ApprovalStateValues.COMPLETED
+                    initial != null && initial.status == "APPROVED" -> initialGovMeta.approvalState
+                    finalStatus == "APPROVED" -> ApprovalStateValues.APPROVED
+                    else -> ApprovalStateValues.PENDING_APPROVAL
                 },
-                approvedBy = if (finalStatus == "APPROVED") initial?.approvedBy?.ifBlank { approval.approvedBy } ?: approval.approvedBy else "",
-                approvedAt = if (finalStatus == "APPROVED") initial?.approvedDate?.ifBlank { approval.approvedAt } ?: approval.approvedAt else "",
+                approvedBy = if (finalStatus == "APPROVED") initial?.approvedBy?.ifBlank { approval.approvedBy } ?: approval.approvedBy else initial?.approvedBy.orEmpty(),
+                approvedAt = if (finalStatus == "APPROVED") initial?.approvedDate?.ifBlank { approval.approvedAt } ?: approval.approvedAt else initial?.approvedDate.orEmpty(),
                 rejectedReason = initialGovMeta.rejectedReason,
-                salesOrderRef = docNo.trim()
+                salesOrderRef = docNo.trim(),
+                firmed = govFirmed,
+                held = govHeld,
+                heldReason = govHeldReason.trim(),
+                progressPaymentsSummary = govProgressPayments.trim(),
+                deallocatedAt = govDeallocatedAt.trim()
             )
             val termsWithOrderMeta = SalesFeasibilityEngine.serializeTermsWithMeta(terms, metaWithLead)
             val finalTerms = if (docType == "SALES_ORDER") {
@@ -685,6 +703,130 @@ fun SalesDocumentFormDialog(
                             )
                         }
                     }
+
+                    HorizontalDivider(color = t.border)
+                    Text(
+                        "SO Lifecycle Governance Actions",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = t.textPrimary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (govFirmed) StatusBadge("FIRMED", BadgeTone.SUCCESS)
+                        if (govHeld) StatusBadge("HELD", BadgeTone.DANGER)
+                        if (govDeallocatedAt.isNotBlank()) StatusBadge("DE-ALLOCATED", BadgeTone.WARNING)
+                        if (docStatus == "SHORT_CLOSED") StatusBadge("SHORT CLOSED", BadgeTone.NEUTRAL)
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                govFirmed = !govFirmed
+                                govActionNotice = if (govFirmed) "Order marked FIRMED." else "Firm lock cleared."
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("so_gov_firm_btn")
+                        ) {
+                            Text(if (govFirmed) "Firmed" else "Firm Order")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                govHeld = !govHeld
+                                govActionNotice = if (govHeld) "Order placed ON HOLD." else "Hold released."
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("so_gov_hold_btn")
+                        ) {
+                            Text(if (govHeld) "Release Hold" else "Set Held")
+                        }
+                        OutlinedButton(
+                            onClick = { showPayRow = !showPayRow },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("so_gov_payment_btn")
+                        ) {
+                            Text("+ Payment")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val ordered = lines.sumOf { it.qty }
+                                val dispMap = ErpValidation.computeAlreadyDispatchedForSo(docNo.trim(), allDispatches)
+                                val disp = lines.sumOf { dispMap[SalesValidation.normKey(it.itemName)] ?: 0.0 }
+                                val rem = (ordered - disp).coerceAtLeast(0.0)
+                                docStatus = "SHORT_CLOSED"
+                                govCloseShortQty = rem
+                                govActionNotice = "Remainder (${ErpFormatters.qty(rem)} qty) marked Short-Closed."
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("so_gov_short_close_btn")
+                        ) {
+                            Text("Cancel Remainder")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                govDeallocatedAt = GvplSalesCatalog.todayIso()
+                                govActionNotice = "Reserved stock marked de-allocated ($govDeallocatedAt)."
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("so_gov_dealloc_btn")
+                        ) {
+                            Text("De-allocate Stock")
+                        }
+                        OutlinedButton(
+                            onClick = { showRevHistory = !showRevHistory },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("so_gov_rev_history_btn")
+                        ) {
+                            Text("Revision History")
+                        }
+                    }
+                    if (govHeld) {
+                        ErpTextField(
+                            value = govHeldReason,
+                            onValueChange = { govHeldReason = it },
+                            label = "Hold Reason *",
+                            placeholder = "e.g. Pending GAD approval / Advance LC"
+                        )
+                    }
+                    if (showPayRow) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            ErpTextField(payMilestone, { payMilestone = it }, "Milestone", modifier = Modifier.weight(1f))
+                            ErpTextField(payAmountText, { payAmountText = it }, "Amt ($currency)", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.9f))
+                            Button(
+                                onClick = {
+                                    val amt = payAmountText.toDoubleOrNull() ?: 0.0
+                                    if (amt > 0.0) {
+                                        val entry = "${payMilestone.trim().ifBlank { "Payment" }}: $currency ${amt.toInt()} (${GvplSalesCatalog.todayIso()})"
+                                        govProgressPayments = listOf(govProgressPayments, entry).filter { it.isNotBlank() }.joinToString(" | ").take(260)
+                                        payAmountText = ""
+                                        showPayRow = false
+                                        govActionNotice = "Recorded payment: $entry"
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("Add") }
+                        }
+                    }
+                    if (govProgressPayments.isNotBlank()) {
+                        Text("Payments: $govProgressPayments", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+                    }
+                    if (showRevHistory) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = t.cardSurface,
+                            border = BorderStroke(1.dp, t.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Revision & Approval Audit", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Text("Rev: $revNo | Status: $docStatus | Approval: ${initialGovMeta.approvalState}", style = MaterialTheme.typography.labelSmall)
+                                Text("Approved By: ${initial?.approvedBy.orEmpty().ifBlank { "Pending" }} ${initial?.approvedDate.orEmpty()}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                if (govCloseShortQty > 0.0) {
+                                    Text("Short-Closed Remainder Qty: ${ErpFormatters.qty(govCloseShortQty)}", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                    govActionNotice?.let { note ->
+                        Text(note, style = MaterialTheme.typography.labelSmall, color = t.successInk, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         } else if (docType == "QUOTATION") {
@@ -872,12 +1014,15 @@ fun SalesDocumentFormDialog(
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                             color = t.accentPrimary
                         )
-                        if (deliveryDate.isBlank()) {
+                        if (feasibility.maxDeliveryDate.isNotBlank()) {
                             OutlinedButton(
-                                onClick = { deliveryDate = feasibility.maxDeliveryDate },
-                                modifier = Modifier.fillMaxWidth()
+                                onClick = {
+                                    deliveryDate = feasibility.maxDeliveryDate
+                                    autoActionNotice = "Suggested delivery date (${feasibility.maxDeliveryDate}) applied."
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sales_apply_suggested_date_btn")
                             ) {
-                                Text("Apply Safe Target Date (${feasibility.maxDeliveryDate})")
+                                Text("Apply Suggested Date (${feasibility.maxDeliveryDate})")
                             }
                         }
                         if (feasibility.activeBreakdowns.isNotEmpty()) {
@@ -1193,6 +1338,10 @@ fun SalesPackingFormDialog(
     var unitNetWeight by remember { mutableStateOf(0.0) }
     var tarePerBox by remember { mutableStateOf(1.2) }
     var batches by remember { mutableStateOf(GvplSalesCatalog.parsePackingBatches(initial?.batchDetailsJson)) }
+    var exportCrating by remember(initial?.id) {
+        mutableStateOf(EnterpriseUpgradeEngine.parseExportCratingMeta(initial?.boxDetailsText))
+    }
+    var cratingExpanded by remember { mutableStateOf(false) }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
     var gateError by remember(initial?.id) { mutableStateOf<String?>(null) }
 
@@ -1314,6 +1463,8 @@ fun SalesPackingFormDialog(
         onConfirm = {
             val netWt = netWeightText.toDoubleOrNull() ?: 0.0
             val grossWt = grossWeightText.toDoubleOrNull() ?: if (netWt > 0.0) netWt * 1.05 else 0.0
+            val baseBoxDetails = initial?.boxDetailsText?.takeIf { it.isNotBlank() }
+                ?: "${totalBox.coerceAtLeast(1)} Box x $qtyPerBox = $computedTotalQty ($packingStandard)"
             val candidate = (initial ?: DispatchRecord()).copy(
                 recordType = "PACKING",
                 dispatchNo = packingNo.trim(),
@@ -1328,6 +1479,7 @@ fun SalesPackingFormDialog(
                 totalQty = computedTotalQty,
                 netWeightKg = netWt,
                 grossWeightKg = grossWt,
+                boxDetailsText = EnterpriseUpgradeEngine.mergeExportCratingMeta(baseBoxDetails, exportCrating),
                 batchDetailsJson = GvplSalesCatalog.serializePackingBatches(batches),
                 status = status,
                 remark = remark.trim()
@@ -1592,6 +1744,119 @@ fun SalesPackingFormDialog(
             allowCustom = true,
             testTag = "packing_so_picker"
         )
+        Surface(
+            color = t.headerSurface,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, t.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    onClick = { cratingExpanded = !cratingExpanded },
+                    color = t.cardSurface,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("packing_export_crating_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Export Crating & Moisture-Barrier Checklist",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = t.textPrimary
+                            )
+                            val checkedCount = listOf(
+                                exportCrating.ispm15Certified,
+                                exportCrating.moistureBarrierPoly,
+                                exportCrating.silicaGelPacked,
+                                exportCrating.exportBundleReady
+                            ).count { it }
+                            Text(
+                                "$checkedCount/4 compliance checks | Dim: ${exportCrating.dimensionsLwh.ifBlank { "-" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = t.textMeta
+                            )
+                        }
+                        Text(
+                            if (cratingExpanded) "HIDE" else "OPEN",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = t.accentPrimary
+                        )
+                    }
+                }
+                if (cratingExpanded) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("ISPM-15 Fumigated Wood / Certified Crate", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = exportCrating.ispm15Certified,
+                            onCheckedChange = { exportCrating = exportCrating.copy(ispm15Certified = it) },
+                            modifier = Modifier.testTag("crating_ispm15_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("VCI / Moisture-Barrier Poly Liner Sealed", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = exportCrating.moistureBarrierPoly,
+                            onCheckedChange = { exportCrating = exportCrating.copy(moistureBarrierPoly = it) },
+                            modifier = Modifier.testTag("crating_poly_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Silica Gel Desiccant & Flange End-Caps", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = exportCrating.silicaGelPacked,
+                            onCheckedChange = { exportCrating = exportCrating.copy(silicaGelPacked = it) },
+                            modifier = Modifier.testTag("crating_silica_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Export Bundle Docs (Packing List / COO / MTC)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = exportCrating.exportBundleReady,
+                            onCheckedChange = { exportCrating = exportCrating.copy(exportBundleReady = it) },
+                            modifier = Modifier.testTag("crating_export_bundle_switch")
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpTextField(
+                            value = exportCrating.dimensionsLwh,
+                            onValueChange = { exportCrating = exportCrating.copy(dimensionsLwh = it) },
+                            label = "Crate L x W x H",
+                            placeholder = "e.g. 120x100x95 cm",
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpTextField(
+                            value = exportCrating.shippingMarks,
+                            onValueChange = { exportCrating = exportCrating.copy(shippingMarks = it) },
+                            label = "Shipping Marks / Port",
+                            placeholder = "e.g. GVPL-EXP-01 / JEBEL ALI",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
         ErpTextField(remark, { remark = it }, "Remark", singleLine = false, minLines = 2)
     }
 }

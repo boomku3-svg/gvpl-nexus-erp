@@ -490,6 +490,9 @@ export interface PrcRequiredMaterialLine {
   heatBatchNo: string;
   requiredInProcess: string;
   remark: string;
+  rackBin?: string;
+  pickedBy?: string;
+  pickedAt?: string;
 }
 
 export interface PrcProcessStep {
@@ -911,6 +914,9 @@ export function parsePrcRequiredMaterials(rawJson?: string): PrcRequiredMaterial
         heatBatchNo: String(r?.heatBatchNo || '').trim(),
         requiredInProcess: String(r?.requiredInProcess || 'Cutting').trim() || 'Cutting',
         remark: String(r?.remark || '').trim(),
+        rackBin: String(r?.rackBin || '').trim(),
+        pickedBy: String(r?.pickedBy || '').trim(),
+        pickedAt: String(r?.pickedAt || '').trim(),
       }))
       .filter((r) => Boolean(r.itemName));
   } catch {
@@ -933,6 +939,9 @@ export function serializePrcRequiredMaterials(lines: PrcRequiredMaterialLine[]):
         heatBatchNo: (l.heatBatchNo || '').trim(),
         requiredInProcess: (l.requiredInProcess || 'Cutting').trim(),
         remark: (l.remark || '').trim(),
+        ...(l.rackBin?.trim() ? { rackBin: l.rackBin.trim() } : {}),
+        ...(l.pickedBy?.trim() ? { pickedBy: l.pickedBy.trim() } : {}),
+        ...(l.pickedAt?.trim() ? { pickedAt: l.pickedAt.trim() } : {}),
       }))
   );
 }

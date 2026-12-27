@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowRightCircle,
   CheckCircle2,
   ClipboardCheck,
@@ -11,16 +12,22 @@ import {
   X,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { Field, InlineFormError, Modal, SaveActionButton } from './UiPrimitives';
+import { Field, InlineFormError, Modal, SaveActionButton, SelectField } from './UiPrimitives';
 import { SearchableSelect } from './SearchableSelect';
 import { todayIsoDate } from '../lib/csv';
-import { buildDefaultPrcMaterials, GVPL_STAGE_ORDER } from '../data/productionCatalog';
+import {
+  buildDefaultPrcMaterials,
+  GVPL_STAGE_ORDER,
+  parsePrcRequiredMaterials,
+  serializePrcRequiredMaterials,
+} from '../data/productionCatalog';
 import { computeNextPrcCountersAfterStageLog } from '../lib/productionValidation';
 import {
   buildNextMrOrMivDocNo,
   computeSevenWarehouseLedger,
   mergeOutsourceScoMeta,
   mergeProcessLogMeta,
+  mergeStoreWarehouseMeta,
   resolveTransactionApproval,
   WAREHOUSE_BUCKETS,
   type WarehouseBucket,
@@ -89,18 +96,30 @@ export const SopDeskSplitWorkbench: React.FC<{
     [prc, allProcessLogs, allOutsourceChallans, allQcRecords, stageNames]
   );
 
+  const basePrcMaterials = useMemo(
+    () => buildDefaultPrcMaterials(prc, items, bomDefinitions),
+    [prc, items, bomDefinitions]
+  );
+
   const bomMaterialInputs = useMemo(() => {
-    return buildDefaultPrcMaterials(prc, items, bomDefinitions).map((m) => {
-      const matched = items.find((i) => i.itemName.trim().toLowerCase() === m.itemName.trim().toLowerCase());
+    const parsedSaved = parsePrcRequiredMaterials(prc.requiredMaterialsJson);
+    const savedByName = new Map(parsedSaved.map((s) => [s.itemName.trim().toLowerCase(), s]));
+    return basePrcMaterials.map((m) => {
+      const k = m.itemName.trim().toLowerCase();
+      const matched = items.find((i) => i.itemName.trim().toLowerCase() === k);
+      const saved = savedByName.get(k);
       return {
         componentName: m.itemName,
         requiredQty: Number(m.requiredQty || 0),
         uom: m.uom || matched?.uom || 'NOS',
         unitCost: Number(matched?.price || 0),
         requiredInProcess: m.requiredInProcess || 'Cutting',
+        rackBin: saved?.rackBin || m.rackBin || '',
+        pickedBy: saved?.pickedBy || m.pickedBy || '',
+        pickedAt: saved?.pickedAt || m.pickedAt || '',
       };
     });
-  }, [prc, items, bomDefinitions]);
+  }, [basePrcMaterials, prc.requiredMaterialsJson, items]);
 
   const materialCards = useMemo(
     () =>
@@ -112,6 +131,40 @@ export const SopDeskSplitWorkbench: React.FC<{
       }),
     [prc, items, allStoreTxns, bomMaterialInputs]
   );
+
+  const pickedCount = useMemo(() => materialCards.filter((c) => Boolean(c.pickedBy)).length, [materialCards]);
+
+  const handleToggleMaterialPicked = async (itemName: string, rackBin: string, currentlyPicked: boolean) => {
+    const actor = currentMember?.displayName || 'Store Picker';
+    const stamp = `${todayIsoDate()} ${new Date().toTimeString().slice(0, 5)}`;
+    const baseList =
+      parsePrcRequiredMaterials(prc.requiredMaterialsJson).length > 0
+        ? parsePrcRequiredMaterials(prc.requiredMaterialsJson)
+        : basePrcMaterials;
+    const nextList = baseList.map((line) =>
+      line.itemName.trim().toLowerCase() === itemName.trim().toLowerCase()
+        ? {
+            ...line,
+            rackBin: line.rackBin || rackBin,
+            pickedBy: currentlyPicked ? '' : actor,
+            pickedAt: currentlyPicked ? '' : stamp,
+          }
+        : line
+    );
+    const json = serializePrcRequiredMaterials(nextList);
+    if (json.length > 23800) {
+      notify('Material checklist exceeds max JSON length.', 'error');
+      return;
+    }
+    await saveRecord(
+      FIRESTORE_COLLECTIONS.PRCS,
+      prc.id,
+      { requiredMaterialsJson: json },
+      'Production',
+      prc.prcNo
+    );
+    notify(currentlyPicked ? `Cleared pick mark for ${itemName}` : `Picked ${itemName} from ${rackBin}`, 'success');
+  };
 
   // Accept For Production Drawer State
   const [acceptRow, setAcceptRow] = useState<SopDeskStageRow | null>(null);
@@ -501,10 +554,17 @@ export const SopDeskSplitWorkbench: React.FC<{
         </div>
       </div>
 
-      {/* Material Requirement & MIV Cards */}
+      {/* Material Requirement & MIV Cards (Bin-Sorted Picking Checklist) */}
       <div>
-        <div className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text-sec)] mb-2">
-          BOM Material Allocation Cards (RO: Required • SO: Stock Open • UR: Unissued • RS: Issued via MIV)
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text-sec)]">
+            Bin-Sorted Material Picking &amp; MIV Cards (RO: Required • SO: Stock Open • UR: Unissued • RS: Issued)
+          </div>
+          {materialCards.length > 0 && (
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]">
+              Picked {pickedCount} / {materialCards.length} • Sorted by Bin
+            </span>
+          )}
         </div>
         {materialCards.length === 0 ? (
           <div className="p-4 text-xs text-[var(--gvpl-text-meta)] border border-dashed border-[var(--gvpl-border)] rounded-lg">
@@ -512,51 +572,79 @@ export const SopDeskSplitWorkbench: React.FC<{
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-            {materialCards.map((card) => (
-              <div
-                key={card.itemName}
-                className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]/60 p-3 flex flex-col justify-between gap-2.5"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="text-xs font-bold text-[var(--gvpl-text)]">{card.itemName}</div>
-                    <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)]">
-                      {card.stageUsed}
-                    </span>
-                  </div>
-                  <div className="text-[11px] font-mono text-[var(--gvpl-text-meta)] mt-0.5">
-                    Unit Cost: INR {card.unitCost.toFixed(2)} / {card.uom}
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5 mt-2">
-                    <div className="p-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-center">
-                      <div className="text-[9px] text-[var(--gvpl-text-meta)] uppercase">RO Req</div>
-                      <div className="text-xs font-mono font-bold text-[var(--gvpl-text)]">{card.roQty}</div>
+            {materialCards.map((card) => {
+              const isPicked = Boolean(card.pickedBy);
+              return (
+                <div
+                  key={`${card.rackBin}_${card.itemName}`}
+                  className={`rounded-lg border p-3 flex flex-col justify-between gap-2.5 ${
+                    isPicked
+                      ? 'border-emerald-500/40 bg-emerald-50/30 dark:bg-emerald-950/20'
+                      : 'border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]/60'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="text-xs font-bold text-[var(--gvpl-text)]">{card.itemName}</div>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)]">
+                        {card.stageUsed}
+                      </span>
                     </div>
-                    <div className="p-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-center">
-                      <div className="text-[9px] text-[var(--gvpl-text-meta)] uppercase">SO Stk</div>
-                      <div className="text-xs font-mono font-bold text-sky-600">{card.soQty}</div>
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono text-[var(--gvpl-text-meta)] mt-1">
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] font-semibold text-[var(--gvpl-text)]">
+                        Bin: {card.rackBin}
+                      </span>
+                      <span>INR {card.unitCost.toFixed(2)} / {card.uom}</span>
                     </div>
-                    <div className="p-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-center">
-                      <div className="text-[9px] text-[var(--gvpl-text-meta)] uppercase">UR Pend</div>
-                      <div className={`text-xs font-mono font-bold ${card.urQty > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
-                        {card.urQty}
+                    {isPicked && (
+                      <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 mt-1">
+                        Picked by {card.pickedBy} ({card.pickedAt})
+                      </div>
+                    )}
+                    <div className="grid grid-cols-4 gap-1.5 mt-2">
+                      <div className="p-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-center">
+                        <div className="text-[9px] text-[var(--gvpl-text-meta)] uppercase">RO Req</div>
+                        <div className="text-xs font-mono font-bold text-[var(--gvpl-text)]">{card.roQty}</div>
+                      </div>
+                      <div className="p-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-center">
+                        <div className="text-[9px] text-[var(--gvpl-text-meta)] uppercase">SO Stk</div>
+                        <div className="text-xs font-mono font-bold text-sky-600">{card.soQty}</div>
+                      </div>
+                      <div className="p-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-center">
+                        <div className="text-[9px] text-[var(--gvpl-text-meta)] uppercase">UR Pend</div>
+                        <div className={`text-xs font-mono font-bold ${card.urQty > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                          {card.urQty}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-center">
+                        <div className="text-[9px] text-[var(--gvpl-text-meta)] uppercase">RS Iss</div>
+                        <div className="text-xs font-mono font-bold text-emerald-600">{card.rsQty}</div>
                       </div>
                     </div>
-                    <div className="p-1.5 rounded bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] text-center">
-                      <div className="text-[9px] text-[var(--gvpl-text-meta)] uppercase">RS Iss</div>
-                      <div className="text-xs font-mono font-bold text-emerald-600">{card.rsQty}</div>
-                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleMaterialPicked(card.itemName, card.rackBin, isPicked)}
+                      className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded text-xs font-semibold border ${
+                        isPicked
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text)] border-[var(--gvpl-border)] hover:border-[var(--gvpl-accent)]'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> {isPicked ? 'Picked' : 'Mark Picked'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onJumpToMivIssue(prc, card.itemName, card.urQty > 0 ? card.urQty : card.roQty)}
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded text-xs font-semibold bg-[var(--gvpl-accent)] text-white hover:opacity-90"
+                    >
+                      <ArrowRightCircle className="w-3.5 h-3.5" /> Issue MIV
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onJumpToMivIssue(prc, card.itemName, card.urQty > 0 ? card.urQty : card.roQty)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-[var(--gvpl-accent)] text-white hover:opacity-90"
-                >
-                  <ArrowRightCircle className="w-3.5 h-3.5" /> Issue via MIV
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -691,11 +779,29 @@ export const SevenWarehouseLedgerPanel: React.FC = () => {
     allOutsourceChallans,
     valveSerials,
     allFinanceVouchers,
-    companyInfo,
+    financialYear,
+    currentMember,
+    isAdmin,
+    canWriteModule,
+    saveRecord,
+    notify,
   } = useErp();
 
+  const canWriteStore = isAdmin || canWriteModule('Store');
   const [bucketFilter, setBucketFilter] = useState<'ALL' | WarehouseBucket>('ALL');
   const [search, setSearch] = useState('');
+  const [iutOpen, setIutOpen] = useState(false);
+  const [iutItemName, setIutItemName] = useState('');
+  const [iutHeat, setIutHeat] = useState('GENERAL');
+  const [iutSoRef, setIutSoRef] = useState('');
+  const [iutSrcBucket, setIutSrcBucket] = useState<WarehouseBucket>('RAW');
+  const [iutDestBucket, setIutDestBucket] = useState<WarehouseBucket>('WIP');
+  const [iutDestUnit, setIutDestUnit] = useState('Unit-2 (Veraval)');
+  const [iutQty, setIutQty] = useState('');
+  const [iutAckBy, setIutAckBy] = useState(currentMember?.displayName || 'GVPL Store');
+  const [iutRemark, setIutRemark] = useState('');
+  const [iutError, setIutError] = useState<string | null>(null);
+  const [iutSaving, setIutSaving] = useState(false);
 
   const ledger = useMemo(
     () =>
@@ -816,13 +922,37 @@ th { background: #f1f5f9; font-size: 9.5px; text-transform: uppercase; }
             </button>
           )}
         </div>
-        <button
-          type="button"
-          onClick={handlePrintStatement}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
-        >
-          <Printer className="w-3.5 h-3.5" /> Print Warehouse Statement
-        </button>
+        <div className="flex items-center gap-2">
+          {canWriteStore && (
+            <button
+              type="button"
+              onClick={() => {
+                const seed = visibleRows[0];
+                setIutItemName(seed?.itemName || items[0]?.itemName || '');
+                setIutHeat(seed?.heatBatchNo || 'GENERAL');
+                setIutSoRef(seed?.salesOrderRef || '');
+                setIutSrcBucket(seed?.warehouse || (bucketFilter === 'ALL' ? 'RAW' : bucketFilter));
+                setIutDestBucket('WIP');
+                setIutDestUnit('Unit-2 (Veraval)');
+                setIutQty('');
+                setIutAckBy(currentMember?.displayName || 'GVPL Store');
+                setIutRemark('');
+                setIutError(null);
+                setIutOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-600 text-white hover:bg-emerald-700"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" /> Inter-Unit Transfer
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handlePrintStatement}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--gvpl-accent)] text-white"
+          >
+            <Printer className="w-3.5 h-3.5" /> Print Warehouse Statement
+          </button>
+        </div>
       </div>
 
       <div className="overflow-x-auto border border-[var(--gvpl-border)] rounded-lg bg-[var(--gvpl-card)]">
@@ -834,7 +964,7 @@ th { background: #f1f5f9; font-size: 9.5px; text-transform: uppercase; }
               <th className="px-3 py-2.5 text-left">Warehouse Bucket</th>
               <th className="px-3 py-2.5 text-left">Heat / Lot No.</th>
               <th className="px-3 py-2.5 text-left">SO Ref</th>
-              <th className="px-3 py-2.5 text-left">Serial Summary</th>
+              <th className="px-3 py-2.5 text-left">Serial / Unit Trace</th>
               <th className="px-3 py-2.5 text-right">Live Qty</th>
               <th className="px-3 py-2.5 text-right">Valuation (INR)</th>
             </tr>
@@ -855,7 +985,14 @@ th { background: #f1f5f9; font-size: 9.5px; text-transform: uppercase; }
                 </td>
                 <td className="px-3 py-2 font-mono">{row.heatBatchNo}</td>
                 <td className="px-3 py-2 font-mono text-[var(--gvpl-accent)]">{row.salesOrderRef || '-'}</td>
-                <td className="px-3 py-2 font-mono text-[11px]">{row.serialSummary || '-'}</td>
+                <td className="px-3 py-2 font-mono text-[11px]">
+                  <div>{row.serialSummary || '-'}</div>
+                  {row.transferNote && (
+                    <div className="mt-0.5 inline-block px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px]">
+                      {row.transferNote}
+                    </div>
+                  )}
+                </td>
                 <td className="px-3 py-2 text-right font-mono font-bold">
                   {row.qty.toFixed(3)} <span className="text-[10px] font-normal">{row.uom}</span>
                 </td>
@@ -874,6 +1011,224 @@ th { background: #f1f5f9; font-size: 9.5px; text-transform: uppercase; }
           </div>
         )}
       </div>
+
+      <Modal
+        open={iutOpen}
+        onClose={() => !iutSaving && setIutOpen(false)}
+        title="Inter-Unit / Inter-Warehouse Stock Transfer"
+        subtitle="Posts paired OUT (-qty) and IN (+qty) bucket movements for Shapar / Veraval Units"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={iutSaving}
+              onClick={() => setIutOpen(false)}
+              className="px-4 py-2 text-xs rounded border border-[var(--gvpl-border)]"
+            >
+              Cancel
+            </button>
+            <SaveActionButton
+              saving={iutSaving}
+              label="Post Stock Transfer"
+              onClick={async () => {
+                const qty = Number(iutQty) || 0;
+                if (!iutItemName.trim() || qty <= 0) {
+                  setIutError('Select a stock item and enter Transfer Qty > 0.');
+                  return;
+                }
+                if (iutSrcBucket === iutDestBucket && !iutDestUnit.trim()) {
+                  setIutError('Choose a different destination warehouse bucket or plant unit.');
+                  return;
+                }
+                setIutError(null);
+                setIutSaving(true);
+                try {
+                  const docNo = buildNextMrOrMivDocNo(
+                    'IUT',
+                    financialYear || '26-27',
+                    allStoreTxns.map((t) => t.docNo)
+                  );
+                  const matchedItem = items.find(
+                    (i) => i.itemName.trim().toLowerCase() === iutItemName.trim().toLowerCase()
+                  );
+                  const actor = currentMember?.displayName || 'GVPL Store';
+                  const unitText = (iutDestUnit.trim() || iutDestBucket).slice(0, 24);
+                  const ackText = (iutAckBy.trim() || actor).slice(0, 32);
+                  const cleanHeat = (iutHeat.trim() || 'GENERAL').slice(0, 60);
+                  const cleanNote =
+                    iutRemark.trim() || `Inter-Unit Transfer ${iutSrcBucket} -> ${unitText}`;
+
+                  const debitMeta = mergeStoreWarehouseMeta('', {
+                    warehouseBucket: iutSrcBucket,
+                    mrNo: '',
+                    mivNo: '',
+                    receiverType: 'STORE',
+                    salesOrderRef: iutSoRef.trim(),
+                    mrpRef: '',
+                    scoNo: '',
+                    dcNo: '',
+                    grnScNo: '',
+                    testCertNo: '',
+                    approvalState: 'APPROVED',
+                    approvedBy: actor,
+                    approvedAt: todayIsoDate(),
+                    rejectedReason: '',
+                    transferToUnit: unitText,
+                    transferAckBy: ackText,
+                  });
+                  const creditMeta = mergeStoreWarehouseMeta('', {
+                    warehouseBucket: iutDestBucket,
+                    mrNo: '',
+                    mivNo: '',
+                    receiverType: 'STORE',
+                    salesOrderRef: iutSoRef.trim(),
+                    mrpRef: '',
+                    scoNo: '',
+                    dcNo: '',
+                    grnScNo: '',
+                    testCertNo: '',
+                    approvalState: 'APPROVED',
+                    approvedBy: actor,
+                    approvedAt: todayIsoDate(),
+                    rejectedReason: '',
+                    transferToUnit: unitText,
+                    transferAckBy: ackText,
+                  });
+
+                  const basePayload = {
+                    txnType: 'STOCK_ADJUSTMENT' as const,
+                    txnDate: todayIsoDate(),
+                    partyName: '',
+                    poNo: '',
+                    prcNo: '',
+                    challanInvNo: '',
+                    itemName: iutItemName.trim(),
+                    itemCategory: matchedItem?.itemType || 'RAW_MATERIAL',
+                    uom: matchedItem?.uom || 'NOS',
+                    rack: '',
+                    heatBatchNo: cleanHeat,
+                    stockBefore: 0,
+                    price: Number(matchedItem?.price || 0),
+                    returnable: false,
+                    finalStore: false,
+                    issuedTo: ackText,
+                    status: 'COMPLETED',
+                  };
+
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+                    null,
+                    {
+                      ...basePayload,
+                      docNo: `${docNo}-OUT`,
+                      location: iutSrcBucket.slice(0, 90),
+                      qty: -qty,
+                      lineItemsText: debitMeta,
+                      remark: `${cleanNote} [OUT]`.slice(0, 490),
+                    },
+                    'Store',
+                    `${docNo}-OUT`
+                  );
+                  await saveRecord(
+                    FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+                    null,
+                    {
+                      ...basePayload,
+                      docNo: `${docNo}-IN`,
+                      location: unitText.slice(0, 90),
+                      qty,
+                      lineItemsText: creditMeta,
+                      remark: `${cleanNote} [IN]`.slice(0, 490),
+                    },
+                    'Store',
+                    `${docNo}-IN`
+                  );
+                  notify(`Inter-Unit Transfer ${docNo} posted (${qty} ${basePayload.uom}: ${iutSrcBucket} -> ${unitText}).`, 'success');
+                  setIutOpen(false);
+                } catch (err) {
+                  setIutError(err instanceof Error ? err.message : 'Failed to post stock transfer.');
+                } finally {
+                  setIutSaving(false);
+                }
+              }}
+            />
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <InlineFormError message={iutError} />
+          <SearchableSelect
+            label="Item & Warehouse Lot *"
+            value={iutItemName}
+            options={Array.from(
+              new Map(
+                [
+                  ...ledger.rows.map((r) => [
+                    `${r.itemName}|${r.warehouse}|${r.heatBatchNo}`,
+                    {
+                      value: `${r.itemName}||${r.heatBatchNo}||${r.warehouse}||${r.salesOrderRef}`,
+                      label: r.itemName,
+                      sublabel: `${r.warehouse} • Lot: ${r.heatBatchNo} • Bal: ${r.qty.toFixed(2)} ${r.uom}`,
+                      badge: r.warehouse,
+                    },
+                  ]),
+                  ...items.map((i) => [
+                    `${i.itemName}|MASTER`,
+                    {
+                      value: `${i.itemName}||GENERAL||RAW||`,
+                      label: i.itemName,
+                      sublabel: `Master Stock: ${i.stockQty} ${i.uom}`,
+                      badge: i.itemType,
+                    },
+                  ]),
+                ]
+              ).values()
+            )}
+            onChange={(val) => {
+              const parts = val.split('||');
+              if (parts.length >= 4) {
+                setIutItemName(parts[0]);
+                setIutHeat(parts[1] || 'GENERAL');
+                setIutSrcBucket((parts[2] as WarehouseBucket) || 'RAW');
+                setIutSoRef(parts[3] || '');
+              } else {
+                setIutItemName(val);
+              }
+            }}
+            allowCustom
+            placeholder="Select stock item or heat lot..."
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <SelectField
+              label="Source Warehouse Bucket"
+              value={iutSrcBucket}
+              options={WAREHOUSE_BUCKETS.map((b) => ({ value: b.id, label: b.label }))}
+              onChange={(v) => setIutSrcBucket(v as WarehouseBucket)}
+            />
+            <SelectField
+              label="Destination Warehouse Bucket"
+              value={iutDestBucket}
+              options={WAREHOUSE_BUCKETS.map((b) => ({ value: b.id, label: b.label }))}
+              onChange={(v) => setIutDestBucket(v as WarehouseBucket)}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Transfer Qty *" value={iutQty} onChange={setIutQty} type="number" mono />
+            <Field label="Heat / Lot No." value={iutHeat} onChange={setIutHeat} mono />
+            <Field label="Sales Order Ref" value={iutSoRef} onChange={setIutSoRef} mono />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field
+              label="Destination Plant / Unit"
+              value={iutDestUnit}
+              onChange={setIutDestUnit}
+              placeholder="e.g. Unit-2 (Veraval)"
+            />
+            <Field label="Acknowledged By" value={iutAckBy} onChange={setIutAckBy} />
+          </div>
+          <Field label="Challan / Transfer Remark" value={iutRemark} onChange={setIutRemark} />
+        </div>
+      </Modal>
     </div>
   );
 };

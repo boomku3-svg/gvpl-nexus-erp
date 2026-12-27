@@ -81,7 +81,8 @@ fun GrnScOffsetDialog(
         declaredScrapQty: Double,
         cutSampleQty: Double,
         holdInQuarantine: Boolean,
-        remark: String
+        remark: String,
+        unprocessedStdQty: Double
     ) -> Unit
 ) {
     BackHandler(onBack = onDismiss)
@@ -101,6 +102,7 @@ fun GrnScOffsetDialog(
     var unprocessedQty by remember(challan.id) { mutableStateOf("0") }
     var declaredScrapQty by remember(challan.id) { mutableStateOf("0") }
     var cutSampleQty by remember(challan.id) { mutableStateOf("0") }
+    var unprocessedStdQty by remember(challan.id) { mutableStateOf("0") }
     var holdInQuarantine by remember(challan.id) { mutableStateOf(true) }
     var remark by remember(challan.id) { mutableStateOf("") }
     var errorText by remember(challan.id) { mutableStateOf<String?>(null) }
@@ -109,6 +111,9 @@ fun GrnScOffsetDialog(
     val uQty = unprocessedQty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val dQty = declaredScrapQty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val cQty = cutSampleQty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val stdQty = unprocessedStdQty.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val jobAssessable = kotlin.math.round(pQty * challan.rate * 100.0) / 100.0
+    val jobTotalGst = kotlin.math.round(jobAssessable * (1.0 + sco.gstPercent / 100.0) * 100.0) / 100.0
 
     val eval = SerialSf7AndTraceEngine.evaluateGrnScOffset(
         sentQty = challan.challanQty,
@@ -116,11 +121,12 @@ fun GrnScOffsetDialog(
         processedQty = pQty,
         unprocessedQty = uQty,
         declaredScrapQty = dQty,
-        cutSampleQty = cQty
+        cutSampleQty = cQty,
+        unprocessedStdQty = stdQty
     )
 
     ErpFormDialog(
-        title = "GRN-SC 4-Bucket Offset - ${challan.challanNo}",
+        title = "GRN-SC 5-Bucket Offset - ${challan.challanNo}",
         confirmLabel = "Post GRN-SC",
         onDismiss = onDismiss,
         confirmEnabled = grnScNo.isNotBlank(),
@@ -140,7 +146,8 @@ fun GrnScOffsetDialog(
                 dQty,
                 cQty,
                 holdInQuarantine,
-                remark.trim()
+                remark.trim(),
+                stdQty
             )
         }
     ) {
@@ -170,7 +177,7 @@ fun GrnScOffsetDialog(
             ErpTextField(inwardDate, { inwardDate = it }, "Receipt Date", modifier = Modifier.weight(1f))
         }
         HorizontalDivider()
-        Text("4-Bucket Conversion Accounting", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text("5-Bucket Conversion Accounting", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpTextField(processedQty, { processedQty = it; errorText = null }, "Processed OK", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
             ErpTextField(unprocessedQty, { unprocessedQty = it; errorText = null }, "Unprocessed Ret", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
@@ -178,6 +185,20 @@ fun GrnScOffsetDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpTextField(declaredScrapQty, { declaredScrapQty = it; errorText = null }, "Declared Scrap", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
             ErpTextField(cutSampleQty, { cutSampleQty = it; errorText = null }, "Cut Sample", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+        }
+        ErpTextField(unprocessedStdQty, { unprocessedStdQty = it; errorText = null }, "Unprocessed Std Material (RAW Return)", keyboardType = KeyboardType.Decimal)
+        Surface(
+            color = t.headerSurface,
+            border = BorderStroke(1.dp, t.border),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                "SAC ${sco.sacCode.ifBlank { "998821" }} | Job Rate ${ErpFormatters.inr(challan.rate)} | Assessable ${ErpFormatters.inr(jobAssessable)} | +GST ${sco.gstPercent.toInt()}% = ${ErpFormatters.inr(jobTotalGst)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = t.textSecondary,
+                modifier = Modifier.padding(8.dp)
+            )
         }
         Row(
             modifier = Modifier
@@ -280,15 +301,29 @@ fun Sf7BatchHeatmapDialog(
                     }
                 }
 
+                val unitCostRollup = remember(prc) {
+                    if (prc.qty > 0.0 && prc.orderValue > 0.0) kotlin.math.round((prc.orderValue / prc.qty) * 100.0) / 100.0 else 0.0
+                }
+                if (unitCostRollup > 0.0) {
+                    StatusBadge("Unit Cost: ${ErpFormatters.inr(unitCostRollup)} / PC", BadgeTone.INFO)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
                         onClick = { selectedIds = serials.map { it.id }.toSet() },
                         modifier = Modifier.heightIn(min = 48.dp)
-                    ) { Text("Select All") }
+                    ) { Text("All") }
                     TextButton(
                         onClick = { selectedIds = serials.filter { it.finalResult != "PASS" }.map { it.id }.toSet() },
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) { Text("Pending") }
+                    TextButton(
+                        onClick = {
+                            selectedIds = serials.filter {
+                                it.finalResult == "PASS" && EnterpriseUpgradeEngine.inferSf7FromSerial(it).sfCode == "1111111"
+                            }.map { it.id }.toSet()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Self-Cert") }
                     TextButton(
                         onClick = { selectedIds = emptySet() },
                         modifier = Modifier.heightIn(min = 48.dp)

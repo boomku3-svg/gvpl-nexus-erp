@@ -1252,8 +1252,8 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             existingInwardQc = linkedIqc,
             isAdmin = rbac.canOverrideCompletedQc,
             onDismiss = { inspectingGrn = null },
-            onComplete = { ok, rej, sh, loc, rem, adminOverride, extraDetails ->
-                viewModel.completeInwardQcFromGrn(grn, ok, rej, sh, loc, rem, adminOverride = adminOverride, extraDetails = extraDetails)
+            onComplete = { ok, rej, sh, loc, rem, adminOverride, extraDetails, cmmMeta ->
+                viewModel.completeInwardQcFromGrn(grn, ok, rej, sh, loc, rem, adminOverride = adminOverride, extraDetails = extraDetails, cmmMeta = cmmMeta)
                 inspectingGrn = null
             }
         )
@@ -1442,8 +1442,8 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
             lot = lot,
             isAdmin = rbac.canOverrideCompletedQc,
             onDismiss = { completingFinalLot = null },
-            onComplete = { acc, rej, rem, adminOverride ->
-                viewModel.completeFinalInspectionLot(lot, acc, rej, rem, adminOverride = adminOverride)
+            onComplete = { acc, rej, rem, adminOverride, cmmMeta ->
+                viewModel.completeFinalInspectionLot(lot, acc, rej, rem, adminOverride = adminOverride, cmmMeta = cmmMeta)
                 completingFinalLot = null
             }
         )

@@ -306,6 +306,7 @@ export interface MrpRunSnapshot {
   released: boolean;
   releasedPrNos: string[];
   releasedPrcNos: string[];
+  adminOverrideReason?: string;
   plannedLines: MrpPlannedLine[];
 }
 
@@ -367,6 +368,7 @@ export function checkMrpExceptions(
 ): MrpExceptionItem[] {
   const out: MrpExceptionItem[] = [];
   const engBoms = extractEngineeringBoms(bomDefinitions);
+  const todayMs = new Date().setHours(0, 0, 0, 0);
   demandLines
     .filter((d) => d.selected)
     .forEach((dl) => {
@@ -384,13 +386,45 @@ export function checkMrpExceptions(
       const bom = findBomForTarget(item.itemName, item.itemCode, items, engBoms);
       if (!bom && item.itemType !== 'RAW_MATERIAL') {
         out.push({
-          severity: 'WARNING',
+          severity: 'ERROR',
           soNo: dl.soNo,
           itemName: dl.itemName,
           code: 'BOM_MISSING',
-          message: `No Active Engineering BOM defined for "${dl.itemName}". Only top-level MFG order will be scheduled.`,
+          message: `No Active Engineering BOM defined for "${dl.itemName}". Create/activate BOM or use Admin Override.`,
         });
         return;
+      }
+      if (bom) {
+        const hdr = parseMultiLevelHeaderMeta(bom);
+        const effToMs = hdr.effectiveToDate ? parseDmyToEpoch(hdr.effectiveToDate) : 0;
+        if (effToMs > 0 && effToMs < todayMs) {
+          out.push({
+            severity: 'ERROR',
+            soNo: dl.soNo,
+            itemName: dl.itemName,
+            code: 'BOM_EXPIRED',
+            message: `BOM "${hdr.bomNumber}" expired on ${hdr.effectiveToDate}. Extend validity date before running MRP.`,
+          });
+        }
+        const steps = extractRoutingStepsFromBom(bom, item);
+        if (steps.length === 0 && item.itemType !== 'RAW_MATERIAL') {
+          out.push({
+            severity: 'ERROR',
+            soNo: dl.soNo,
+            itemName: dl.itemName,
+            code: 'NO_ROUTING',
+            message: `No Manufacturing Routing / Work Center stages found on "${dl.itemName}". Define routing in BOM.`,
+          });
+        }
+      }
+      if (!item.hsnCode || Number(item.price || 0) <= 0) {
+        out.push({
+          severity: 'WARNING',
+          soNo: dl.soNo,
+          itemName: dl.itemName,
+          code: 'COST_HSN_INCOMPLETE',
+          message: `Item "${dl.itemName}" is missing HSN code or base rate (pricing rollout will use fallback).`,
+        });
       }
       const tree = buildMultiLevelBomTree({ rootItemName: dl.itemName, rootQty: dl.qty, items, bomDefinitions: engBoms });
       const scanTree = (node: BomTreeNode) => {
@@ -566,6 +600,7 @@ export function serializeMrpRunToBomRecord(run: MrpRunSnapshot): Omit<BomDefinit
       released: run.released,
       releasedPrNos: run.releasedPrNos,
       releasedPrcNos: run.releasedPrcNos,
+      adminOverrideReason: run.adminOverrideReason || '',
       plannedOrdersCount: run.plannedLines.filter((l) => l.netShortageQty > 0).length,
     }).slice(0, 63500),
     totalEstCost: run.plannedLines.reduce((s, l) => s + l.estTotalCost, 0),
@@ -593,6 +628,7 @@ export function parseMrpRunFromBomRecord(bom: BomDefinitionRecord): MrpRunSnapsh
       released: Boolean(wb.released),
       releasedPrNos: Array.isArray(wb.releasedPrNos) ? wb.releasedPrNos.map(String) : [],
       releasedPrcNos: Array.isArray(wb.releasedPrcNos) ? wb.releasedPrcNos.map(String) : [],
+      adminOverrideReason: String(wb.adminOverrideReason || ''),
       plannedLines: Array.isArray(lines) ? lines : [],
     };
   } catch {

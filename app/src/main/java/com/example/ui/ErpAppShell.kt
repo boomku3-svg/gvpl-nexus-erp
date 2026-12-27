@@ -1754,7 +1754,8 @@ private fun AdaptiveErpShell(
                                 onOpenAiAssistant = { showAiAssistant = true },
                                 onOpenQrScanner = { showQrScanner = true },
                                 onOpenGlobalSearch = { showGlobalSearch = true },
-                                onCheckUpdatesNow = onCheckUpdatesNow
+                                onCheckUpdatesNow = onCheckUpdatesNow,
+                                onOpenApprovalsInbox = { showApprovalsInbox = true }
                             )
                             ErpDestination.TEAM_CHAT -> TeamChatScreen(viewModel)
                             ErpDestination.ALERTS_CENTER -> SmartAlertsScreen(

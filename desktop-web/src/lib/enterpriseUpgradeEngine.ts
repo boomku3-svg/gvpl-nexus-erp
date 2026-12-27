@@ -71,6 +71,11 @@ export interface SalesGovernanceMeta {
   approvedAt: string;
   rejectedReason: string;
   salesOrderRef: string;
+  firmed?: boolean;
+  held?: boolean;
+  heldReason?: string;
+  progressPaymentsSummary?: string;
+  deallocatedAt?: string;
 }
 
 export const DEFAULT_SALES_GOV_META: SalesGovernanceMeta = {
@@ -86,6 +91,11 @@ export const DEFAULT_SALES_GOV_META: SalesGovernanceMeta = {
   approvedAt: '',
   rejectedReason: '',
   salesOrderRef: '',
+  firmed: false,
+  held: false,
+  heldReason: '',
+  progressPaymentsSummary: '',
+  deallocatedAt: '',
 };
 
 export interface PurchaseGovernanceMeta {
@@ -127,6 +137,9 @@ export interface StoreWarehouseMeta {
   unprocessedQty?: number;
   declaredScrapQty?: number;
   cutSampleQty?: number;
+  unprocessedStdQty?: number;
+  transferToUnit?: string;
+  transferAckBy?: string;
 }
 
 export const DEFAULT_STORE_WH_META: StoreWarehouseMeta = {
@@ -160,6 +173,7 @@ export interface OutsourceScoMeta {
   unprocessedQty: number;
   declaredScrapQty: number;
   cutSampleQty: number;
+  unprocessedStdQty?: number;
   approvalState: ApprovalState;
   lotHeatNo: string;
 }
@@ -178,6 +192,7 @@ export const DEFAULT_OUTSOURCE_SCO_META: OutsourceScoMeta = {
   unprocessedQty: 0,
   declaredScrapQty: 0,
   cutSampleQty: 0,
+  unprocessedStdQty: 0,
   approvalState: 'APPROVED',
   lotHeatNo: '',
 };
@@ -389,6 +404,11 @@ export function parseSalesGovernanceMeta(doc: Pick<SalesDocRecord, 'docNo' | 'st
       approvedAt: String(o.aa || ''),
       rejectedReason: String(o.rr || ''),
       salesOrderRef: String(o.sr || doc.docNo || ''),
+      firmed: Boolean(o.fm),
+      held: Boolean(o.hd),
+      heldReason: String(o.hr || ''),
+      progressPaymentsSummary: String(o.pp || ''),
+      deallocatedAt: String(o.da || ''),
     };
   } catch {
     return { ...DEFAULT_SALES_GOV_META, approvalState: fallbackState, salesOrderRef: doc.docNo || '' };
@@ -414,6 +434,11 @@ export function mergeSalesGovernanceMeta(terms: string, meta: SalesGovernanceMet
     aa: meta.approvedAt.slice(0, 24),
     rr: meta.rejectedReason.slice(0, 80),
     sr: meta.salesOrderRef.slice(0, 40),
+    ...(meta.firmed ? { fm: 1 } : {}),
+    ...(meta.held ? { hd: 1 } : {}),
+    ...(meta.heldReason ? { hr: meta.heldReason.slice(0, 80) } : {}),
+    ...(meta.progressPaymentsSummary ? { pp: meta.progressPaymentsSummary.slice(0, 260) } : {}),
+    ...(meta.deallocatedAt ? { da: meta.deallocatedAt.slice(0, 24) } : {}),
   })}`;
   return appendBoundedTag(clean, tag, 7950);
 }
@@ -516,6 +541,9 @@ export function parseStoreWarehouseMeta(txn: Pick<StoreTxnRecord, 'txnType' | 'l
       unprocessedQty: o.uq !== undefined ? Number(o.uq) || 0 : undefined,
       declaredScrapQty: o.dq !== undefined ? Number(o.dq) || 0 : undefined,
       cutSampleQty: o.cq !== undefined ? Number(o.cq) || 0 : undefined,
+      unprocessedStdQty: o.us !== undefined ? Number(o.us) || 0 : undefined,
+      transferToUnit: o.tu ? String(o.tu) : undefined,
+      transferAckBy: o.ta ? String(o.ta) : undefined,
     };
   } catch {
     return { ...DEFAULT_STORE_WH_META, warehouseBucket: inferred, approvalState: fallbackState };
@@ -547,6 +575,9 @@ export function mergeStoreWarehouseMeta(lineItemsText: string, meta: StoreWareho
     ...(meta.unprocessedQty !== undefined ? { uq: meta.unprocessedQty } : {}),
     ...(meta.declaredScrapQty !== undefined ? { dq: meta.declaredScrapQty } : {}),
     ...(meta.cutSampleQty !== undefined ? { cq: meta.cutSampleQty } : {}),
+    ...(meta.unprocessedStdQty !== undefined ? { us: meta.unprocessedStdQty } : {}),
+    ...(meta.transferToUnit ? { tu: meta.transferToUnit.slice(0, 24) } : {}),
+    ...(meta.transferAckBy ? { ta: meta.transferAckBy.slice(0, 32) } : {}),
   })}`;
   return appendBoundedTag(clean, tag, 15900);
 }
@@ -581,6 +612,7 @@ export function parseOutsourceScoMeta(ch: Pick<OutsourceChallanRecord, 'challanN
       unprocessedQty: Number(o.un ?? ch.wpReturnQty ?? 0) || 0,
       declaredScrapQty: Number(o.ds ?? 0) || 0,
       cutSampleQty: Number(o.cs ?? 0) || 0,
+      unprocessedStdQty: Number(o.usd ?? 0) || 0,
       approvalState: (o.ap as ApprovalState) || fallbackState,
       lotHeatNo: String(o.hl || ''),
     };
@@ -594,7 +626,7 @@ export function stripOutsourceScoMeta(remark?: string | null): string {
 }
 
 export function mergeOutsourceScoMeta(plainRemark: string, meta: OutsourceScoMeta): string {
-  const clean = stripOutsourceScoMeta(plainRemark).slice(0, 140);
+  const clean = stripOutsourceScoMeta(plainRemark).slice(0, 120);
   const tag = `${SCO_TAG}${JSON.stringify({
     sc: meta.scoNo.slice(0, 22),
     sa: meta.sacCode.slice(0, 10),
@@ -609,6 +641,7 @@ export function mergeOutsourceScoMeta(plainRemark: string, meta: OutsourceScoMet
     un: meta.unprocessedQty,
     ds: meta.declaredScrapQty,
     cs: meta.cutSampleQty,
+    ...(meta.unprocessedStdQty ? { usd: meta.unprocessedStdQty } : {}),
     ap: meta.approvalState.slice(0, 16),
     hl: meta.lotHeatNo.slice(0, 24),
   })}`;
@@ -1040,6 +1073,7 @@ export interface WarehouseStockRow {
   qty: number;
   unitCost: number;
   totalValue: number;
+  transferNote?: string;
 }
 
 export interface WarehouseSummaryTotals {
@@ -1076,7 +1110,8 @@ export function computeSevenWarehouseLedger(params: {
     heatBatchNo: string,
     salesOrderRef: string,
     deltaQty: number,
-    serialNote = ''
+    serialNote = '',
+    transferNote = ''
   ) => {
     const cleanName = itemName.trim();
     if (!cleanName || Math.abs(deltaQty) < 0.0001) return;
@@ -1092,6 +1127,9 @@ export function computeSevenWarehouseLedger(params: {
       if (serialNote && !existing.serialSummary.includes(serialNote)) {
         existing.serialSummary = [existing.serialSummary, serialNote].filter(Boolean).slice(0, 4).join(', ');
       }
+      if (transferNote) {
+        existing.transferNote = transferNote;
+      }
     } else {
       bucketMap.set(key, {
         key,
@@ -1105,6 +1143,7 @@ export function computeSevenWarehouseLedger(params: {
         qty: deltaQty,
         unitCost,
         totalValue: Math.max(0, deltaQty) * unitCost,
+        transferNote,
       });
     }
   };
@@ -1120,8 +1159,10 @@ export function computeSevenWarehouseLedger(params: {
     lineList.forEach((ln) => {
       const name = ln.itemName.trim();
       if (!name) return;
-      storeTouchedItems.add(name.toLowerCase());
-      const q = Number(ln.qty || t.qty || 0);
+      if (t.txnType !== 'STOCK_ADJUSTMENT') {
+        storeTouchedItems.add(name.toLowerCase());
+      }
+      const q = t.txnType === 'STOCK_ADJUSTMENT' ? Number(t.qty || 0) : Number(ln.qty || t.qty || 0);
       const heat = ln.heatBatchNo || t.heatBatchNo || 'GENERAL';
       if (t.txnType === 'OPENING_STOCK' || t.txnType === 'STOCK_VERIFICATION') {
         addQty(name, whMeta.warehouseBucket === 'QUARANTINE' ? 'QUARANTINE' : 'RAW', heat, whMeta.salesOrderRef, q);
@@ -1130,6 +1171,7 @@ export function computeSevenWarehouseLedger(params: {
         if (isGrnSc) {
           const proc = whMeta.processedQty ?? Number(t.acceptedQty || q);
           const unproc = whMeta.unprocessedQty ?? 0;
+          const unprocStd = whMeta.unprocessedStdQty ?? 0;
           const scrap = whMeta.declaredScrapQty ?? Number(t.scrapQty || 0);
           const cut = whMeta.cutSampleQty ?? 0;
           if (whMeta.warehouseBucket === 'SFG' && t.status === 'COMPLETED') {
@@ -1137,9 +1179,9 @@ export function computeSevenWarehouseLedger(params: {
           } else {
             addQty(name, 'QUARANTINE', heat, whMeta.salesOrderRef, proc);
           }
-          if (unproc > 0) addQty(name, 'RAW', heat, whMeta.salesOrderRef, unproc);
+          if (unproc + unprocStd > 0) addQty(name, 'RAW', heat, whMeta.salesOrderRef, unproc + unprocStd);
           if (scrap + cut > 0) addQty(name, 'REJECTION', heat, whMeta.salesOrderRef, scrap + cut);
-          addQty(name, 'SUBCONTRACT_VENDOR', heat, whMeta.salesOrderRef, -(proc + unproc + scrap + cut));
+          addQty(name, 'SUBCONTRACT_VENDOR', heat, whMeta.salesOrderRef, -(proc + unproc + unprocStd + scrap + cut));
         } else {
           const acc = Number(t.acceptedQty || 0);
           const rej = Number(t.rejectedQty || 0);
@@ -1171,7 +1213,10 @@ export function computeSevenWarehouseLedger(params: {
       } else if (t.txnType === 'MANUAL_REJECTION') {
         addQty(name, 'REJECTION', heat, whMeta.salesOrderRef, q);
       } else if (t.txnType === 'STOCK_ADJUSTMENT') {
-        addQty(name, whMeta.warehouseBucket, heat, whMeta.salesOrderRef, q);
+        const tNote = [whMeta.transferToUnit, whMeta.transferAckBy ? `Ack: ${whMeta.transferAckBy}` : '']
+          .filter(Boolean)
+          .join(' • ');
+        addQty(name, whMeta.warehouseBucket, heat, whMeta.salesOrderRef, q, '', tNote);
       }
     });
   });
@@ -1246,4 +1291,139 @@ export function buildNextMrOrMivDocNo(prefix: 'MR' | 'MIV' | 'SCO' | 'DC' | 'GRN
     }
   });
   return `${normPrefix}${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
+// ---------------------------------------------------------------------------
+// 5. EXPORT CRATING & CMM DIMENSIONAL QC ADDITIVE CODECS
+// ---------------------------------------------------------------------------
+
+export interface ExportCratingMeta {
+  ispm15Certified: boolean;
+  moistureBarrierPoly: boolean;
+  silicaGelPacked: boolean;
+  dimensionsLwh: string;
+  shippingMarks: string;
+  exportBundleReady: boolean;
+}
+
+export const DEFAULT_EXPORT_CRATING_META: ExportCratingMeta = {
+  ispm15Certified: false,
+  moistureBarrierPoly: false,
+  silicaGelPacked: false,
+  dimensionsLwh: '',
+  shippingMarks: '',
+  exportBundleReady: false,
+};
+
+const CRATE_TAG = '@CRATE::';
+
+export function parseExportCratingMeta(boxDetailsText?: string | null): ExportCratingMeta {
+  const raw = extractTagLine(boxDetailsText, CRATE_TAG);
+  if (!raw) return { ...DEFAULT_EXPORT_CRATING_META };
+  try {
+    const o = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      ispm15Certified: Boolean(o.ispm),
+      moistureBarrierPoly: Boolean(o.poly),
+      silicaGelPacked: Boolean(o.sil),
+      dimensionsLwh: String(o.dim || ''),
+      shippingMarks: String(o.mk || ''),
+      exportBundleReady: Boolean(o.exp),
+    };
+  } catch {
+    return { ...DEFAULT_EXPORT_CRATING_META };
+  }
+}
+
+export function stripExportCratingMeta(boxDetailsText?: string | null): string {
+  return stripTagLines(boxDetailsText, CRATE_TAG);
+}
+
+export function mergeExportCratingMeta(boxDetailsText: string, meta: ExportCratingMeta): string {
+  const clean = stripExportCratingMeta(boxDetailsText);
+  const tag = `${CRATE_TAG}${JSON.stringify({
+    ispm: meta.ispm15Certified ? 1 : 0,
+    poly: meta.moistureBarrierPoly ? 1 : 0,
+    sil: meta.silicaGelPacked ? 1 : 0,
+    dim: meta.dimensionsLwh.slice(0, 40),
+    mk: meta.shippingMarks.slice(0, 80),
+    exp: meta.exportBundleReady ? 1 : 0,
+  })}`;
+  return appendBoundedTag(clean, tag, 1480);
+}
+
+export interface CmmDimensionalCheckMeta {
+  flangeOdMm: string;
+  pcdMm: string;
+  boreIdMm: string;
+  faceToFaceMm: string;
+  surfaceFinishRa: string;
+  tolerancePass: boolean;
+  testBenchStation: string;
+  gaugeCalStatus: string;
+  defectDisposition: 'NONE' | 'REWORK' | 'SCRAP' | 'USE_AS_IS';
+}
+
+export const DEFAULT_CMM_CHECK_META: CmmDimensionalCheckMeta = {
+  flangeOdMm: '',
+  pcdMm: '',
+  boreIdMm: '',
+  faceToFaceMm: '',
+  surfaceFinishRa: '',
+  tolerancePass: true,
+  testBenchStation: 'Station-1 (API 598)',
+  gaugeCalStatus: 'VALID',
+  defectDisposition: 'NONE',
+};
+
+export function parseCmmCheckMeta(detailsJson?: string | null): CmmDimensionalCheckMeta {
+  if (!detailsJson) return { ...DEFAULT_CMM_CHECK_META };
+  try {
+    const o = JSON.parse(detailsJson) as Record<string, unknown>;
+    const cmm = (o.cmm || o) as Record<string, unknown>;
+    const disp = String(cmm.defectDisposition || o.defectDisposition || 'NONE').toUpperCase();
+    return {
+      flangeOdMm: String(cmm.flangeOdMm || ''),
+      pcdMm: String(cmm.pcdMm || ''),
+      boreIdMm: String(cmm.boreIdMm || ''),
+      faceToFaceMm: String(cmm.faceToFaceMm || ''),
+      surfaceFinishRa: String(cmm.surfaceFinishRa || ''),
+      tolerancePass: cmm.tolerancePass !== false,
+      testBenchStation: String(cmm.testBenchStation || 'Station-1 (API 598)'),
+      gaugeCalStatus: String(cmm.gaugeCalStatus || 'VALID'),
+      defectDisposition:
+        disp === 'REWORK' || disp === 'SCRAP' || disp === 'USE_AS_IS' ? disp : 'NONE',
+    };
+  } catch {
+    return { ...DEFAULT_CMM_CHECK_META };
+  }
+}
+
+export function mergeCmmCheckMeta(existingDetailsJson: string | undefined | null, meta: CmmDimensionalCheckMeta): string {
+  let base: Record<string, unknown> = {};
+  try {
+    if (existingDetailsJson) {
+      const parsed = JSON.parse(existingDetailsJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = parsed as Record<string, unknown>;
+      }
+    }
+  } catch {
+    base = {};
+  }
+  const merged = {
+    ...base,
+    cmm: {
+      flangeOdMm: meta.flangeOdMm.trim(),
+      pcdMm: meta.pcdMm.trim(),
+      boreIdMm: meta.boreIdMm.trim(),
+      faceToFaceMm: meta.faceToFaceMm.trim(),
+      surfaceFinishRa: meta.surfaceFinishRa.trim(),
+      tolerancePass: meta.tolerancePass,
+      testBenchStation: meta.testBenchStation.trim(),
+      gaugeCalStatus: meta.gaugeCalStatus.trim(),
+      defectDisposition: meta.defectDisposition,
+    },
+  };
+  return JSON.stringify(merged).slice(0, 15800);
 }

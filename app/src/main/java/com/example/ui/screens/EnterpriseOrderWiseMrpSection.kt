@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,6 +72,8 @@ fun EnterpriseOrderWiseMrpCard(
     val allStoreTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
     val company by viewModel.companyInfo.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val isAdmin = session.isAdmin
 
     val savedRunPairs = remember(bomDefinitions) {
         bomDefinitions
@@ -87,8 +90,15 @@ fun EnterpriseOrderWiseMrpCard(
     var demandLines by remember { mutableStateOf<List<MrpDemandLine>>(emptyList()) }
     var exceptions by remember { mutableStateOf<List<MrpExceptionItem>>(emptyList()) }
     var exceptionsChecked by remember { mutableStateOf(false) }
+    var adminOverrideChecked by remember { mutableStateOf(false) }
+    var adminOverrideReason by remember { mutableStateOf("") }
+    var historyItemName by remember { mutableStateOf<String?>(null) }
     var activeRun by remember { mutableStateOf<MrpRunSnapshot?>(null) }
     var segTab by remember { mutableStateOf("PO") }
+
+    val blockingErrorsCount = remember(exceptions) { exceptions.count { it.severity == "ERROR" } }
+    val warningNotesCount = remember(exceptions) { exceptions.count { it.severity != "ERROR" } }
+    val overridePermitted = blockingErrorsCount == 0 || (isAdmin && adminOverrideChecked && adminOverrideReason.trim().isNotBlank())
 
     val nextMrpNo = remember(bomDefinitions, selectedFy) {
         val fy = selectedFy.ifBlank { FinancialYearHelper.computeIndianFy() }
@@ -183,12 +193,14 @@ fun EnterpriseOrderWiseMrpCard(
                         demandLines = loaded
                         exceptions = emptyList()
                         exceptionsChecked = false
+                        adminOverrideChecked = false
+                        adminOverrideReason = ""
                         viewModel.showMessage(
                             if (loaded.isEmpty()) "No approved/pending SO demand found up to $cutOffDate."
                             else "Loaded ${loaded.size} Sales Order demand line(s)."
                         )
                     },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("mrp_load_demand_btn"),
                     colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
                 ) { Text("1. Load Demand") }
 
@@ -199,12 +211,12 @@ fun EnterpriseOrderWiseMrpCard(
                         exceptionsChecked = true
                         val errs = found.count { it.severity == "ERROR" }
                         viewModel.showMessage(
-                            if (errs > 0) "Found $errs blocking BOM/Item error(s)."
+                            if (errs > 0) "Found $errs blocking BOM/Item/Routing error(s)."
                             else "Exception check completed (${found.size} advisory notes)."
                         )
                     },
                     enabled = demandLines.isNotEmpty(),
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("mrp_check_exceptions_btn"),
                     colors = ButtonDefaults.buttonColors(containerColor = WarmAmber)
                 ) { Text("2. Check Exceptions") }
 
@@ -216,8 +228,12 @@ fun EnterpriseOrderWiseMrpCard(
                                 exceptionsChecked = true
                             }
                         } else exceptions
-                        if (checkedList.any { it.severity == "ERROR" }) {
-                            viewModel.showMessage("Resolve blocking BOM/Item errors before executing MRP.")
+                        val hasBlocking = checkedList.any { it.severity == "ERROR" }
+                        if (hasBlocking && !(isAdmin && adminOverrideChecked && adminOverrideReason.trim().isNotBlank())) {
+                            viewModel.showMessage(
+                                if (isAdmin) "Check Admin Override and enter reason to bypass blocking BOM/Item errors."
+                                else "Resolve blocking BOM/Item/Routing errors before executing MRP."
+                            )
                             return@Button
                         }
                         val todayDmy = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Calendar.getInstance().time)
@@ -231,13 +247,13 @@ fun EnterpriseOrderWiseMrpCard(
                             bomDefinitions = bomDefinitions,
                             purchaseDocs = allPurchaseDocs,
                             storeTxns = allStoreTxns
-                        )
+                        ).copy(adminOverrideReason = if (hasBlocking) adminOverrideReason.trim() else "")
                         selectedRunId = ""
                         activeRun = snap
                         viewModel.showMessage("Backward MRP ${snap.mrpNo} executed (${snap.plannedLines.size} lines).")
                     },
-                    enabled = demandLines.any { it.selected },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    enabled = demandLines.any { it.selected } && (!exceptionsChecked || overridePermitted),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("mrp_run_backward_btn"),
                     colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
                 ) { Text("3. Run MRP") }
             }
@@ -274,16 +290,53 @@ fun EnterpriseOrderWiseMrpCard(
 
             if (exceptionsChecked) {
                 Surface(
-                    color = if (exceptions.any { it.severity == "ERROR" }) t.dangerBg else if (exceptions.isEmpty()) t.successBg else t.warningBg,
+                    color = if (blockingErrorsCount > 0) t.dangerBg else if (exceptions.isEmpty()) t.successBg else t.warningBg,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (exceptions.isEmpty()) {
                             Text("All SO items and multi-level BOMs verified cleanly.", color = t.successInk, style = MaterialTheme.typography.bodySmall)
                         } else {
-                            exceptions.take(6).forEach { ex ->
-                                Text("[${ex.severity}] ${ex.soNo}: ${ex.message}", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Exception Gate: $blockingErrorsCount Blocking Error(s) | $warningNotesCount Warning(s)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (blockingErrorsCount > 0) t.dangerInk else t.warningInk
+                            )
+                            exceptions.take(8).forEach { ex ->
+                                Text(
+                                    "[${ex.severity}] ${ex.code} (${ex.soNo}): ${ex.message}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (ex.severity == "ERROR") t.dangerInk else t.textPrimary
+                                )
+                            }
+                            if (blockingErrorsCount > 0 && isAdmin) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = adminOverrideChecked,
+                                        onCheckedChange = { adminOverrideChecked = it },
+                                        modifier = Modifier.testTag("mrp_admin_override_cb")
+                                    )
+                                    Text(
+                                        "Admin Override Custom Valve BOM/Routing",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (adminOverrideChecked) {
+                                    ErpTextField(
+                                        value = adminOverrideReason,
+                                        onValueChange = { adminOverrideReason = it },
+                                        label = "Override Justification *"
+                                    )
+                                }
+                            } else if (blockingErrorsCount > 0) {
+                                Text(
+                                    "MRP Run blocked until Admin overrides or BOM/Item errors are fixed.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = t.dangerInk
+                                )
                             }
                         }
                     }
@@ -333,8 +386,25 @@ fun EnterpriseOrderWiseMrpCard(
                             if (ln.releasedDocNo.isNotBlank()) {
                                 Text("Released: ${ln.releasedDocNo}", style = MonoCodeStyle, color = t.accentPrimary)
                             }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                OutlinedButton(
+                                    onClick = { historyItemName = ln.itemName },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("mrp_pogn_history_${ln.id}")
+                                ) {
+                                    Icon(GvplIcons.DescriptionDoc, contentDescription = "PO/GRN History", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("PO/GRN History")
+                                }
+                            }
                         }
                     }
+                }
+                if (displayedRun.adminOverrideReason.isNotBlank()) {
+                    Text(
+                        "Admin Override Audited: ${displayedRun.adminOverrideReason}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = t.warningInk
+                    )
                 }
 
                 if (canWrite) {
@@ -359,5 +429,14 @@ fun EnterpriseOrderWiseMrpCard(
                 }
             }
         }
+    }
+
+    historyItemName?.let { hItem ->
+        PrHistoryIntelligenceDialog(
+            itemName = hItem,
+            purchaseDocs = allPurchaseDocs,
+            storeTxns = allStoreTxns,
+            onDismiss = { historyItemName = null }
+        )
     }
 }

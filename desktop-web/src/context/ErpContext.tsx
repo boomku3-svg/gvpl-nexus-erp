@@ -4596,10 +4596,14 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS
         ? String(payload.txnType || '').trim().toUpperCase()
         : '';
+    const isInterUnitWarehouseTransfer =
+      storeTxnTypeUpper === 'STOCK_ADJUSTMENT' &&
+      String(payload.lineItemsText || '').includes('@WH::') &&
+      String(payload.lineItemsText || '').includes('"tu":');
     const isAdminOnlyStoreAdjustment =
       collectionName === FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS &&
       (storeTxnTypeUpper === 'OPENING_STOCK' ||
-        storeTxnTypeUpper === 'STOCK_ADJUSTMENT' ||
+        (storeTxnTypeUpper === 'STOCK_ADJUSTMENT' && !isInterUnitWarehouseTransfer) ||
         (storeTxnTypeUpper === 'STOCK_VERIFICATION' &&
           isStockVerificationPosted({
             txnType: 'STOCK_VERIFICATION',

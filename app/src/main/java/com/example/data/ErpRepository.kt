@@ -2476,6 +2476,7 @@ class ErpRepository(
     suspend fun clearWorkspaceForGoLive(includeMasters: Boolean): Result<Int> {
         val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
         var currentPath = path
+        val validDocIdRegex = Regex("^[a-zA-Z0-9_\\-]+$")
         return try {
             requireUserId()
             // Note: audit_logs is intentionally excluded because firestore.rules enforces
@@ -2497,8 +2498,13 @@ class ErpRepository(
             var deletedCount = 0
             for (colName in toClear) {
                 currentPath = "$path/$colName"
-                val snap = workspaceRef.collection(colName).get().await()
-                snap.documents.chunked(350).forEach { chunk ->
+                val snap = runCatching {
+                    workspaceRef.collection(colName).get(Source.SERVER).await()
+                }.getOrElse {
+                    workspaceRef.collection(colName).get().await()
+                }
+                val validDocs = snap.documents.filter { validDocIdRegex.matches(it.id) }
+                validDocs.chunked(350).forEach { chunk ->
                     val batch = db.batch()
                     chunk.forEach { doc -> batch.delete(doc.reference) }
                     batch.commit().await()
@@ -2507,8 +2513,13 @@ class ErpRepository(
             }
             if (!includeMasters) {
                 currentPath = "$path/items"
-                val itemsSnap = workspaceRef.collection("items").get().await()
-                itemsSnap.documents.chunked(350).forEach { chunk ->
+                val itemsSnap = runCatching {
+                    workspaceRef.collection("items").get(Source.SERVER).await()
+                }.getOrElse {
+                    workspaceRef.collection("items").get().await()
+                }
+                val validItems = itemsSnap.documents.filter { validDocIdRegex.matches(it.id) }
+                validItems.chunked(350).forEach { chunk ->
                     val batch = db.batch()
                     chunk.forEach { doc ->
                         batch.update(
@@ -2527,12 +2538,15 @@ class ErpRepository(
                 }
             }
             currentPath = path
-            workspaceRef.update(
-                mapOf(
-                    "seeded" to false,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            // Non-fatal workspace seeded-flag reset (matches Web ErpContext parity)
+            runCatching {
+                workspaceRef.update(
+                    mapOf(
+                        "seeded" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             val modeLabel = if (includeMasters) {
                 "FULL RESET (Transactions + Masters cleared)"
             } else {
@@ -2544,7 +2558,12 @@ class ErpRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, currentPath)
-            Result.failure(e)
+            val detailedMsg = formatCloudError(
+                error = e,
+                fallback = e.localizedMessage ?: "Go-Live cleanup failed",
+                collectionName = currentPath
+            )
+            Result.failure(Exception(detailedMsg, e))
         }
     }
 

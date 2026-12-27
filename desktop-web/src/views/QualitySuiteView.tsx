@@ -22,6 +22,7 @@ import { openOfficialQualitySuitePrint } from '../lib/gvplPrintBrand';
 import { openOfficialGvplGrnPrint } from '../lib/storePrint';
 import { isStoreOrQcIbr } from '../lib/ibrEngine';
 import { syncGaugeMaintenancePlan } from '../lib/gaugeMaintenanceSync';
+import { mergeCmmCheckMeta, type CmmDimensionalCheckMeta } from '../lib/enterpriseUpgradeEngine';
 import {
   buildDefaultPrcMaterials,
   buildDefaultPrcRoute,
@@ -898,6 +899,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     parameters: ReturnType<typeof parseQualityDetails>['parameters'];
     reportImageThumb: string;
     lifecycleDetails?: Partial<ReturnType<typeof parseQualityDetails>>;
+    cmmMeta?: CmmDimensionalCheckMeta;
   }) => {
     const {
       grn,
@@ -912,6 +914,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       parameters,
       reportImageThumb,
       lifecycleDetails,
+      cmmMeta,
     } = input;
     const liveGrn = storeTxns.find((s) => s.id === grn.id) || grn;
     const maxGrnQty = Number(liveGrn.qty || 0);
@@ -951,7 +954,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     if (inwardQcLockRef.current.has(liveGrn.id)) return;
     inwardQcLockRef.current.add(liveGrn.id);
     try {
-      const details = serializeQualityDetails({
+      const baseDetails = serializeQualityDetails({
         ...(existingQc ? parseQualityDetails(existingQc.detailsJson) : {}),
         ...(lifecycleDetails || {}),
         grnId: liveGrn.id,
@@ -965,6 +968,15 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         shortQty,
         parameters,
       });
+      const details = cmmMeta ? mergeCmmCheckMeta(baseDetails, cmmMeta) : baseDetails;
+      const computedResult: QcRecord['result'] =
+        rejQty > 0 && okQty === 0
+          ? 'FAIL'
+          : cmmMeta && !cmmMeta.tolerancePass
+          ? okQty > 0
+            ? 'HOLD'
+            : 'FAIL'
+          : 'PASS';
       const qcPayload: Partial<QcRecord> = {
         ...(existingQc || {}),
         reportNo,
@@ -980,7 +992,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         inspectedQty: liveGrn.qty,
         acceptedQty: okQty,
         rejectedQty: rejQty,
-        result: rejQty > 0 && okQty === 0 ? 'FAIL' : 'PASS',
+        result: computedResult,
         detailsJson: details,
         reportImageThumb,
         remarks: remark,
@@ -1102,7 +1114,8 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     okQty: number,
     rejQty: number,
     remarks: string,
-    adminOverride = false
+    adminOverride = false,
+    cmmMeta?: CmmDimensionalCheckMeta
   ) => {
     const liveLot = allQcRecords.find((q) => q.id === lot.id) || lot;
     const isAlreadyDone = String(liveLot.subStatus || '').toUpperCase() === 'COMPLETED';
@@ -1138,6 +1151,15 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
       const prevRej = isAlreadyDone ? Number(liveLot.rejectedQty || 0) : 0;
       const deltaOk = Number((okQty - prevOk).toFixed(3));
       const deltaRej = Number((rejQty - prevRej).toFixed(3));
+      const nextDetailsJson = cmmMeta
+        ? mergeCmmCheckMeta(liveLot.detailsJson || '', cmmMeta)
+        : liveLot.detailsJson || '';
+      const computedFirResult: QcRecord['result'] =
+        okQty <= 0
+          ? 'FAIL'
+          : cmmMeta && !cmmMeta.tolerancePass
+          ? 'HOLD'
+          : 'PASS';
 
       const completedLotPatch: Partial<QcRecord> = {
         ...liveLot,
@@ -1146,7 +1168,8 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
         subStatus: 'COMPLETED',
         acceptedQty: okQty,
         rejectedQty: rejQty,
-        result: okQty > 0 ? 'PASS' : 'FAIL',
+        result: computedFirResult,
+        detailsJson: nextDetailsJson,
         remarks,
       };
       await handleSaveQcDoc(liveLot.id, completedLotPatch, 'Final Inspection');

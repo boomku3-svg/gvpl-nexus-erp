@@ -50,6 +50,8 @@ import {
   isAlertTriaged,
 } from '../lib/smartAlertsEngine';
 import { APP_VERSION } from '../lib/updater';
+import { buildApprovalsInboxItems } from '../lib/enterpriseUpgradeEngine';
+import { parseAnyDate } from '../lib/salesHelpers';
 import type { TeamMessageRecord } from '../types/erp';
 
 function formatInrCompact(val: number): string {
@@ -65,7 +67,9 @@ function formatQty(val: number): string {
   return Number.isInteger(val) ? String(val) : val.toFixed(2).replace(/\.?0+$/, '');
 }
 
-export const DashboardView: React.FC = () => {
+export const DashboardView: React.FC<{ onOpenApprovalsInbox?: () => void }> = ({
+  onOpenApprovalsInbox,
+}) => {
   const {
     companyInfo,
     financialYear,
@@ -198,6 +202,74 @@ export const DashboardView: React.FC = () => {
     [metrics.stageWorkloads]
   );
   const visibleStages = stageFilter === 'ACTIVE' ? activeStageWorkloads : metrics.stageWorkloads;
+
+  const topBottleneckStage = useMemo(() => {
+    const scored = metrics.stageWorkloads
+      .map((s) => ({ ...s, load: (Number(s.pendingQty) || 0) + (Number(s.pendingQc) || 0) }))
+      .filter((s) => s.load > 0)
+      .sort((a, b) => b.load - a.load);
+    return scored[0] || null;
+  }, [metrics.stageWorkloads]);
+
+  const orderAgingStats = useMemo(() => {
+    const salesOrderMap = new Map<string, Date>();
+    allSalesDocs
+      .filter((d) => d.docType === 'SALES_ORDER')
+      .forEach((so) => {
+        const dt = parseAnyDate(so.docDate);
+        if (dt && so.docNo) salesOrderMap.set(so.docNo.trim().toLowerCase(), dt);
+      });
+    const dispatchedDays: number[] = [];
+    allDispatchRecords
+      .filter((d) => (d.recordType || 'DISPATCH_CHALLAN') !== 'PACKING' && d.soNo)
+      .forEach((dc) => {
+        const soDate = salesOrderMap.get(dc.soNo.trim().toLowerCase());
+        const dcDate = parseAnyDate(dc.dispatchDate);
+        if (soDate && dcDate) {
+          const days = Math.max(0, Math.round((dcDate.getTime() - soDate.getTime()) / 86400000));
+          dispatchedDays.push(days);
+        }
+      });
+    if (dispatchedDays.length > 0) {
+      const avg = dispatchedDays.reduce((s, d) => s + d, 0) / dispatchedDays.length;
+      return { avgDays: avg, count: dispatchedDays.length, mode: 'Dispatched SOs' };
+    }
+    const nowMs = Date.now();
+    const openDays = allSalesDocs
+      .filter((d) => d.docType === 'SALES_ORDER' && !['COMPLETED', 'CLOSED', 'CANCELLED'].includes(d.status))
+      .map((so) => {
+        const dt = parseAnyDate(so.docDate);
+        return dt ? Math.max(0, Math.round((nowMs - dt.getTime()) / 86400000)) : null;
+      })
+      .filter((x): x is number => x !== null);
+    if (openDays.length > 0) {
+      const avg = openDays.reduce((s, d) => s + d, 0) / openDays.length;
+      return { avgDays: avg, count: openDays.length, mode: 'Open SO Aging' };
+    }
+    return { avgDays: null as number | null, count: 0, mode: 'No SO Dates' };
+  }, [allSalesDocs, allDispatchRecords]);
+
+  const openApprovalQueue = useMemo(
+    () =>
+      buildApprovalsInboxItems({
+        salesDocs: allSalesDocs,
+        bomDefinitions,
+        purchaseDocs: allPurchaseDocs,
+        storeTxns: allStoreTxns,
+        outsourceChallans: allOutsourceChallans,
+        qcRecords: allQcRecords,
+        financeVouchers,
+      }),
+    [
+      allSalesDocs,
+      bomDefinitions,
+      allPurchaseDocs,
+      allStoreTxns,
+      allOutsourceChallans,
+      allQcRecords,
+      financeVouchers,
+    ]
+  );
 
   const demandDisplayValue =
     metrics.demandCoveragePct === null ? 'No Demand' : `${metrics.demandCoveragePct.toFixed(1)}%`;
@@ -516,6 +588,38 @@ export const DashboardView: React.FC = () => {
           subtitle={`Conv. ${metrics.conversionRatePct.toFixed(1)}% • ${metrics.completedPrcs} done`}
           icon={<Activity className="w-4 h-4" />}
           onClick={() => setDestination('PRODUCTION')}
+        />
+      </div>
+
+      {/* Enterprise Flow & Governance KPI Strip */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        <KpiCard
+          title="Top WIP Stage Bottleneck"
+          value={topBottleneckStage ? topBottleneckStage.stageName : 'Clear'}
+          subtitle={
+            topBottleneckStage
+              ? `${formatQty(topBottleneckStage.pendingQty)} pending • ${formatQty(topBottleneckStage.pendingQc)} pend QC`
+              : 'Zero WIP or QC backlog across stages'
+          }
+          icon={<Factory className="w-4 h-4" />}
+          onClick={() => setDestination('PRODUCTION')}
+        />
+        <KpiCard
+          title="Avg Order-to-Dispatch Aging"
+          value={orderAgingStats.avgDays !== null ? `${orderAgingStats.avgDays.toFixed(1)} Days` : '—'}
+          subtitle={`${orderAgingStats.mode} (${orderAgingStats.count} order${orderAgingStats.count === 1 ? '' : 's'})`}
+          icon={<Clock className="w-4 h-4" />}
+          onClick={() => setDestination('PACKING_DISPATCH')}
+        />
+        <KpiCard
+          title="Open Approval Queue"
+          value={openApprovalQueue.length + pendingApprovals.length}
+          subtitle={`${openApprovalQueue.length} maker-checker docs • ${pendingApprovals.length} staff requests`}
+          icon={<ShieldAlert className="w-4 h-4" />}
+          onClick={() => {
+            if (onOpenApprovalsInbox) onOpenApprovalsInbox();
+            else setDestination('SALES');
+          }}
         />
       </div>
 

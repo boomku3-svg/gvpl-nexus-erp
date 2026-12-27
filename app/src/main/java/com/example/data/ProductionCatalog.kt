@@ -74,7 +74,10 @@ object ProductionCatalog {
         val issuedQty: Double = 0.0,
         val heatBatchNo: String = "",
         val requiredInProcess: String = "Cutting",
-        val remark: String = ""
+        val remark: String = "",
+        val rackBin: String = "",
+        val pickedBy: String = "",
+        val pickedAt: String = ""
     )
 
     data class PrcProcessStep(
@@ -113,7 +116,10 @@ object ProductionCatalog {
                     issuedQty = o.optDouble("issuedQty", 0.0).coerceAtLeast(0.0),
                     heatBatchNo = o.optString("heatBatchNo"),
                     requiredInProcess = o.optString("requiredInProcess", "Cutting").ifBlank { "Cutting" },
-                    remark = o.optString("remark")
+                    remark = o.optString("remark"),
+                    rackBin = o.optString("rackBin"),
+                    pickedBy = o.optString("pickedBy"),
+                    pickedAt = o.optString("pickedAt")
                 )
             }
         } catch (_: Exception) {
@@ -136,6 +142,9 @@ object ProductionCatalog {
                     put("heatBatchNo", l.heatBatchNo.trim())
                     put("requiredInProcess", l.requiredInProcess.ifBlank { "Cutting" })
                     put("remark", l.remark.trim())
+                    if (l.rackBin.isNotBlank()) put("rackBin", l.rackBin.trim())
+                    if (l.pickedBy.isNotBlank()) put("pickedBy", l.pickedBy.trim())
+                    if (l.pickedAt.isNotBlank()) put("pickedAt", l.pickedAt.trim())
                 }
             )
         }

@@ -108,7 +108,8 @@ data class MrpRunSnapshot(
     val released: Boolean,
     val releasedPrNos: List<String>,
     val releasedPrcNos: List<String>,
-    val plannedLines: List<MrpPlannedLine>
+    val plannedLines: List<MrpPlannedLine>,
+    val adminOverrideReason: String = ""
 )
 
 data class RecentPoBrief(
@@ -400,6 +401,12 @@ object MrpAndBomTreeEngine {
     ): List<MrpExceptionItem> {
         val out = mutableListOf<MrpExceptionItem>()
         val engBoms = extractEngineeringBoms(bomDefinitions)
+        val todayMs = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
         demandLines.filter { it.selected }.forEach { dl ->
             val item = items.firstOrNull { it.itemName.trim().equals(dl.itemName.trim(), ignoreCase = true) }
             if (item == null) {
@@ -408,8 +415,22 @@ object MrpAndBomTreeEngine {
             }
             val bom = findBomForTarget(item.itemName, item.itemCode, items, engBoms)
             if (bom == null && item.itemType != "RAW_MATERIAL") {
-                out += MrpExceptionItem("WARNING", dl.soNo, dl.itemName, "BOM_MISSING", "No Active Engineering BOM defined for \"${dl.itemName}\". Only top-level MFG order will be scheduled.")
+                out += MrpExceptionItem("ERROR", dl.soNo, dl.itemName, "BOM_MISSING", "No Active Engineering BOM defined for \"${dl.itemName}\". Create/activate BOM or use Admin Override.")
                 return@forEach
+            }
+            if (bom != null) {
+                val hdr = parseMultiLevelHeaderMeta(bom)
+                val effToMs = if (hdr.effectiveToDate.isNotBlank()) parseDmyToEpoch(hdr.effectiveToDate) else 0L
+                if (effToMs > 0L && effToMs < todayMs) {
+                    out += MrpExceptionItem("ERROR", dl.soNo, dl.itemName, "BOM_EXPIRED", "BOM \"${hdr.bomNumber}\" expired on ${hdr.effectiveToDate}. Extend validity date before running MRP.")
+                }
+                val steps = extractRoutingStepsFromBom(bom, item, items)
+                if (steps.isEmpty() && item.itemType != "RAW_MATERIAL") {
+                    out += MrpExceptionItem("ERROR", dl.soNo, dl.itemName, "NO_ROUTING", "No Manufacturing Routing / Work Center stages found on \"${dl.itemName}\". Define routing in BOM.")
+                }
+            }
+            if (item.hsnCode.isBlank() || item.price <= 0.0) {
+                out += MrpExceptionItem("WARNING", dl.soNo, dl.itemName, "COST_HSN_INCOMPLETE", "Item \"${dl.itemName}\" is missing HSN code or base rate (pricing rollout will use fallback).")
             }
             val tree = buildMultiLevelBomTree(dl.itemName, dl.qty, items, engBoms)
             fun scan(node: BomTreeNode) {
@@ -574,6 +595,7 @@ object MrpAndBomTreeEngine {
             put("released", run.released)
             put("releasedPrNos", JSONArray(run.releasedPrNos))
             put("releasedPrcNos", JSONArray(run.releasedPrcNos))
+            put("adminOverrideReason", run.adminOverrideReason)
             put("plannedOrdersCount", run.plannedLines.count { it.netShortageQty > 0.0 })
         }
         return BomDefinitionRecord(
@@ -639,7 +661,8 @@ object MrpAndBomTreeEngine {
                 released = wb.optBoolean("released", false),
                 releasedPrNos = strList("releasedPrNos"),
                 releasedPrcNos = strList("releasedPrcNos"),
-                plannedLines = lines
+                plannedLines = lines,
+                adminOverrideReason = wb.optString("adminOverrideReason", "")
             )
         }.getOrNull()
     }

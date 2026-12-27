@@ -36,7 +36,16 @@ import { sharedWebObservability } from '../lib/observability';
 import { openOfficialReportPrint } from '../lib/reportPrintTemplates';
 import { exportToCsv } from '../lib/csv';
 import { computePrcJobCosting, type PrcJobCostRow } from '../lib/enterpriseEngines';
-import { build360TraceabilityDossier } from '../lib/serialSf7AndTraceEngine';
+import {
+  build360TraceabilityDossier,
+  completedStagesFromSfCode,
+} from '../lib/serialSf7AndTraceEngine';
+import {
+  inferSf7FromSerial,
+  parseCmmCheckMeta,
+  parseProcessLogMeta,
+} from '../lib/enterpriseUpgradeEngine';
+import { parseBomLines } from '../lib/phase3Engines';
 import { print360TraceabilityDossier } from '../lib/enterprisePrintDossiers';
 import { DataGrid, KpiCard, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
@@ -161,6 +170,9 @@ export const ReportHubView: React.FC = () => {
 
   const [hubMode, setHubMode] = useState<'REGISTERS' | 'COSTING' | 'TRACE360'>('REGISTERS');
   const [traceQuery, setTraceQuery] = useState('');
+  const [traceUnitFilter, setTraceUnitFilter] = useState('ALL');
+  const [traceItemFilter, setTraceItemFilter] = useState('');
+  const [traceSerialFilter, setTraceSerialFilter] = useState('');
   const traceDossier = useMemo(
     () =>
       build360TraceabilityDossier({
@@ -631,107 +643,248 @@ export const ReportHubView: React.FC = () => {
                 Print Dossier PDF
               </button>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[240px]">
-                <Search className="w-4 h-4 text-[var(--gvpl-text-meta)] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={traceQuery}
-                  onChange={(e) => setTraceQuery(e.target.value)}
-                  placeholder="Enter Serial, Heat No., SO, PRC, GRN, or Invoice..."
-                  className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
-                />
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 items-end">
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)] mb-1">
+                  Search Query (Serial / Heat / SO / PRC / Invoice)
+                </label>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[var(--gvpl-text-meta)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={traceQuery}
+                    onChange={(e) => setTraceQuery(e.target.value)}
+                    placeholder="Serial, Heat No., SO, PRC, GRN, Invoice..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
+                  />
+                </div>
               </div>
-              <StatusBadge label={`MATCH: ${traceDossier.matchedType}`} />
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--gvpl-text-sec)] mb-1">
+                  Plant / Unit Filter
+                </label>
+                <select
+                  value={traceUnitFilter}
+                  onChange={(e) => setTraceUnitFilter(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-[var(--gvpl-text)]"
+                >
+                  <option value="ALL">All Units (Shapar + Veraval)</option>
+                  <option value="UNIT_1">Unit-1 (Shapar HQ)</option>
+                  <option value="UNIT_2">Unit-2 (Veraval Plant)</option>
+                </select>
+              </div>
+              <SearchableSelect
+                label="Item Quick-Pick"
+                value={traceItemFilter}
+                options={items.map((it) => ({
+                  value: it.itemName,
+                  label: it.itemName,
+                  sublabel: `${it.itemCode || it.itemType} • Stock: ${it.stockQty} ${it.uom}`,
+                }))}
+                onChange={(chosen) => {
+                  setTraceItemFilter(chosen);
+                  if (!chosen) return;
+                  const linkedSerial = allValveSerials.find(
+                    (s) => s.productName.trim().toLowerCase() === chosen.trim().toLowerCase()
+                  );
+                  const linkedPrc = allPrcOrders.find(
+                    (p) => p.productName.trim().toLowerCase() === chosen.trim().toLowerCase()
+                  );
+                  if (linkedSerial?.serialNo) {
+                    setTraceSerialFilter(linkedSerial.serialNo);
+                    setTraceQuery(linkedSerial.serialNo);
+                  } else if (linkedPrc?.prcNo) {
+                    setTraceQuery(linkedPrc.prcNo);
+                  } else {
+                    setTraceQuery(chosen);
+                  }
+                }}
+                placeholder="Filter by Valve / Item..."
+              />
+              <SearchableSelect
+                label="Serial No. Quick-Pick"
+                value={traceSerialFilter}
+                options={allValveSerials
+                  .filter(
+                    (s) =>
+                      !traceItemFilter ||
+                      s.productName.trim().toLowerCase() === traceItemFilter.trim().toLowerCase()
+                  )
+                  .map((s) => ({
+                    value: s.serialNo,
+                    label: s.serialNo,
+                    sublabel: `${s.productName} • ${s.prcNo || '-'} • Heat: ${s.bodyHeatNo || '-'}`,
+                  }))}
+                onChange={(chosen) => {
+                  setTraceSerialFilter(chosen);
+                  if (chosen) setTraceQuery(chosen);
+                }}
+                placeholder="Pick Valve Serial..."
+              />
             </div>
-            <div className="text-xs font-semibold text-[var(--gvpl-text-sec)]">{traceDossier.headline}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--gvpl-text-sec)]">{traceDossier.headline}</div>
+              <StatusBadge label={`MATCH: ${traceDossier.matchedType} (${traceUnitFilter})`} />
+            </div>
           </div>
 
           {traceDossier.matchedType !== 'NONE' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">1. Sales Order &amp; Customer</h4>
-                  <StatusBadge label={traceDossier.salesSection.isIbr ? 'IBR ORDER' : 'STD'} />
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+              {/* PANEL 1: INVOICE & CUSTOMER */}
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-[var(--gvpl-border)] pb-2">
+                  <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">
+                    Panel 1 — Invoice &amp; Customer
+                  </h4>
+                  <StatusBadge label={traceDossier.salesSection.isIbr ? 'IBR ORDER' : 'STD ORDER'} />
                 </div>
-                {traceDossier.salesSection.salesOrders.length === 0 ? (
-                  <p className="text-xs text-[var(--gvpl-text-meta)]">No linked Sales Orders.</p>
-                ) : (
-                  traceDossier.salesSection.salesOrders.map((so) => (
-                    <div key={so.id} className="text-xs border-b border-[var(--gvpl-border)] pb-1.5 last:border-b-0">
-                      <span className="font-mono font-bold">{so.docNo}</span> | {so.customerName} | Date: {so.docDate} | {so.status}
+                <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+                  Customers: <strong>{traceDossier.salesSection.customers.join(', ') || '-'}</strong>
+                </div>
+                <div className="space-y-1 text-xs">
+                  {traceDossier.salesSection.salesOrders.map((so) => (
+                    <div key={so.id} className="p-2 rounded bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+                      <span className="font-mono font-bold text-[var(--gvpl-accent)]">{so.docNo}</span> • {so.customerName} •{' '}
+                      {so.docDate} • <StatusBadge label={so.status} />
                     </div>
-                  ))
-                )}
+                  ))}
+                  {traceDossier.fgAndDispatchSection.invoices.map((v) => (
+                    <div key={v.id} className="p-2 rounded bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+                      Invoice <span className="font-mono font-bold">{v.voucherNo}</span> • {v.partyName} •{' '}
+                      <span className="font-mono font-bold">INR {Number(v.netAmount || 0).toLocaleString('en-IN')}</span> • {v.status}
+                    </div>
+                  ))}
+                  {traceDossier.salesSection.salesOrders.length === 0 &&
+                    traceDossier.fgAndDispatchSection.invoices.length === 0 && (
+                      <p className="text-xs text-[var(--gvpl-text-meta)]">No linked Sales Orders or Invoices.</p>
+                    )}
+                </div>
               </div>
 
-              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2">
-                <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">2. Procurement, GRN, Heat &amp; IBR MTC</h4>
-                <div className="text-[11px] text-[var(--gvpl-text-sec)]">
-                  Heats: {traceDossier.procurementAndRawSection.heatNumbers.join(', ') || '-'}
+              {/* PANEL 2: BOM, SUB-ASSEMBLIES, HEAT/MTC & SUBCONTRACT DC LINEAGE */}
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-[var(--gvpl-border)] pb-2">
+                  <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">
+                    Panel 2 — BOM, Heat/MTC &amp; Subcontract DC Lineage
+                  </h4>
+                  <StatusBadge label={`DCs: ${traceDossier.subcontractSection.dcCount}`} />
                 </div>
-                <div className="text-xs space-y-1">
+                <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+                  Heats / Lots: <span className="font-mono font-semibold">{traceDossier.procurementAndRawSection.heatNumbers.join(', ') || '-'}</span>
+                </div>
+                <div className="space-y-1 text-xs max-h-56 overflow-y-auto pr-1">
+                  {bomDefinitions
+                    .filter((b) =>
+                      traceDossier.manufacturingAndQaSection.prcs.some(
+                        (p) => p.productName.trim().toLowerCase() === b.parentItemName.trim().toLowerCase()
+                      )
+                    )
+                    .slice(0, 3)
+                    .map((b) => {
+                      const bLines = parseBomLines(b.bomLinesJson);
+                      return (
+                        <div key={b.id} className="p-2 rounded bg-[var(--gvpl-header)] border border-[var(--gvpl-border)]">
+                          <div className="font-semibold">
+                            BOM: {b.parentItemName} ({bLines.length} components)
+                          </div>
+                          <div className="text-[11px] text-[var(--gvpl-text-sec)] truncate">
+                            {bLines.slice(0, 4).map((l) => `${l.partName} x${l.qtyPerValve}`).join(' • ')}
+                          </div>
+                        </div>
+                      );
+                    })}
                   {traceDossier.procurementAndRawSection.purchaseDocs.map((po) => (
-                    <div key={po.id}><span className="font-mono font-bold">{po.docNo}</span> ({po.docType}) | {po.partyName}</div>
+                    <div key={po.id}><span className="font-mono font-bold">{po.docNo}</span> ({po.docType}) • {po.partyName}</div>
                   ))}
                   {traceDossier.procurementAndRawSection.storeTxns.map((tx) => (
-                    <div key={tx.id}><span className="font-mono font-bold">{tx.docNo}</span> ({tx.txnType}) | {tx.itemName} | {tx.qty} {tx.uom}</div>
+                    <div key={tx.id}><span className="font-mono font-bold">{tx.docNo}</span> ({tx.txnType}) • {tx.itemName} • {tx.qty} {tx.uom}</div>
                   ))}
                   {traceDossier.procurementAndRawSection.ibrMtcs.map((m) => (
-                    <div key={m.id}>MTC: <span className="font-mono font-bold">{m.no}</span> | Heat: {m.heatNo}</div>
+                    <div key={m.id}>MTC <span className="font-mono font-bold">{m.no}</span> • Heat: {m.heatNo}</div>
                   ))}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2">
-                <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">3. Subcontracting &amp; Job-Work DCs ({traceDossier.subcontractSection.dcCount})</h4>
-                {traceDossier.subcontractSection.challans.length === 0 ? (
-                  <p className="text-xs text-[var(--gvpl-text-meta)]">No linked Subcontract Challans.</p>
-                ) : (
-                  traceDossier.subcontractSection.challans.map((ch) => (
-                    <div key={ch.id} className="text-xs border-b border-[var(--gvpl-border)] pb-1 last:border-b-0">
-                      <span className="font-mono font-bold">{ch.challanNo}</span> | {ch.vendorName} | {ch.processName} | {ch.status}
+                  {traceDossier.subcontractSection.challans.map((ch) => (
+                    <div key={ch.id} className="text-amber-700 dark:text-amber-300">
+                      DC <span className="font-mono font-bold">{ch.challanNo}</span> • {ch.vendorName} • {ch.processName} ({ch.status})
                     </div>
-                  ))
-                )}
-              </div>
-
-              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2">
-                <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">4. Manufacturing, PRC, QC &amp; TPI</h4>
-                <div className="text-xs space-y-1">
-                  {traceDossier.manufacturingAndQaSection.prcs.map((p) => (
-                    <div key={p.id}><span className="font-mono font-bold">{p.prcNo}</span> | {p.productName} | Qty: {p.qty} | {p.status}</div>
-                  ))}
-                  {traceDossier.manufacturingAndQaSection.qcRecords.map((q) => (
-                    <div key={q.id}><span className="font-mono font-bold">{q.reportNo}</span> ({q.testCategory}) | {q.result}</div>
-                  ))}
-                  {traceDossier.manufacturingAndQaSection.tpiRecords.map((r) => (
-                    <div key={r.id}><span className="font-mono font-bold">{r.docNo}</span> ({r.recordType}) | {r.status}</div>
                   ))}
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2 lg:col-span-2">
-                <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">5. FG Serials, Dispatch &amp; Tax Invoices</h4>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
-                  <div>
-                    <div className="font-bold text-[var(--gvpl-text-meta)] mb-1">Serials ({traceDossier.fgAndDispatchSection.serials.length})</div>
-                    {traceDossier.fgAndDispatchSection.serials.map((s) => (
-                      <div key={s.id} className="font-mono">{s.serialNo} | {s.hydroResult}/{s.finalResult}</div>
-                    ))}
-                  </div>
-                  <div>
-                    <div className="font-bold text-[var(--gvpl-text-meta)] mb-1">Dispatches ({traceDossier.fgAndDispatchSection.dispatches.length})</div>
-                    {traceDossier.fgAndDispatchSection.dispatches.map((d) => (
-                      <div key={d.id} className="font-mono">{d.dispatchNo} | {d.customerName}</div>
-                    ))}
-                  </div>
-                  <div>
-                    <div className="font-bold text-[var(--gvpl-text-meta)] mb-1">Invoices ({traceDossier.fgAndDispatchSection.invoices.length})</div>
-                    {traceDossier.fgAndDispatchSection.invoices.map((v) => (
-                      <div key={v.id} className="font-mono">{v.voucherNo} | INR {Number(v.netAmount || 0).toLocaleString('en-IN')}</div>
-                    ))}
-                  </div>
+              {/* PANEL 3: PRODUCTION, KIOSK OPERATOR TIME, TEST BENCH & QC/NCR EXECUTION */}
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-[var(--gvpl-border)] pb-2">
+                  <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">
+                    Panel 3 — Production, Kiosk Time &amp; QC/NCR
+                  </h4>
+                  <StatusBadge label={`PRCs: ${traceDossier.manufacturingAndQaSection.prcs.length}`} />
+                </div>
+                <div className="space-y-1 text-xs max-h-56 overflow-y-auto pr-1">
+                  {traceDossier.manufacturingAndQaSection.prcs.map((p) => (
+                    <div key={p.id} className="p-2 rounded bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)]">
+                      <span className="font-mono font-bold">{p.prcNo}</span> • {p.productName} • Qty {p.qty} • {p.status}
+                    </div>
+                  ))}
+                  {traceDossier.manufacturingAndQaSection.processLogs.map((log) => {
+                    const pMeta = parseProcessLogMeta(log.remark);
+                    const clockRange = pMeta.startTime || pMeta.endTime ? ` (${pMeta.startTime || '?'} -> ${pMeta.endTime || '?'})` : '';
+                    return (
+                      <div key={log.id} className="text-[11px]">
+                        <span className="font-mono font-semibold">{log.prcNo}</span> • {log.stageName} • {log.operatorName || 'Op'}
+                        {clockRange} • OK {log.acceptedQty}
+                      </div>
+                    );
+                  })}
+                  {traceDossier.manufacturingAndQaSection.qcRecords.map((q) => {
+                    const cmm = parseCmmCheckMeta(q.detailsJson);
+                    const benchPart = cmm.testBenchStation ? ` • ${cmm.testBenchStation}` : '';
+                    const ncrPart = cmm.defectDisposition !== 'NONE' ? ` • NCR: ${cmm.defectDisposition}` : '';
+                    return (
+                      <div key={q.id} className="text-[11px]">
+                        <span className="font-mono font-bold">{q.reportNo}</span> ({q.testCategory}) • <strong>{q.result}</strong>
+                        {benchPart}{ncrPart}
+                      </div>
+                    );
+                  })}
+                  {traceDossier.manufacturingAndQaSection.tpiRecords.map((r) => (
+                    <div key={r.id} className="text-[11px]"><span className="font-mono font-bold">{r.docNo}</span> ({r.recordType}) • {r.status}</div>
+                  ))}
+                </div>
+              </div>
+
+              {/* PANEL 4: FG RECEIPT (MRV) & FINAL SF-7 BITMASK (1111111 STATUS) */}
+              <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-4 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-[var(--gvpl-border)] pb-2">
+                  <h4 className="text-xs font-bold uppercase text-[var(--gvpl-accent)]">
+                    Panel 4 — FG Receipt &amp; SF-7 Bitmask (1111111)
+                  </h4>
+                  <StatusBadge label={`Serials: ${traceDossier.fgAndDispatchSection.serials.length}`} />
+                </div>
+                <div className="space-y-1.5 text-xs max-h-56 overflow-y-auto pr-1">
+                  {traceDossier.fgAndDispatchSection.serials.map((s) => {
+                    const sf7 = inferSf7FromSerial(s);
+                    const done = completedStagesFromSfCode(sf7.sfCode);
+                    const complete111 = sf7.sfCode === '1111111';
+                    return (
+                      <div key={s.id} className="p-2 rounded bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold">{s.serialNo}</div>
+                          <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+                            WH: {sf7.warehouse} • Hydro: {s.hydroResult} • Final: {s.finalResult}
+                          </div>
+                        </div>
+                        <StatusBadge label={`${sf7.sfCode} (${done}/7)`} tone={complete111 ? 'success' : 'info'} />
+                      </div>
+                    );
+                  })}
+                  {traceDossier.fgAndDispatchSection.dispatches.map((d) => (
+                    <div key={d.id} className="font-mono text-[11px]">
+                      {d.recordType || 'DISPATCH'} <span className="font-bold">{d.dispatchNo}</span> • {d.customerName} • Qty {d.totalQty} ({d.status})
+                    </div>
+                  ))}
+                  {traceDossier.fgAndDispatchSection.serials.length === 0 &&
+                    traceDossier.fgAndDispatchSection.dispatches.length === 0 && (
+                      <p className="text-xs text-[var(--gvpl-text-meta)]">No FG Serials or Dispatch records linked yet.</p>
+                    )}
                 </div>
               </div>
             </div>

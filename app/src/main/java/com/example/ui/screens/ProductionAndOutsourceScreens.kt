@@ -203,6 +203,20 @@ fun ProductionScreen(
     var qrWipHeatLot by remember { mutableStateOf("") }
     var qrRemark by remember { mutableStateOf("") }
     var qrErrorText by remember { mutableStateOf<String?>(null) }
+    var kioskExpanded by remember { mutableStateOf(false) }
+    var kioskOperator by remember { mutableStateOf("") }
+    var kioskSessionQty by remember { mutableStateOf("1") }
+    var kioskRunning by remember { mutableStateOf(false) }
+    var kioskStartMillis by remember { mutableStateOf(0L) }
+    var kioskElapsedSec by remember { mutableStateOf(0) }
+    var kioskStartClockText by remember { mutableStateOf("") }
+
+    LaunchedEffect(kioskRunning, kioskStartMillis) {
+        while (kioskRunning && kioskStartMillis > 0L) {
+            kioskElapsedSec = ((System.currentTimeMillis() - kioskStartMillis) / 1000L).toInt().coerceAtLeast(0)
+            kotlinx.coroutines.delay(1000L)
+        }
+    }
 
     // Dialog states
     var sopSplitPrc by remember { mutableStateOf<PrcRecord?>(null) }
@@ -1101,6 +1115,151 @@ fun ProductionScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     item {
+                        GvplCard(modifier = Modifier.testTag("wall_kiosk_timer_card")) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { kioskExpanded = !kioskExpanded },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Wall-Kiosk Operator Timer",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = GvplRoyalBlue
+                                    )
+                                    Text(
+                                        if (kioskRunning) {
+                                            val mins = kioskElapsedSec / 60
+                                            val secs = kioskElapsedSec % 60
+                                            "LIVE: ${String.format(java.util.Locale.US, "%02d:%02d", mins, secs)} • Started $kioskStartClockText"
+                                        } else {
+                                            "Tap to clock in operator and time active PRC stage"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (kioskRunning) ForestGreen else t.textSecondary
+                                    )
+                                }
+                                StatusBadge(
+                                    label = if (kioskRunning) "RUNNING" else if (kioskExpanded) "HIDE" else "OPEN",
+                                    tone = if (kioskRunning) BadgeTone.SUCCESS else BadgeTone.INFO
+                                )
+                            }
+                            if (kioskExpanded) {
+                                Spacer(Modifier.height(10.dp))
+                                HorizontalDivider()
+                                Spacer(Modifier.height(10.dp))
+                                ErpSearchableDropdownField(
+                                    label = "Kiosk Operator (Badge / Name)",
+                                    selectedValue = kioskOperator,
+                                    options = operatorOptions,
+                                    onSelect = {
+                                        kioskOperator = it
+                                        if (qrOperator.isBlank()) qrOperator = it
+                                    },
+                                    allowCustom = true,
+                                    testTag = "kiosk_operator_picker"
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    ErpTextField(
+                                        value = kioskSessionQty,
+                                        onValueChange = { kioskSessionQty = it },
+                                        label = "Session OK Qty",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    val mins = kioskElapsedSec / 60
+                                    val secs = kioskElapsedSec % 60
+                                    MetricPill(
+                                        label = "Elapsed",
+                                        value = String.format(java.util.Locale.US, "%02d:%02d", mins, secs),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = {
+                                            val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                                            val nowMs = System.currentTimeMillis()
+                                            kioskStartMillis = nowMs
+                                            kioskElapsedSec = 0
+                                            kioskStartClockText = fmt.format(java.util.Date(nowMs))
+                                            qrStartTime = kioskStartClockText
+                                            if (kioskOperator.isNotBlank()) qrOperator = kioskOperator
+                                            kioskRunning = true
+                                            qrErrorText = null
+                                        },
+                                        enabled = !kioskRunning && canWrite && selectedPrc != null,
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("kiosk_start_clock_btn"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen)
+                                    ) {
+                                        Text("Start Clock")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val prc = selectedPrc ?: return@Button
+                                            val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                                            val endStr = fmt.format(java.util.Date())
+                                            val startStr = kioskStartClockText.ifBlank { qrStartTime.ifBlank { endStr } }
+                                            val elapsedMins = ((kioskElapsedSec + 59) / 60).coerceAtLeast(1)
+                                            kioskRunning = false
+                                            qrStartTime = startStr
+                                            qrEndTime = endStr
+                                            if (kioskOperator.isNotBlank()) qrOperator = kioskOperator
+
+                                            val qtyParsed = kioskSessionQty.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 1.0
+                                            val check = ProductionValidation.validateQrStageLog(
+                                                prc = prc,
+                                                actionType = "ADD_LOG",
+                                                stageName = qrStage.ifBlank { prc.currentStage },
+                                                acceptedQty = qtyParsed,
+                                                rejectedQty = 0.0,
+                                                logDate = today
+                                            )
+                                            if (!check.valid) {
+                                                qrErrorText = check.error
+                                                return@Button
+                                            }
+                                            qrErrorText = null
+                                            val encodedRemark = EnterpriseUpgradeEngine.mergeProcessLogMeta(
+                                                plainRemark = "Kiosk Session (${elapsedMins}m)",
+                                                meta = ProcessLogEnterpriseMeta(
+                                                    startTime = startStr,
+                                                    endTime = endStr,
+                                                    wipHeatLot = qrWipHeatLot.trim()
+                                                )
+                                            ).take(390)
+                                            viewModel.recordStageLogAndAdvance(
+                                                prc = prc,
+                                                actionType = "ADD_LOG",
+                                                acceptedQty = qtyParsed,
+                                                rejectedQty = 0.0,
+                                                nextStage = prc.currentStage,
+                                                operatorName = kioskOperator.ifBlank { qrOperator },
+                                                machineName = qrMachine,
+                                                remark = encodedRemark,
+                                                shiftName = qrShift,
+                                                stageNameOverride = qrStage.ifBlank { prc.currentStage },
+                                                logDate = today
+                                            )
+                                            kioskElapsedSec = 0
+                                            kioskStartMillis = 0L
+                                        },
+                                        enabled = kioskRunning && canWrite && selectedPrc != null,
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("kiosk_stop_log_btn"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue)
+                                    ) {
+                                        Text("Stop & Log")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
                         FilterChipStrip(
                             options = listOf(
                                 "ACCEPT" to "Accept",
@@ -1758,6 +1917,9 @@ fun ProductionScreen(
             onJumpToMivIssue = { prc, itemName, qty ->
                 sopSplitPrc = null
                 viewModel.navigateToStoreIssue(prc, itemName, qty)
+            },
+            onToggleMaterialPicked = { updatedLines ->
+                viewModel.savePrcRequiredMaterials(activePrc, updatedLines)
             }
         )
     }
@@ -1826,7 +1988,7 @@ fun ProductionScreen(
             fy = fy,
             today = today,
             onDismiss = { grnScChallan = null },
-            onConfirm = { grnScNo, dcNo, lotHeatNo, inwDate, procQty, unprocQty, scrapQty, cutQty, holdQuar, rem ->
+            onConfirm = { grnScNo, dcNo, lotHeatNo, inwDate, procQty, unprocQty, scrapQty, cutQty, holdQuar, rem, stdQty ->
                 viewModel.completeGrnScOffset(
                     challan = vc,
                     grnScNo = grnScNo,
@@ -1838,7 +2000,8 @@ fun ProductionScreen(
                     declaredScrapQty = scrapQty,
                     cutSampleQty = cutQty,
                     holdInQuarantine = holdQuar,
-                    remark = rem
+                    remark = rem,
+                    unprocessedStdQty = stdQty
                 )
                 grnScChallan = null
             }

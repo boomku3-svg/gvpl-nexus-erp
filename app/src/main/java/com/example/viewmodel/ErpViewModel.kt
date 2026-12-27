@@ -6027,7 +6027,8 @@ class ErpViewModel(
         location: String,
         remark: String,
         adminOverride: Boolean = false,
-        extraDetails: com.example.data.QualityDetails? = null
+        extraDetails: com.example.data.QualityDetails? = null,
+        cmmMeta: com.example.data.CmmDimensionalCheckMeta? = null
     ) {
         if (adminOverride && !_session.value.isAdmin) {
             showMessage("Only Workspace Admin can override completed Inward QC.")
@@ -6084,6 +6085,8 @@ class ErpViewModel(
             inspectionAgency = extraDetails?.inspectionAgency.orEmpty(),
             adminOverrideReason = extraDetails?.adminOverrideReason.orEmpty()
         )
+        val baseDetJson = com.example.data.GvplQualityCatalog.serializeDetails(details)
+        val finalDetJson = if (cmmMeta != null) EnterpriseUpgradeEngine.mergeCmmCheckMeta(baseDetJson, cmmMeta) else baseDetJson
         val safeProductName = liveGrn.itemName.ifBlank {
             StoreCatalog.parseStoreLineItems(liveGrn).firstOrNull()?.itemName.orEmpty()
         }.ifBlank { "GRN Item" }
@@ -6105,8 +6108,8 @@ class ErpViewModel(
             rejectedQty = rejectQty,
             inspectorName = session.value.member?.displayName ?: "QA Engineer",
             result = when {
-                rejectQty > 0.0 && okQty <= 0.0 -> "FAIL"
-                rejectQty > 0.0 || shortQty > 0.0 -> "HOLD"
+                (rejectQty > 0.0 || cmmMeta?.tolerancePass == false) && okQty <= 0.0 -> "FAIL"
+                rejectQty > 0.0 || shortQty > 0.0 || cmmMeta?.tolerancePass == false -> "HOLD"
                 else -> "PASS"
             },
             remarks = remark.trim(),
@@ -6114,7 +6117,7 @@ class ErpViewModel(
             subStatus = "DONE",
             refDocNo = liveGrn.docNo,
             partyName = safePartyName,
-            detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(details)
+            detailsJson = finalDetJson
         )
         viewModelScope.launch {
             val qcUpdates = mapOf(
@@ -6171,7 +6174,8 @@ class ErpViewModel(
         acceptedQty: Double,
         rejectedQty: Double,
         remark: String,
-        adminOverride: Boolean = false
+        adminOverride: Boolean = false,
+        cmmMeta: com.example.data.CmmDimensionalCheckMeta? = null
     ) {
         if (adminOverride && !_session.value.isAdmin) {
             showMessage("Only Workspace Admin can override completed Final Inspection.")
@@ -6202,14 +6206,20 @@ class ErpViewModel(
         }
         val existingDetails = com.example.data.GvplQualityCatalog.parseDetails(liveLot.detailsJson)
         val updatedDetails = existingDetails.copy(movementQty = acceptedQty)
+        val serializedFirDet = com.example.data.GvplQualityCatalog.serializeDetails(updatedDetails)
+        val finalFirDet = if (cmmMeta != null) EnterpriseUpgradeEngine.mergeCmmCheckMeta(serializedFirDet, cmmMeta) else serializedFirDet
         val completedLot = liveLot.copy(
             acceptedQty = acceptedQty,
             rejectedQty = rejectedQty,
-            result = if (rejectedQty > 0.0 && acceptedQty <= 0.0) "FAIL" else "PASS",
+            result = when {
+                (rejectedQty > 0.0 || cmmMeta?.tolerancePass == false) && acceptedQty <= 0.0 -> "FAIL"
+                cmmMeta?.tolerancePass == false -> "HOLD"
+                else -> "PASS"
+            },
             subStatus = "COMPLETED",
             qcModule = "FINAL_INSPECTION",
             remarks = remark.trim().ifBlank { lot.remarks },
-            detailsJson = com.example.data.GvplQualityCatalog.serializeDetails(updatedDetails)
+            detailsJson = finalFirDet
         )
         viewModelScope.launch {
             val qcUpdates = mapOf(
@@ -14991,7 +15001,8 @@ class ErpViewModel(
         declaredScrapQty: Double,
         cutSampleQty: Double,
         holdInQuarantine: Boolean,
-        remark: String
+        remark: String,
+        unprocessedStdQty: Double = 0.0
     ) {
         if (!requireModuleAction("Production", 'W')) return
         val already = challan.okQty + challan.rejQty + challan.wpReturnQty
@@ -15001,7 +15012,8 @@ class ErpViewModel(
             processedQty = processedQty,
             unprocessedQty = unprocessedQty,
             declaredScrapQty = declaredScrapQty,
-            cutSampleQty = cutSampleQty
+            cutSampleQty = cutSampleQty,
+            unprocessedStdQty = unprocessedStdQty
         )
         if (!eval.ok) {
             showMessage(eval.errorMessage)
@@ -15033,7 +15045,8 @@ class ErpViewModel(
                 processedQty = processedQty,
                 unprocessedQty = unprocessedQty,
                 declaredScrapQty = declaredScrapQty,
-                cutSampleQty = cutSampleQty
+                cutSampleQty = cutSampleQty,
+                unprocessedStdQty = unprocessedStdQty
             )
             val baseLineText = StoreCatalog.serializeStoreLineItems(
                 listOf(
@@ -15048,7 +15061,7 @@ class ErpViewModel(
                         heatBatchNo = lotHeatNo.trim().ifBlank { challan.batchNo },
                         qty = eval.totalAccountedQty,
                         price = if (challan.materialPrice > 0.0) challan.materialPrice else (matchedItem?.price ?: 0.0),
-                        remark = "SCO ${whMeta.scoNo} | Proc:$processedQty Unproc:$unprocessedQty Scrap:$declaredScrapQty Sample:$cutSampleQty"
+                        remark = "SCO ${whMeta.scoNo} | Proc:$processedQty Unproc:$unprocessedQty Scrap:$declaredScrapQty Sample:$cutSampleQty Std:$unprocessedStdQty"
                     )
                 )
             )
@@ -15071,7 +15084,7 @@ class ErpViewModel(
                 rack = "GRN-SC",
                 heatBatchNo = lotHeatNo.trim().ifBlank { challan.batchNo },
                 qty = eval.totalAccountedQty,
-                returnQty = unprocessedQty,
+                returnQty = unprocessedQty + unprocessedStdQty,
                 acceptedQty = if (holdInQuarantine) 0.0 else processedQty,
                 rejectedQty = declaredScrapQty + cutSampleQty,
                 scrapQty = declaredScrapQty,
@@ -15083,7 +15096,7 @@ class ErpViewModel(
                 lineItemsText = lineItemsWithWh,
                 status = if (holdInQuarantine) "PENDING" else "COMPLETED",
                 remark = remark.trim().ifBlank {
-                    "GRN-SC 4-Bucket Offset for ${whMeta.scoNo} (Proc:$processedQty, Unproc:$unprocessedQty, Scrap:$declaredScrapQty, Sample:$cutSampleQty)"
+                    "GRN-SC 5-Bucket Offset for ${whMeta.scoNo} (Proc:$processedQty, Unproc:$unprocessedQty, Scrap:$declaredScrapQty, Sample:$cutSampleQty, Std:$unprocessedStdQty)"
                 }.take(480)
             )
             val storeRes = repository.saveDocument("store_transactions", null, { u, m -> grnRec.toCreateMap(u, m) }, emptyMap())
@@ -15092,7 +15105,7 @@ class ErpViewModel(
                 return@launch
             }
             val nextOk = challan.okQty + processedQty
-            val nextWp = challan.wpReturnQty + unprocessedQty
+            val nextWp = challan.wpReturnQty + unprocessedQty + unprocessedStdQty
             val nextRej = challan.rejQty + declaredScrapQty + cutSampleQty
             val nextPending = kotlin.math.max(0.0, kotlin.math.round((challan.challanQty - nextOk - nextWp - nextRej) * 1000.0) / 1000.0)
             val nextRemark = EnterpriseUpgradeEngine.mergeOutsourceScoMeta(
@@ -15104,6 +15117,7 @@ class ErpViewModel(
                     unprocessedQty = scoMeta.unprocessedQty + unprocessedQty,
                     declaredScrapQty = scoMeta.declaredScrapQty + declaredScrapQty,
                     cutSampleQty = scoMeta.cutSampleQty + cutSampleQty,
+                    unprocessedStdQty = scoMeta.unprocessedStdQty + unprocessedStdQty,
                     lotHeatNo = lotHeatNo.trim().ifBlank { scoMeta.lotHeatNo },
                     approvalState = if (nextPending <= 0.0) ApprovalStateValues.COMPLETED else appr.approvalState
                 )
@@ -15117,7 +15131,41 @@ class ErpViewModel(
                 "remark" to nextRemark
             )
             repository.updateFields("outsource_challans", challan.id, chUpdates)
-            showMessage("GRN-SC ${grnScNo.trim()} posted (${eval.totalAccountedQty} NOS across 4 buckets; Remaining DC: ${eval.remainingDcAfterOffset}).")
+            var iqcNote = ""
+            if (holdInQuarantine && processedQty > 0.0) {
+                val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+                val repNo = FinancialYearHelper.nextFyScopedDocNo("IQC", fy, allQcRecords.value.map { it.reportNo }, 3)
+                val iqcRec = QcRecord(
+                    reportNo = repNo,
+                    inspectionDate = effDate,
+                    prcNo = challan.prcNo,
+                    batchNo = challan.batchNo,
+                    heatNo = lotHeatNo.trim().ifBlank { challan.batchNo },
+                    productName = challan.productName,
+                    customerName = "SELF",
+                    partyName = challan.vendorName,
+                    refDocNo = grnScNo.trim(),
+                    processName = challan.processName,
+                    testCategory = "INWARD_QC",
+                    testMethod = "GRN-SC QUARANTINE IQC",
+                    standardSpec = "SUBCONTRACT DIMENSIONAL & HEAT CHECK",
+                    inspectedQty = processedQty,
+                    acceptedQty = 0.0,
+                    rejectedQty = 0.0,
+                    inspectorName = actor,
+                    result = "PENDING",
+                    qcModule = "INWARD_QC",
+                    subStatus = "INPROGRESS",
+                    remarks = "Quarantine Hold from ${grnScNo.trim()} (SCO ${whMeta.scoNo})"
+                )
+                val iqcRes = runCatching {
+                    repository.saveDocument("qc_records", null, { u, m -> iqcRec.toCreateMap(u, m) }, emptyMap())
+                }.getOrNull()
+                if (iqcRes?.isSuccess == true) {
+                    iqcNote = " + IQC $repNo queued"
+                }
+            }
+            showMessage("GRN-SC ${grnScNo.trim()} posted (${eval.totalAccountedQty} NOS across 5 buckets; Remaining DC: ${eval.remainingDcAfterOffset})$iqcNote.")
         }
     }
 
@@ -15317,6 +15365,92 @@ class ErpViewModel(
             saveGroup("qc_records", bundle.qcRecords) { u, m -> toCreateMap(u, m) }
             saveGroup("qa_compliance_records", bundle.qaRecords) { u, m -> toCreateMap(u, m) }
             showMessage("Loaded Dual Enterprise Demo Scenarios ($count records ensured across 10 collections).")
+        }
+    }
+
+    fun postInterUnitWarehouseTransfer(
+        itemName: String,
+        heatBatchNo: String,
+        salesOrderRef: String,
+        sourceBucket: com.example.data.WarehouseBucket,
+        destBucket: com.example.data.WarehouseBucket,
+        qty: Double,
+        destUnitLabel: String,
+        ackBy: String,
+        remark: String
+    ) {
+        if (!requireModuleAction("Store", 'W')) return
+        if (itemName.isBlank() || qty <= 0.0) {
+            showMessage("Select a stock item and enter Transfer Qty > 0.")
+            return
+        }
+        if (sourceBucket == destBucket && destUnitLabel.isBlank()) {
+            showMessage("Choose a different destination warehouse or unit.")
+            return
+        }
+        viewModelScope.launch {
+            val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+            val docNo = EnterpriseUpgradeEngine.buildNextMrOrMivDocNo("IUT", fy, allStoreTxns.value.map { it.docNo })
+            val matchedItem = items.value.firstOrNull { it.itemName.equals(itemName.trim(), ignoreCase = true) }
+            val actor = _session.value.member?.displayName?.ifBlank { "GVPL Store" } ?: "GVPL Store"
+            val unitText = destUnitLabel.trim().ifBlank { destBucket.shortLabel }.take(24)
+            val ackText = ackBy.trim().ifBlank { actor }.take(32)
+            val cleanHeat = heatBatchNo.trim().ifBlank { "GENERAL" }.take(60)
+            val cleanNote = remark.trim().ifBlank { "Inter-Unit Transfer ${sourceBucket.shortLabel} -> $unitText" }
+
+            val debitMeta = com.example.data.StoreWarehouseMeta(
+                warehouseBucket = sourceBucket,
+                salesOrderRef = salesOrderRef.trim(),
+                transferToUnit = unitText,
+                transferAckBy = ackText
+            )
+            val creditMeta = com.example.data.StoreWarehouseMeta(
+                warehouseBucket = destBucket,
+                salesOrderRef = salesOrderRef.trim(),
+                transferToUnit = unitText,
+                transferAckBy = ackText
+            )
+
+            val debitTxn = StoreTxnRecord(
+                txnType = "STOCK_ADJUSTMENT",
+                docNo = "$docNo-OUT",
+                txnDate = todayStr(),
+                itemName = itemName.trim(),
+                itemCategory = matchedItem?.itemType ?: "RAW_MATERIAL",
+                uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
+                location = sourceBucket.shortLabel.take(90),
+                heatBatchNo = cleanHeat,
+                qty = -qty,
+                lineItemsText = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta("", debitMeta),
+                status = "COMPLETED",
+                remark = "$cleanNote [OUT]".take(490)
+            )
+            val creditTxn = StoreTxnRecord(
+                txnType = "STOCK_ADJUSTMENT",
+                docNo = "$docNo-IN",
+                txnDate = todayStr(),
+                itemName = itemName.trim(),
+                itemCategory = matchedItem?.itemType ?: "RAW_MATERIAL",
+                uom = matchedItem?.uom?.ifBlank { "NOS" } ?: "NOS",
+                location = unitText.take(90),
+                heatBatchNo = cleanHeat,
+                qty = qty,
+                lineItemsText = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta("", creditMeta),
+                status = "COMPLETED",
+                remark = "$cleanNote [IN]".take(490)
+            )
+
+            val resOut = repository.saveDocument("store_transactions", null, { u, m -> debitTxn.toCreateMap(u, m) }, emptyMap())
+            if (resOut.isFailure) {
+                showMessage("Inter-Unit Transfer failed: ${resOut.exceptionOrNull()?.localizedMessage}")
+                return@launch
+            }
+            val resIn = repository.saveDocument("store_transactions", null, { u, m -> creditTxn.toCreateMap(u, m) }, emptyMap())
+            if (resIn.isFailure) {
+                showMessage("Transfer Out posted, but Transfer In failed: ${resIn.exceptionOrNull()?.localizedMessage}")
+                return@launch
+            }
+            showMessage("Inter-Unit Transfer $docNo posted ($qty ${creditTxn.uom}: ${sourceBucket.shortLabel} -> $unitText).")
         }
     }
 }

@@ -3,6 +3,7 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Database,
   Edit2,
   Factory,
@@ -220,6 +221,23 @@ export const ProductionView: React.FC = () => {
   const [qrReason, setQrReason] = useState('');
   const [qrRemark, setQrRemark] = useState('');
   const [qrSaving, setQrSaving] = useState(false);
+
+  // Wall-Kiosk Operator Clock-In & Live PRC Timer
+  const [kioskExpanded, setKioskExpanded] = useState(false);
+  const [kioskOperator, setKioskOperator] = useState('');
+  const [kioskSessionQty, setKioskSessionQty] = useState('1');
+  const [kioskRunning, setKioskRunning] = useState(false);
+  const [kioskStartMs, setKioskStartMs] = useState<number>(0);
+  const [kioskElapsedSec, setKioskElapsedSec] = useState<number>(0);
+  const [kioskStartClock, setKioskStartClock] = useState('');
+
+  useEffect(() => {
+    if (!kioskRunning || kioskStartMs <= 0) return;
+    const id = window.setInterval(() => {
+      setKioskElapsedSec(Math.max(0, Math.floor((Date.now() - kioskStartMs) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [kioskRunning, kioskStartMs]);
 
   useEffect(() => {
     if (!pendingPrcPrefill) return;
@@ -1505,6 +1523,170 @@ export const ProductionView: React.FC = () => {
               </div>
 
               <div className="p-4 space-y-3.5">
+                {/* Collapsible Wall-Kiosk Operator Clock-In & Live PRC Timer */}
+                <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setKioskExpanded((v) => !v)}
+                    className="w-full px-3 py-2 flex items-center justify-between gap-2 hover:bg-[var(--gvpl-header)] transition text-left"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Clock className={`w-4 h-4 ${kioskRunning ? 'text-emerald-600' : 'text-[var(--gvpl-accent)]'}`} />
+                      <span className="text-xs font-bold uppercase tracking-wider text-[var(--gvpl-text)]">
+                        Wall-Kiosk Operator Clock-In & Live Timer
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={`font-mono text-xs font-bold ${kioskRunning ? 'text-emerald-600' : 'text-[var(--gvpl-text-sec)]'}`}>
+                        {`${String(Math.floor(kioskElapsedSec / 60)).padStart(2, '0')}:${String(kioskElapsedSec % 60).padStart(2, '0')}`}
+                      </span>
+                      <StatusBadge label={kioskRunning ? 'RUNNING' : kioskExpanded ? 'HIDE' : 'OPEN'} />
+                    </div>
+                  </button>
+                  {kioskExpanded && (
+                    <div className="p-3 border-t border-[var(--gvpl-border)] bg-[var(--gvpl-card)] space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                        <SearchableSelect
+                          label="Kiosk Operator (Badge / Name)"
+                          value={kioskOperator}
+                          options={operatorOptions}
+                          onChange={(val) => {
+                            setKioskOperator(val);
+                            if (!qrOperator) setQrOperator(val);
+                          }}
+                          placeholder="Scan badge or select operator..."
+                          allowCustom
+                        />
+                        <Field
+                          label="Session OK Qty"
+                          value={kioskSessionQty}
+                          onChange={setKioskSessionQty}
+                          type="number"
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={kioskRunning || !prodRbac.canWriteProduction || !activeQrPrc}
+                            onClick={() => {
+                              const now = new Date();
+                              const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                              setKioskStartMs(Date.now());
+                              setKioskElapsedSec(0);
+                              setKioskStartClock(hhmm);
+                              setQrStartTime(hhmm);
+                              if (kioskOperator) setQrOperator(kioskOperator);
+                              setKioskRunning(true);
+                            }}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold bg-emerald-600 text-white disabled:opacity-40"
+                          >
+                            <PlayCircle className="w-3.5 h-3.5" /> Start Clock
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!kioskRunning || !prodRbac.canWriteProduction || !activeQrPrc || qrSaving}
+                            onClick={async () => {
+                              if (!activeQrPrc) return;
+                              const now = new Date();
+                              const endStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                              const startStr = kioskStartClock || qrStartTime || endStr;
+                              const elapsedMins = Math.max(1, Math.ceil(kioskElapsedSec / 60));
+                              setKioskRunning(false);
+                              setQrStartTime(startStr);
+                              setQrEndTime(endStr);
+                              if (kioskOperator) setQrOperator(kioskOperator);
+
+                              const sessQty = Number(kioskSessionQty) > 0 ? Number(kioskSessionQty) : 1;
+                              const stageUse = qrStage || activeQrPrc.currentStage || 'Cutting';
+                              const check = validateQrStageLog({
+                                prc: activeQrPrc,
+                                actionType: 'ADD_LOG',
+                                stageName: stageUse,
+                                nextStage: activeQrPrc.currentStage,
+                                acceptedQty: sessQty,
+                                rejectedQty: 0,
+                                logDate: qrLogDate,
+                              });
+                              if (!check.valid) {
+                                notify(check.error || 'Cannot log kiosk session on this PRC.', 'error');
+                                return;
+                              }
+                              setQrSaving(true);
+                              try {
+                                const counters = computeNextPrcCountersAfterStageLog({
+                                  prc: activeQrPrc,
+                                  actionType: 'ADD_LOG',
+                                  acceptedQty: sessQty,
+                                  rejectedQty: 0,
+                                  nextStage: activeQrPrc.currentStage,
+                                });
+                                const remarkEnc = mergeProcessLogMeta(`Kiosk Session (${elapsedMins}m)`, {
+                                  startTime: startStr,
+                                  endTime: endStr,
+                                  wipHeatLot: qrWipHeatLot.trim(),
+                                  consumedMatCost: 0,
+                                  unitCostRollup: 0,
+                                  selectedSerials: '',
+                                  mrNo: '',
+                                  mivNo: '',
+                                  qcDocNo: '',
+                                }).slice(0, 390);
+                                await saveRecord(
+                                  FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+                                  null,
+                                  {
+                                    prcId: activeQrPrc.id,
+                                    prcNo: activeQrPrc.prcNo,
+                                    productName: activeQrPrc.productName,
+                                    batchNo: activeQrPrc.batchNo || '',
+                                    stageName: stageUse,
+                                    processFrom: activeQrPrc.currentStage,
+                                    nextStage: activeQrPrc.currentStage,
+                                    actionType: 'ADD_LOG',
+                                    logDate: qrLogDate || todayIsoDate(),
+                                    acceptedQty: sessQty,
+                                    rejectedQty: 0,
+                                    pendingQty: counters.pendingAfter,
+                                    operatorName: kioskOperator || qrOperator || currentMember?.displayName || 'Operator',
+                                    machineName: qrMachine || '',
+                                    shiftName: qrShift,
+                                    reasonCode: '',
+                                    reasonText: '',
+                                    remark: remarkEnc,
+                                  },
+                                  'Production Kiosk',
+                                  `${activeQrPrc.prcNo} (${elapsedMins}m)`
+                                );
+                                await saveRecord(
+                                  FIRESTORE_COLLECTIONS.PRCS,
+                                  activeQrPrc.id,
+                                  {
+                                    ...activeQrPrc,
+                                    completedQty: counters.completedQty,
+                                    rejectedQty: counters.rejectedQty,
+                                    pendingQcQty: counters.pendingQcQty,
+                                    stageStockQty: counters.stageStockQty,
+                                    status: activeQrPrc.status === 'PLANNING' ? 'IN_PROGRESS' : activeQrPrc.status,
+                                  },
+                                  'Production',
+                                  activeQrPrc.prcNo
+                                );
+                                setKioskElapsedSec(0);
+                                setKioskStartMs(0);
+                                notify(`Logged Kiosk Session (${elapsedMins}m, Qty ${sessQty}) for ${activeQrPrc.prcNo}.`, 'success');
+                              } finally {
+                                setQrSaving(false);
+                              }
+                            }}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md text-xs font-semibold bg-[var(--gvpl-accent)] text-white disabled:opacity-40"
+                          >
+                            <PauseCircle className="w-3.5 h-3.5" /> Stop &amp; Log
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {activeQrPrc ? (
                   <div className="p-3 rounded-lg bg-[var(--gvpl-accent-soft)] border border-[var(--gvpl-accent)]/25 flex flex-wrap items-center justify-between gap-2">
                     <div>

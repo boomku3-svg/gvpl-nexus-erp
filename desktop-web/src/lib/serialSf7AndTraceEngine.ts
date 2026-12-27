@@ -285,20 +285,22 @@ export function evaluateGrnScOffset(params: {
   unprocessedQty: number;
   declaredScrapQty: number;
   cutSampleQty: number;
+  unprocessedStdQty?: number;
 }): GrnScOffsetEvaluation {
   const openDcBalance = Math.max(0, Number(params.sentQty || 0) - Number(params.alreadyReceivedQty || 0));
   const totalAccountedQty =
     Math.max(0, params.processedQty) +
     Math.max(0, params.unprocessedQty) +
     Math.max(0, params.declaredScrapQty) +
-    Math.max(0, params.cutSampleQty);
+    Math.max(0, params.cutSampleQty) +
+    Math.max(0, Number(params.unprocessedStdQty || 0));
   if (totalAccountedQty <= 0) {
     return {
       ok: false,
       totalAccountedQty,
       openDcBalance,
       remainingDcAfterOffset: openDcBalance,
-      errorMessage: 'Enter at least one quantity across Processed, Unprocessed, Declared Scrap, or Cut Sample.',
+      errorMessage: 'Enter at least one quantity across Processed, Unprocessed, Declared Scrap, Cut Sample, or Unprocessed Std Material.',
     };
   }
   if (totalAccountedQty > openDcBalance + 0.001) {
@@ -405,39 +407,66 @@ export interface SopMaterialDetailCard {
   urQty: number; // Unissued Remaining
   rsQty: number; // Reserved / Issued (MIV)
   unitCost: number;
+  rackBin: string;
+  pickedBy: string;
+  pickedAt: string;
 }
 
 export function buildSopMaterialCards(params: {
   prc: PrcRecord;
   items: ItemRecord[];
   storeTxns: StoreTxnRecord[];
-  bomMaterials: Array<{ componentName: string; requiredQty: number; uom: string; unitCost: number; requiredInProcess: string }>;
+  bomMaterials: Array<{
+    componentName: string;
+    requiredQty: number;
+    uom: string;
+    unitCost: number;
+    requiredInProcess: string;
+    rackBin?: string;
+    pickedBy?: string;
+    pickedAt?: string;
+  }>;
 }): SopMaterialDetailCard[] {
   const mult = Math.max(1, Number(params.prc.qty || 1));
   const issuedForPrc = new Map<string, number>();
-  params.storeTxns
-    .filter((t) => t.txnType === 'RM_ISSUE' && t.prcNo === params.prc.prcNo && (t.status === 'ISSUED' || t.status === 'COMPLETED'))
-    .forEach((t) => {
-      const k = t.itemName.trim().toLowerCase();
+  const binByItem = new Map<string, string>();
+  params.storeTxns.forEach((t) => {
+    const k = t.itemName.trim().toLowerCase();
+    if (!k) return;
+    if ((t.txnType === 'STORE_LOCATION' || t.txnType === 'GRN') && (t.rack || t.location)) {
+      const binLabel = [t.rack, t.location].filter((x) => Boolean(x && x.trim())).join(' • ').trim();
+      if (binLabel && (!binByItem.has(k) || t.txnType === 'STORE_LOCATION')) {
+        binByItem.set(k, binLabel);
+      }
+    }
+    if (t.txnType === 'RM_ISSUE' && t.prcNo === params.prc.prcNo && (t.status === 'ISSUED' || t.status === 'COMPLETED')) {
       issuedForPrc.set(k, (issuedForPrc.get(k) || 0) + Number(t.qty || 0));
-    });
-
-  return params.bomMaterials.map((m) => {
-    const it = params.items.find((i) => i.itemName.trim().toLowerCase() === m.componentName.trim().toLowerCase());
-    const roQty = Math.round(m.requiredQty * mult * 1000) / 1000;
-    const rsQty = Math.round((issuedForPrc.get(m.componentName.trim().toLowerCase()) || 0) * 1000) / 1000;
-    const urQty = Math.max(0, Math.round((roQty - rsQty) * 1000) / 1000);
-    return {
-      itemName: m.componentName,
-      stageUsed: m.requiredInProcess || 'Cutting',
-      uom: m.uom || it?.uom || 'NOS',
-      roQty,
-      soQty: Number(it?.stockQty || 0),
-      urQty,
-      rsQty,
-      unitCost: Number(m.unitCost || it?.price || 0),
-    };
+    }
   });
+
+  return params.bomMaterials
+    .map((m) => {
+      const key = m.componentName.trim().toLowerCase();
+      const it = params.items.find((i) => i.itemName.trim().toLowerCase() === key);
+      const roQty = Math.round(m.requiredQty * mult * 1000) / 1000;
+      const rsQty = Math.round((issuedForPrc.get(key) || 0) * 1000) / 1000;
+      const urQty = Math.max(0, Math.round((roQty - rsQty) * 1000) / 1000);
+      const rackBin = (m.rackBin || binByItem.get(key) || 'BIN-GEN').trim();
+      return {
+        itemName: m.componentName,
+        stageUsed: m.requiredInProcess || 'Cutting',
+        uom: m.uom || it?.uom || 'NOS',
+        roQty,
+        soQty: Number(it?.stockQty || 0),
+        urQty,
+        rsQty,
+        unitCost: Number(m.unitCost || it?.price || 0),
+        rackBin,
+        pickedBy: String(m.pickedBy || '').trim(),
+        pickedAt: String(m.pickedAt || '').trim(),
+      };
+    })
+    .sort((a, b) => a.rackBin.localeCompare(b.rackBin) || a.itemName.localeCompare(b.itemName));
 }
 
 // ---------------------------------------------------------------------------

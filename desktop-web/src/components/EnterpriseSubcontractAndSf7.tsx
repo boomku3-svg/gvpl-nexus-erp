@@ -70,6 +70,7 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
   const [unprocessedQty, setUnprocessedQty] = useState('0');
   const [declaredScrapQty, setDeclaredScrapQty] = useState('0');
   const [cutSampleQty, setCutSampleQty] = useState('0');
+  const [unprocessedStdQty, setUnprocessedStdQty] = useState('0');
   const [holdInQuarantine, setHoldInQuarantine] = useState(true);
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
@@ -94,6 +95,7 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
     setUnprocessedQty('0');
     setDeclaredScrapQty('0');
     setCutSampleQty('0');
+    setUnprocessedStdQty('0');
     setHoldInQuarantine(true);
     setRemark('');
     setErr(null);
@@ -107,6 +109,10 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
   const uQty = Math.max(0, Number(unprocessedQty) || 0);
   const dQty = Math.max(0, Number(declaredScrapQty) || 0);
   const cQty = Math.max(0, Number(cutSampleQty) || 0);
+  const stdQty = Math.max(0, Number(unprocessedStdQty) || 0);
+  const jobWorkAssessable = Math.round(pQty * Number(challan.rate || 0) * 100) / 100;
+  const jobWorkGstPct = Number(scoMeta.gstPercent || 18);
+  const jobWorkTotalWithGst = Math.round(jobWorkAssessable * (1 + jobWorkGstPct / 100) * 100) / 100;
 
   const evalRes = evaluateGrnScOffset({
     sentQty: Number(challan.challanQty || 0),
@@ -115,6 +121,7 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
     unprocessedQty: uQty,
     declaredScrapQty: dQty,
     cutSampleQty: cQty,
+    unprocessedStdQty: stdQty,
   });
 
   const handleSave = async () => {
@@ -158,6 +165,7 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
         unprocessedQty: uQty,
         declaredScrapQty: dQty,
         cutSampleQty: cQty,
+        unprocessedStdQty: stdQty,
       };
       const baseLineText = serializeStoreLineItems([
         {
@@ -171,7 +179,7 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
           location: holdInQuarantine ? 'IQC Hold Bay' : 'SFG Store',
           rack: 'GRN-SC',
           heatBatchNo: lotHeatNo.trim() || challan.batchNo,
-          remark: `SCO ${whMeta.scoNo} | Proc:${pQty} Unproc:${uQty} Scrap:${dQty} Sample:${cQty}`,
+          remark: `SCO ${whMeta.scoNo} | Proc:${pQty} Unproc:${uQty} Scrap:${dQty} Sample:${cQty} Std:${stdQty}`,
         },
       ]);
       const lineItemsWithWh = mergeStoreWarehouseMeta(baseLineText, whMeta);
@@ -196,7 +204,7 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
           rack: 'GRN-SC',
           heatBatchNo: lotHeatNo.trim() || challan.batchNo,
           qty: evalRes.totalAccountedQty,
-          returnQty: uQty,
+          returnQty: uQty + stdQty,
           acceptedQty: holdInQuarantine ? 0 : pQty,
           rejectedQty: dQty + cQty,
           missedQty: 0,
@@ -211,7 +219,7 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
           status: holdInQuarantine ? 'PENDING' : 'COMPLETED',
           remark: (
             remark.trim() ||
-            `GRN-SC 4-Bucket Offset for ${whMeta.scoNo} (Proc:${pQty}, Unproc:${uQty}, Scrap:${dQty}, Sample:${cQty})`
+            `GRN-SC 5-Bucket Offset for ${whMeta.scoNo} (Proc:${pQty}, Unproc:${uQty}, Scrap:${dQty}, Sample:${cQty}, Std:${stdQty})`
           ).slice(0, 480),
         },
         'Store GRN-SC',
@@ -219,7 +227,7 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
       );
 
       const nextOk = Number(challan.okQty || 0) + pQty;
-      const nextWpRet = Number(challan.wpReturnQty || 0) + uQty;
+      const nextWpRet = Number(challan.wpReturnQty || 0) + uQty + stdQty;
       const nextRej = Number(challan.rejQty || 0) + dQty + cQty;
       const nextPending = Math.max(0, Number((Number(challan.challanQty || 0) - nextOk - nextWpRet - nextRej).toFixed(3)));
       const nextScoRemark = mergeOutsourceScoMeta(stripOutsourceScoMeta(challan.remark), {
@@ -231,6 +239,7 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
         unprocessedQty: scoMeta.unprocessedQty + uQty,
         declaredScrapQty: scoMeta.declaredScrapQty + dQty,
         cutSampleQty: scoMeta.cutSampleQty + cQty,
+        unprocessedStdQty: (scoMeta.unprocessedStdQty || 0) + stdQty,
         lotHeatNo: lotHeatNo.trim() || scoMeta.lotHeatNo,
         approvalState: nextPending <= 0 ? 'COMPLETED' : appr.approvalState,
       });
@@ -251,13 +260,57 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
         challan.challanNo
       );
 
+      let iqcSuffix = '';
+      if (holdInQuarantine && pQty > 0) {
+        try {
+          const repNo = buildNextMrOrMivDocNo('IQC', financialYear, []);
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.QC_RECORDS,
+            null,
+            {
+              reportNo: repNo,
+              inspectionDate: inwardDate.trim() || todayIsoDate(),
+              prcNo: challan.prcNo,
+              batchNo: challan.batchNo || '',
+              heatNo: lotHeatNo.trim() || challan.batchNo || '',
+              productName: challan.productName,
+              customerName: 'SELF',
+              partyName: challan.vendorName,
+              refDocNo: grnScNo.trim(),
+              processName: challan.processName,
+              testCategory: 'INWARD_QC',
+              testMethod: 'GRN-SC QUARANTINE IQC',
+              standardSpec: 'SUBCONTRACT DIMENSIONAL & HEAT CHECK',
+              shellPressureBar: 0,
+              seatPressureBar: 0,
+              pneumaticPressureBar: 0,
+              holdTimeSec: 0,
+              inspectedQty: pQty,
+              acceptedQty: 0,
+              rejectedQty: 0,
+              samplingQty: 0,
+              inspectorName: actor,
+              result: 'PENDING',
+              qcModule: 'INWARD_QC',
+              subStatus: 'INPROGRESS',
+              remarks: `Quarantine Hold from ${grnScNo.trim()} (SCO ${whMeta.scoNo})`,
+            },
+            'Inward QC Quarantine',
+            repNo
+          );
+          iqcSuffix = ` + IQC ${repNo} queued`;
+        } catch {
+          // Non-fatal if caller has Production-only role without QC write access
+        }
+      }
+
       notify(
-        `GRN-SC ${grnScNo.trim()} posted (${evalRes.totalAccountedQty} NOS across 4 buckets; Remaining DC Bal: ${evalRes.remainingDcAfterOffset}).`,
+        `GRN-SC ${grnScNo.trim()} posted (${evalRes.totalAccountedQty} NOS across 5 buckets; Remaining DC Bal: ${evalRes.remainingDcAfterOffset})${iqcSuffix}.`,
         'success'
       );
       onClose();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to post GRN-SC 4-bucket offset.');
+      setErr(e instanceof Error ? e.message : 'Failed to post GRN-SC 5-bucket offset.');
     } finally {
       setSaving(false);
     }
@@ -320,12 +373,12 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
 
       <div className="p-3 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] space-y-2">
         <div className="text-xs font-bold text-[var(--gvpl-text)] flex items-center justify-between">
-          <span>4-Bucket Subcontract Conversion Accounting</span>
+          <span>5-Bucket Subcontract Conversion Accounting</span>
           <span className="font-mono text-[11px] text-[var(--gvpl-accent)]">
             Accounted: {evalRes.totalAccountedQty} / {evalRes.openDcBalance} NOS
           </span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
           <Field
             label="Processed OK (SFG/IQC)"
             value={processedQty}
@@ -354,6 +407,17 @@ export const GrnScOffsetModal: React.FC<GrnScOffsetModalProps> = ({ challan, onC
             type="number"
             mono
           />
+          <Field
+            label="Unproc. Std Material"
+            value={unprocessedStdQty}
+            onChange={setUnprocessedStdQty}
+            type="number"
+            mono
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--gvpl-border)] text-[11px] font-mono">
+          <span>SAC: <strong>{scoMeta.sacCode || '998821'}</strong> • Job Rate: <strong>INR {Number(challan.rate || 0).toFixed(2)}</strong></span>
+          <span>Assessable: <strong>INR {jobWorkAssessable.toLocaleString('en-IN')}</strong> • GST {jobWorkGstPct}% Total: <strong>INR {jobWorkTotalWithGst.toLocaleString('en-IN')}</strong></span>
         </div>
       </div>
 
@@ -461,12 +525,21 @@ export const Sf7BatchHeatmapModal: React.FC<Sf7BatchHeatmapModalProps> = ({
     return { allowed: blockers.length === 0, blockers };
   }, [selectedSerials, targetBitIndex, allSalesDocs, allQcRecords, qaComplianceRecords]);
 
+  const estimatedUnitCost = useMemo(() => {
+    if (!prc || Number(prc.qty || 0) <= 0) return 0;
+    return Math.round((Number(prc.orderValue || 0) / Math.max(1, Number(prc.qty || 1))) * 100) / 100;
+  }, [prc]);
+
   if (!open || !prc) return null;
 
-  const toggleAll = (mode: 'ALL' | 'PENDING' | 'NONE') => {
+  const toggleAll = (mode: 'ALL' | 'PENDING' | 'SELF_CERTIFIED' | 'NONE') => {
     if (mode === 'NONE') setSelectedIds([]);
     else if (mode === 'ALL') setSelectedIds(serials.map((s) => s.id));
-    else setSelectedIds(serials.filter((s) => s.finalResult !== 'PASS').map((s) => s.id));
+    else if (mode === 'SELF_CERTIFIED') {
+      setSelectedIds(
+        serials.filter((s) => s.finalResult === 'PASS' && inferSf7FromSerial(s).sfCode === '1111111').map((s) => s.id)
+      );
+    } else setSelectedIds(serials.filter((s) => s.finalResult !== 'PASS').map((s) => s.id));
   };
 
   const toggleId = (id: string) => {
@@ -652,12 +725,20 @@ export const Sf7BatchHeatmapModal: React.FC<Sf7BatchHeatmapModalProps> = ({
             <Layers className="w-4 h-4 text-[var(--gvpl-accent)]" />
             <span>Serial Progression Heatmap ({selectedSerials.length}/{serials.length} selected)</span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {estimatedUnitCost > 0 && (
+              <span className="px-2 py-1 rounded text-[11px] font-mono font-bold bg-[var(--gvpl-header)] border border-[var(--gvpl-border)]">
+                Unit Cost Rollup: INR {estimatedUnitCost.toFixed(2)} / PC
+              </span>
+            )}
             <button type="button" onClick={() => toggleAll('ALL')} className="px-2.5 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)]">
               Select All
             </button>
             <button type="button" onClick={() => toggleAll('PENDING')} className="px-2.5 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)]">
               Select Pending
+            </button>
+            <button type="button" onClick={() => toggleAll('SELF_CERTIFIED')} className="px-2.5 py-1 rounded text-[11px] font-semibold border border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+              Self-Certified
             </button>
             <button type="button" onClick={() => toggleAll('NONE')} className="px-2.5 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)]">
               Clear

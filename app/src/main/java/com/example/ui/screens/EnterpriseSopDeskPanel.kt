@@ -96,7 +96,8 @@ fun EnterpriseSopDeskSplitDialog(
         remarkEncoded: String
     ) -> Unit,
     onChallanSubmit: (OutsourceChallanRecord) -> Unit,
-    onJumpToMivIssue: (prc: PrcRecord, itemName: String, qty: Double) -> Unit
+    onJumpToMivIssue: (prc: PrcRecord, itemName: String, qty: Double) -> Unit,
+    onToggleMaterialPicked: (List<ProductionCatalog.PrcRequiredMaterialLine>) -> Unit = {}
 ) {
     BackHandler { onDismiss() }
     val t = LocalGvplTheme.current
@@ -123,14 +124,19 @@ fun EnterpriseSopDeskSplitDialog(
         wb.bomMaterials
     }
 
-    val materialCards = remember(prc, itemsList, storeTxns, bomMaterials) {
+    val basePrcMaterials = remember(prc, itemsList, bomDefinitions) {
+        ProductionCatalog.buildDefaultPrcMaterials(prc, itemsList, bomDefinitions)
+    }
+    val materialCards = remember(prc, itemsList, storeTxns, bomMaterials, basePrcMaterials) {
         SerialSf7AndTraceEngine.buildSopMaterialCards(
             prc = prc,
             items = itemsList,
             storeTxns = storeTxns,
-            bomMaterials = bomMaterials
+            bomMaterials = bomMaterials,
+            prcMaterials = basePrcMaterials
         )
     }
+    val pickedCount = remember(materialCards) { materialCards.count { it.pickedBy.isNotBlank() } }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -238,12 +244,22 @@ fun EnterpriseSopDeskSplitDialog(
                     item {
                         HorizontalDivider(color = t.border)
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            "2. Required BOM Material Cards (${materialCards.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = t.textPrimary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "2. Bin-Sorted Material Picking (${materialCards.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = t.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (materialCards.isNotEmpty()) {
+                                StatusBadge("Picked $pickedCount/${materialCards.size}", if (pickedCount == materialCards.size) BadgeTone.SUCCESS else BadgeTone.INFO)
+                            }
+                        }
                     }
 
                     if (materialCards.isEmpty()) {
@@ -255,7 +271,8 @@ fun EnterpriseSopDeskSplitDialog(
                             )
                         }
                     } else {
-                        items(materialCards, key = { "mat_${it.itemName}_${it.stageUsed}" }) { card ->
+                        items(materialCards, key = { "mat_${it.rackBin}_${it.itemName}_${it.stageUsed}" }) { card ->
+                            val isPicked = card.pickedBy.isNotBlank()
                             GvplCard(contentPadding = PaddingValues(12.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -264,7 +281,18 @@ fun EnterpriseSopDeskSplitDialog(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(card.itemName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        Text("Stage: ${card.stageUsed} • UOM: ${card.uom}", style = MaterialTheme.typography.labelSmall, color = t.textSecondary)
+                                        Text(
+                                            "Bin: ${card.rackBin} • Stage: ${card.stageUsed} • ${card.uom}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = t.textSecondary
+                                        )
+                                        if (isPicked) {
+                                            Text(
+                                                "Picked by ${card.pickedBy} (${card.pickedAt})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ForestGreen
+                                            )
+                                        }
                                     }
                                     StatusBadge(
                                         if (card.urQty > 0.001) "UR ${ErpFormatters.qty(card.urQty)}" else "ISSUED",
@@ -278,13 +306,32 @@ fun EnterpriseSopDeskSplitDialog(
                                     MetricPill("UR", ErpFormatters.qty(card.urQty), WarmAmber, Modifier.weight(1f))
                                     MetricPill("RS", ErpFormatters.qty(card.rsQty), t.textSecondary, Modifier.weight(1f))
                                 }
-                                if (canWrite && card.urQty > 0.001) {
+                                if (canWrite) {
                                     Spacer(Modifier.height(8.dp))
-                                    Button(
-                                        onClick = { onJumpToMivIssue(prc, card.itemName, card.urQty) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue),
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                    ) { Text("Issue via MIV (${ErpFormatters.qty(card.urQty)} ${card.uom})") }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val updated = basePrcMaterials.map { line ->
+                                                    if (line.itemName.trim().equals(card.itemName.trim(), ignoreCase = true)) {
+                                                        line.copy(
+                                                            rackBin = line.rackBin.ifBlank { card.rackBin },
+                                                            pickedBy = if (isPicked) "" else "Floor Picker",
+                                                            pickedAt = if (isPicked) "" else today
+                                                        )
+                                                    } else line
+                                                }
+                                                onToggleMaterialPicked(updated)
+                                            },
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sop_pick_${card.itemName.take(12)}")
+                                        ) { Text(if (isPicked) "Picked" else "Mark Picked") }
+                                        if (card.urQty > 0.001) {
+                                            Button(
+                                                onClick = { onJumpToMivIssue(prc, card.itemName, card.urQty) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = GvplRoyalBlue),
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("sop_miv_${card.itemName.take(12)}")
+                                            ) { Text("MIV (${ErpFormatters.qty(card.urQty)})") }
+                                        }
+                                    }
                                 }
                             }
                         }

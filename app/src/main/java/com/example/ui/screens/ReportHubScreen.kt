@@ -59,11 +59,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.BoxWithConstraints
 import com.example.data.EnterpriseEngines
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.FinancialYearHelper
 import com.example.data.GvplMaintenanceCatalog
 import com.example.data.GvplReportEngine
 import com.example.data.GvplUserCatalog
+import com.example.data.Phase3Engines
 import com.example.data.ProductionCatalog
 import com.example.data.ReportDataset
 import com.example.data.ReportFilterState
@@ -72,6 +75,7 @@ import com.example.services.EnterprisePrintDossiers
 import com.example.services.PrintAndExportService
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
@@ -205,6 +209,9 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
 
     var hubMode by remember { mutableStateOf("REGISTERS") } // REGISTERS | COSTING | TRACE360
     var traceQuery by remember { mutableStateOf("") }
+    var traceUnitFilter by remember { mutableStateOf("ALL") }
+    var traceItemFilter by remember { mutableStateOf("") }
+    var traceSerialFilter by remember { mutableStateOf("") }
     val traceDossier = remember(
         traceQuery, salesDocs, purchaseDocs, storeTxns, prcs, processLogs,
         outsourceChallans, qcRecords, qaComplianceRecords, allValveSerials,
@@ -509,6 +516,27 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
         return
     }
 
+    val traceItemOptions = remember(items) {
+        items.map {
+            SearchableOption(
+                value = it.itemName,
+                label = it.itemName,
+                sublabel = "${it.itemCode.ifBlank { it.itemType }} | Stock: ${ErpFormatters.qty(it.stockQty)} ${it.uom}"
+            )
+        }
+    }
+    val traceSerialOptions = remember(allValveSerials, traceItemFilter) {
+        allValveSerials
+            .filter { traceItemFilter.isBlank() || it.productName.equals(traceItemFilter.trim(), true) }
+            .map {
+                SearchableOption(
+                    value = it.serialNo,
+                    label = it.serialNo,
+                    sublabel = "${it.productName} | ${it.prcNo.ifBlank { "-" }} | Heat: ${it.bodyHeatNo.ifBlank { "-" }}"
+                )
+            }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
@@ -541,7 +569,48 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                             label = "Serial, Heat No., SO, PRC, GRN, or Invoice No.",
                             modifier = Modifier.fillMaxWidth().testTag("trace360_query_input")
                         )
-                        Text(traceDossier.headline, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            ErpDropdownField(
+                                label = "Unit",
+                                selectedValue = traceUnitFilter,
+                                options = listOf("ALL", "UNIT_1 (Shapar)", "UNIT_2 (Veraval)"),
+                                onSelect = { traceUnitFilter = it },
+                                modifier = Modifier.weight(1f).testTag("trace360_unit_picker")
+                            )
+                            ErpSearchableDropdownField(
+                                label = "Item Quick-Pick",
+                                selectedValue = traceItemFilter,
+                                options = traceItemOptions,
+                                onSelect = { chosen ->
+                                    traceItemFilter = chosen
+                                    if (chosen.isNotBlank()) {
+                                        val linkedSerial = allValveSerials.firstOrNull { it.productName.equals(chosen.trim(), true) }
+                                        val linkedPrc = prcs.firstOrNull { it.productName.equals(chosen.trim(), true) }
+                                        when {
+                                            linkedSerial != null -> {
+                                                traceSerialFilter = linkedSerial.serialNo
+                                                traceQuery = linkedSerial.serialNo
+                                            }
+                                            linkedPrc != null -> traceQuery = linkedPrc.prcNo
+                                            else -> traceQuery = chosen
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "trace360_item_picker"
+                            )
+                        }
+                        ErpSearchableDropdownField(
+                            label = "Valve Serial No. Quick-Pick",
+                            selectedValue = traceSerialFilter,
+                            options = traceSerialOptions,
+                            onSelect = { chosen ->
+                                traceSerialFilter = chosen
+                                if (chosen.isNotBlank()) traceQuery = chosen
+                            },
+                            testTag = "trace360_serial_picker"
+                        )
+                        Text("${traceDossier.headline} (Scope: $traceUnitFilter)", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                         Button(
                             enabled = traceDossier.matchedType != "NONE",
                             onClick = {
@@ -558,80 +627,122 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
             }
             if (traceDossier.matchedType != "NONE") {
                 item {
-                    GvplCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("1. Sales Order & Customer", fontWeight = FontWeight.Bold, color = t.accentPrimary)
-                            Text("IBR Order: ${if (traceDossier.salesSection.isIbr) "YES" else "NO"}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
-                            if (traceDossier.salesSection.salesOrders.isEmpty()) {
-                                Text("No linked Sales Orders.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
-                            } else {
+                    val panel1: @Composable () -> Unit = {
+                        GvplCard(contentPadding = PaddingValues(12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Panel 1: Invoice & Customer", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                                    StatusBadge(if (traceDossier.salesSection.isIbr) "IBR" else "STD", BadgeTone.INFO)
+                                }
+                                Text("Customers: ${traceDossier.salesSection.customers.joinToString().ifBlank { "-" }}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
                                 traceDossier.salesSection.salesOrders.forEach { so ->
                                     Text("${so.docNo} | ${so.customerName} | ${so.docDate} | ${so.status}", style = MaterialTheme.typography.bodySmall)
                                 }
-                            }
-                        }
-                    }
-                }
-                item {
-                    GvplCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("2. Procurement, GRN, Heat & IBR MTC", fontWeight = FontWeight.Bold, color = t.accentPrimary)
-                            Text("Heats: ${traceDossier.procurementAndRawSection.heatNumbers.joinToString().ifBlank { "-" }}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
-                            traceDossier.procurementAndRawSection.purchaseDocs.forEach { po ->
-                                Text("${po.docNo} (${po.docType}) | ${po.partyName}", style = MaterialTheme.typography.bodySmall)
-                            }
-                            traceDossier.procurementAndRawSection.storeTxns.forEach { tx ->
-                                Text("${tx.docNo} (${tx.txnType}) | ${tx.itemName} | ${ErpFormatters.qty(tx.qty)} ${tx.uom}", style = MaterialTheme.typography.bodySmall)
-                            }
-                            traceDossier.procurementAndRawSection.ibrMtcs.forEach { m ->
-                                Text("MTC ${m.no} | Heat: ${m.heatNo}", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-                }
-                item {
-                    GvplCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("3. Subcontracting DCs (${traceDossier.subcontractSection.dcCount})", fontWeight = FontWeight.Bold, color = t.accentPrimary)
-                            if (traceDossier.subcontractSection.challans.isEmpty()) {
-                                Text("No linked Subcontract Challans.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
-                            } else {
-                                traceDossier.subcontractSection.challans.forEach { ch ->
-                                    Text("${ch.challanNo} | ${ch.vendorName} | ${ch.processName} | ${ch.status}", style = MaterialTheme.typography.bodySmall)
+                                traceDossier.fgAndDispatchSection.invoices.forEach { v ->
+                                    Text("Inv ${v.voucherNo} | ${v.partyName} | ${ErpFormatters.inr(v.netAmount)}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (traceDossier.salesSection.salesOrders.isEmpty() && traceDossier.fgAndDispatchSection.invoices.isEmpty()) {
+                                    Text("No linked Sales Orders or Invoices.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
                                 }
                             }
                         }
                     }
-                }
-                item {
-                    GvplCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("4. Manufacturing, PRC, QC & TPI", fontWeight = FontWeight.Bold, color = t.accentPrimary)
-                            traceDossier.manufacturingAndQaSection.prcs.forEach { p ->
-                                Text("${p.prcNo} | ${p.productName} | Qty: ${ErpFormatters.qty(p.qty)} | ${p.status}", style = MaterialTheme.typography.bodySmall)
-                            }
-                            traceDossier.manufacturingAndQaSection.qcRecords.forEach { q ->
-                                Text("${q.reportNo} (${q.testCategory}) | ${q.result}", style = MaterialTheme.typography.bodySmall)
-                            }
-                            traceDossier.manufacturingAndQaSection.tpiRecords.forEach { r ->
-                                Text("${r.docNo} (${r.recordType}) | ${r.status}", style = MaterialTheme.typography.bodySmall)
+                    val panel2: @Composable () -> Unit = {
+                        GvplCard(contentPadding = PaddingValues(12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Panel 2: BOM, Heat/MTC & DCs", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                                    StatusBadge("DCs: ${traceDossier.subcontractSection.dcCount}", BadgeTone.INFO)
+                                }
+                                Text("Heats: ${traceDossier.procurementAndRawSection.heatNumbers.joinToString().ifBlank { "-" }}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                                bomDefinitions
+                                    .filter { b -> traceDossier.manufacturingAndQaSection.prcs.any { it.productName.equals(b.parentItemName, true) } }
+                                    .take(2)
+                                    .forEach { b ->
+                                        val bLines = Phase3Engines.parseBomLines(b.bomLinesJson)
+                                        Text("BOM ${b.parentItemName} (${bLines.size} parts)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                traceDossier.procurementAndRawSection.purchaseDocs.forEach { po ->
+                                    Text("${po.docNo} (${po.docType}) | ${po.partyName}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                traceDossier.procurementAndRawSection.storeTxns.forEach { tx ->
+                                    Text("${tx.docNo} (${tx.txnType}) | ${tx.itemName} | ${ErpFormatters.qty(tx.qty)} ${tx.uom}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                traceDossier.procurementAndRawSection.ibrMtcs.forEach { m ->
+                                    Text("MTC ${m.no} | Heat: ${m.heatNo}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                traceDossier.subcontractSection.challans.forEach { ch ->
+                                    Text("DC ${ch.challanNo} | ${ch.vendorName} | ${ch.processName} (${ch.status})", style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
                     }
-                }
-                item {
-                    GvplCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("5. FG Serials, Dispatch & Invoices", fontWeight = FontWeight.Bold, color = t.accentPrimary)
-                            Text("Serials: ${traceDossier.fgAndDispatchSection.serials.size} | Dispatches: ${traceDossier.fgAndDispatchSection.dispatches.size} | Invoices: ${traceDossier.fgAndDispatchSection.invoices.size}", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
-                            traceDossier.fgAndDispatchSection.serials.forEach { s ->
-                                Text("${s.serialNo} | Hydro: ${s.hydroResult} | Final: ${s.finalResult}", style = MaterialTheme.typography.bodySmall)
+                    val panel3: @Composable () -> Unit = {
+                        GvplCard(contentPadding = PaddingValues(12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Panel 3: Prod, Kiosk & QC/NCR", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                                    StatusBadge("PRCs: ${traceDossier.manufacturingAndQaSection.prcs.size}", BadgeTone.INFO)
+                                }
+                                traceDossier.manufacturingAndQaSection.prcs.forEach { p ->
+                                    Text("${p.prcNo} | ${p.productName} | Qty: ${ErpFormatters.qty(p.qty)} | ${p.status}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                traceDossier.manufacturingAndQaSection.processLogs.forEach { log ->
+                                    val pMeta = EnterpriseUpgradeEngine.parseProcessLogMeta(log.remark)
+                                    val clockStr = if (pMeta.startTime.isNotBlank() || pMeta.endTime.isNotBlank()) " (${pMeta.startTime}->${pMeta.endTime})" else ""
+                                    Text("${log.prcNo} | ${log.stageName} | ${log.operatorName}$clockStr | OK ${ErpFormatters.qty(log.acceptedQty)}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                traceDossier.manufacturingAndQaSection.qcRecords.forEach { q ->
+                                    val cmm = EnterpriseUpgradeEngine.parseCmmCheckMeta(q.detailsJson)
+                                    val ncr = if (cmm.defectDisposition != "NONE") " | NCR: ${cmm.defectDisposition}" else ""
+                                    Text("${q.reportNo} (${q.testCategory}) | ${q.result} | ${cmm.testBenchStation}$ncr", style = MaterialTheme.typography.bodySmall)
+                                }
+                                traceDossier.manufacturingAndQaSection.tpiRecords.forEach { r ->
+                                    Text("${r.docNo} (${r.recordType}) | ${r.status}", style = MaterialTheme.typography.bodySmall)
+                                }
                             }
-                            traceDossier.fgAndDispatchSection.dispatches.forEach { d ->
-                                Text("${d.dispatchNo} | ${d.customerName}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    val panel4: @Composable () -> Unit = {
+                        GvplCard(contentPadding = PaddingValues(12.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Panel 4: FG & SF-7 (1111111)", fontWeight = FontWeight.Bold, color = t.accentPrimary)
+                                    StatusBadge("Serials: ${traceDossier.fgAndDispatchSection.serials.size}", BadgeTone.SUCCESS)
+                                }
+                                traceDossier.fgAndDispatchSection.serials.forEach { s ->
+                                    val sf7 = EnterpriseUpgradeEngine.inferSf7FromSerial(s)
+                                    val done = SerialSf7AndTraceEngine.completedStagesFromSfCode(sf7.sfCode)
+                                    Text("${s.serialNo} | ${sf7.sfCode} ($done/7) | WH: ${sf7.warehouse} | Hydro: ${s.hydroResult}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                traceDossier.fgAndDispatchSection.dispatches.forEach { d ->
+                                    Text("${d.recordType.ifBlank { "DISP" }} ${d.dispatchNo} | ${d.customerName} | Qty ${ErpFormatters.qty(d.totalQty)} (${d.status})", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (traceDossier.fgAndDispatchSection.serials.isEmpty() && traceDossier.fgAndDispatchSection.dispatches.isEmpty()) {
+                                    Text("No FG Serials or Dispatches linked yet.", style = MaterialTheme.typography.bodySmall, color = t.textMeta)
+                                }
                             }
-                            traceDossier.fgAndDispatchSection.invoices.forEach { v ->
-                                Text("${v.voucherNo} | ${ErpFormatters.inr(v.netAmount)}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        if (maxWidth >= 600.dp) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Box(Modifier.weight(1f)) { panel1() }
+                                    Box(Modifier.weight(1f)) { panel2() }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Box(Modifier.weight(1f)) { panel3() }
+                                    Box(Modifier.weight(1f)) { panel4() }
+                                }
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                panel1()
+                                panel2()
+                                panel3()
+                                panel4()
                             }
                         }
                     }

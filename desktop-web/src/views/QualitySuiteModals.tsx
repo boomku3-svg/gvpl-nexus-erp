@@ -29,6 +29,11 @@ import {
 import { AdminOverrideModal, InwardMtcCompliancePanel } from '../components/ValveLifecyclePanels';
 import { evaluateInwardMtcGate, type ComplianceGateResult } from '../lib/valveLifecycleEngine';
 import {
+  DEFAULT_CMM_CHECK_META,
+  parseCmmCheckMeta,
+  type CmmDimensionalCheckMeta,
+} from '../lib/enterpriseUpgradeEngine';
+import {
   validateCompleteQcChallan,
   validateExactQtyBreakdown,
   validateGaugeStockRecord,
@@ -183,6 +188,82 @@ const ParameterRowsEditor: React.FC<{
   );
 };
 
+const CmmDimensionalAndNcrPanel: React.FC<{
+  title: string;
+  meta: CmmDimensionalCheckMeta;
+  hasRejections: boolean;
+  showBenchAndGauge?: boolean;
+  onChange: (next: CmmDimensionalCheckMeta) => void;
+}> = ({ title, meta, hasRejections, showBenchAndGauge = true, onChange }) => {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className={`rounded-lg border overflow-hidden ${meta.tolerancePass ? 'border-[var(--gvpl-border)]' : 'border-rose-500/50'}`}>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full px-3 py-2 bg-[var(--gvpl-header)] flex items-center justify-between gap-2 text-left text-xs"
+      >
+        <div>
+          <span className="font-bold text-[var(--gvpl-text)]">{title}</span>
+          <span className={`ml-2 font-mono text-[11px] ${meta.tolerancePass ? 'text-emerald-600' : 'text-rose-600'}`}>
+            {meta.tolerancePass ? 'TOLERANCE PASS' : 'TOLERANCE FAIL'}
+            {meta.defectDisposition !== 'NONE' ? ` • NCR: ${meta.defectDisposition}` : ''}
+          </span>
+        </div>
+        <span className="text-[11px] font-bold text-[var(--gvpl-accent)]">{expanded ? 'HIDE' : 'OPEN'}</span>
+      </button>
+      {expanded && (
+        <div className="p-3 bg-[var(--gvpl-card)] border-t border-[var(--gvpl-border)] space-y-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <Field label="Flange OD (mm)" value={meta.flangeOdMm} onChange={(v) => onChange({ ...meta, flangeOdMm: v })} />
+            <Field label="PCD (mm)" value={meta.pcdMm} onChange={(v) => onChange({ ...meta, pcdMm: v })} />
+            <Field label="Bore ID (mm)" value={meta.boreIdMm} onChange={(v) => onChange({ ...meta, boreIdMm: v })} />
+            <Field label="Face-to-Face (mm)" value={meta.faceToFaceMm} onChange={(v) => onChange({ ...meta, faceToFaceMm: v })} />
+            <Field label="Surface Ra (um)" value={meta.surfaceFinishRa} onChange={(v) => onChange({ ...meta, surfaceFinishRa: v })} />
+          </div>
+          {showBenchAndGauge && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <SelectField
+                label="Test Bench Station"
+                value={meta.testBenchStation}
+                options={['Station-1 (API 598)', 'Station-2 (Hydro/Pneumatic)', 'CMM-Bridge-01', 'Custom Bench']}
+                onChange={(v) => onChange({ ...meta, testBenchStation: v })}
+              />
+              <SelectField
+                label="Gauge Cal Status"
+                value={meta.gaugeCalStatus}
+                options={['VALID', 'DUE_SOON', 'CALIBRATION_HOLD']}
+                onChange={(v) => onChange({ ...meta, gaugeCalStatus: v })}
+              />
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={meta.tolerancePass}
+                onChange={(e) => onChange({ ...meta, tolerancePass: e.target.checked })}
+                className="w-4 h-4 accent-[var(--gvpl-accent)]"
+              />
+              CMM Dimensional Tolerance PASS
+            </label>
+            {(hasRejections || !meta.tolerancePass || meta.defectDisposition !== 'NONE') && (
+              <div className="w-56">
+                <SelectField
+                  label="Defect / NCR Disposition"
+                  value={meta.defectDisposition}
+                  options={['NONE', 'REWORK', 'SCRAP', 'USE_AS_IS']}
+                  onChange={(v) => onChange({ ...meta, defectDisposition: v as CmmDimensionalCheckMeta['defectDisposition'] })}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 // ---------------- 1. INWARD QC INSPECT MODAL ----------------
 export const InwardQcInspectModal: React.FC<{
   grn: StoreTxnRecord | null;
@@ -203,6 +284,7 @@ export const InwardQcInspectModal: React.FC<{
     parameters: QcParameterRow[];
     reportImageThumb: string;
     lifecycleDetails?: Partial<QualityDetails>;
+    cmmMeta?: CmmDimensionalCheckMeta;
   }) => Promise<void>;
   gaugeOptions: SearchableOption[];
 }> = ({ grn, existingQc = null, isAdmin = false, reportNo, onClose, onSave, gaugeOptions }) => {
@@ -216,6 +298,7 @@ export const InwardQcInspectModal: React.FC<{
   const [params, setParams] = useState<QcParameterRow[]>([emptyQcParameterRow()]);
   const [thumb, setThumb] = useState(existingQc?.reportImageThumb || '');
   const [lifecycleDetails, setLifecycleDetails] = useState<QualityDetails>({});
+  const [cmmMeta, setCmmMeta] = useState<CmmDimensionalCheckMeta>(DEFAULT_CMM_CHECK_META);
   const [mtcGate, setMtcGate] = useState<ComplianceGateResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -237,6 +320,7 @@ export const InwardQcInspectModal: React.FC<{
     setRemark(existingQc?.remarks ?? grn.remark ?? '');
     setParams(det?.parameters && det.parameters.length > 0 ? det.parameters : [emptyQcParameterRow()]);
     setLifecycleDetails(det || {});
+    setCmmMeta(existingQc ? parseCmmCheckMeta(existingQc.detailsJson) : { ...DEFAULT_CMM_CHECK_META });
     setMtcGate(null);
     setThumb(existingQc?.reportImageThumb || '');
     setErr(null);
@@ -322,6 +406,7 @@ export const InwardQcInspectModal: React.FC<{
                   parameters: params.filter((p) => p.parameter.trim() || p.reading.trim()),
                   reportImageThumb: thumb,
                   lifecycleDetails,
+                  cmmMeta,
                 });
                 onClose();
               } catch (e) {
@@ -405,6 +490,13 @@ export const InwardQcInspectModal: React.FC<{
         details={lifecycleDetails}
         onChange={(patch) => setLifecycleDetails((prev) => ({ ...prev, ...patch }))}
       />
+      <CmmDimensionalAndNcrPanel
+        title="Incoming Dimensional Check & NCR Disposition"
+        meta={cmmMeta}
+        hasRejections={(Number(rejQty) || 0) > 0}
+        showBenchAndGauge={false}
+        onChange={setCmmMeta}
+      />
       <TextAreaField label="Inward QC Remarks" value={remark} onChange={setRemark} rows={2} />
       <AdminOverrideModal
         open={Boolean(mtcGate)}
@@ -432,6 +524,7 @@ export const InwardQcInspectModal: React.FC<{
               parameters: params.filter((p) => p.parameter.trim() || p.reading.trim()),
               reportImageThumb: thumb,
               lifecycleDetails: { ...lifecycleDetails, adminOverrideReason: reason },
+              cmmMeta,
             });
             onClose();
           } catch (e) {
@@ -1512,12 +1605,13 @@ export const FinalInspectionCompleteModal: React.FC<{
   lot: QcRecord | null;
   isAdmin?: boolean;
   onClose: () => void;
-  onComplete: (lot: QcRecord, okQty: number, rejQty: number, remarks: string, adminOverride?: boolean) => Promise<void>;
+  onComplete: (lot: QcRecord, okQty: number, rejQty: number, remarks: string, adminOverride?: boolean, cmmMeta?: CmmDimensionalCheckMeta) => Promise<void>;
 }> = ({ lot, isAdmin = false, onClose, onComplete }) => {
   const isCompleted = String(lot?.subStatus || '').toUpperCase() === 'COMPLETED';
   const [okQty, setOkQty] = useState(String(isCompleted ? lot?.acceptedQty ?? 0 : lot?.inspectedQty ?? 0));
   const [rejQty, setRejQty] = useState(String(isCompleted ? lot?.rejectedQty ?? 0 : 0));
   const [remarks, setRemarks] = useState(lot?.remarks || '');
+  const [cmmMeta, setCmmMeta] = useState<CmmDimensionalCheckMeta>(DEFAULT_CMM_CHECK_META);
   const { confirmAction } = useErp();
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1535,6 +1629,7 @@ export const FinalInspectionCompleteModal: React.FC<{
     setOkQty(String(completed ? lot.acceptedQty ?? 0 : lot.inspectedQty ?? 0));
     setRejQty(String(completed ? lot.rejectedQty ?? 0 : 0));
     setRemarks(lot.remarks || '');
+    setCmmMeta(parseCmmCheckMeta(lot.detailsJson));
     setErr(null);
   }, [lot]);
 
@@ -1586,7 +1681,7 @@ export const FinalInspectionCompleteModal: React.FC<{
               setErr(null);
               setSaving(true);
               try {
-                await onComplete(lot, roundQty(ok), roundQty(rej), remarks.trim(), isCompleted && isAdmin);
+                await onComplete(lot, roundQty(ok), roundQty(rej), remarks.trim(), isCompleted && isAdmin, cmmMeta);
                 onClose();
               } catch (e) {
                 setErr(e instanceof Error ? e.message : 'Failed to complete FIR');
@@ -1611,6 +1706,13 @@ export const FinalInspectionCompleteModal: React.FC<{
         <Field label="Accepted (OK) Qty *" value={okQty} onChange={setOkQty} type="number" mono />
         <Field label="Rejected Qty" value={rejQty} onChange={setRejQty} type="number" mono />
       </div>
+      <CmmDimensionalAndNcrPanel
+        title="Pre-Packing CMM Dimensional QC & NCR"
+        meta={cmmMeta}
+        hasRejections={(Number(rejQty) || 0) > 0}
+        showBenchAndGauge
+        onChange={setCmmMeta}
+      />
       <TextAreaField label="Final Inspection Notes" value={remarks} onChange={setRemarks} rows={2} />
     </Modal>
   );

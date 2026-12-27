@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ClipboardList, Play, Printer, Save, Send } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ClipboardList, History, Play, Printer, Save, Send } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { formatDmy } from '../lib/enterpriseEngines';
@@ -14,6 +14,7 @@ import {
   type MrpRunSnapshot,
 } from '../lib/mrpAndBomTreeEngine';
 import { printMrpActionPlanDossier } from '../lib/enterprisePrintDossiers';
+import { PrHistoryIntelligenceModal } from './PrHistoryIntelligenceModal';
 
 export const EnterpriseMrpRunPanel: React.FC = () => {
   const {
@@ -24,6 +25,7 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
     allStoreTxns,
     companyInfo,
     financialYear,
+    isAdmin,
     canWriteModule,
     saveMrpRun,
     releaseMrpRun,
@@ -50,9 +52,23 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
   const [demandLines, setDemandLines] = useState<MrpDemandLine[]>([]);
   const [exceptions, setExceptions] = useState<MrpExceptionItem[]>([]);
   const [exceptionsChecked, setExceptionsChecked] = useState(false);
+  const [adminOverrideChecked, setAdminOverrideChecked] = useState(false);
+  const [adminOverrideReason, setAdminOverrideReason] = useState('');
+  const [historyItemName, setHistoryItemName] = useState<string | null>(null);
   const [activeRun, setActiveRun] = useState<MrpRunSnapshot | null>(null);
   const [segTab, setSegTab] = useState<'PO' | 'MFG'>('PO');
   const [busy, setBusy] = useState(false);
+
+  const blockingErrorsCount = useMemo(
+    () => exceptions.filter((e) => e.severity === 'ERROR').length,
+    [exceptions]
+  );
+  const warningNotesCount = useMemo(
+    () => exceptions.filter((e) => e.severity !== 'ERROR').length,
+    [exceptions]
+  );
+  const overridePermitted =
+    blockingErrorsCount === 0 || (isAdmin && adminOverrideChecked && adminOverrideReason.trim().length > 0);
 
   const nextMrpNo = useMemo(
     () =>
@@ -81,6 +97,8 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
     setDemandLines(loaded);
     setExceptions([]);
     setExceptionsChecked(false);
+    setAdminOverrideChecked(false);
+    setAdminOverrideReason('');
     if (loaded.length === 0) {
       notify('No approved/pending Sales Orders found within selected cut-off date.', 'info');
     } else {
@@ -94,9 +112,9 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
     setExceptionsChecked(true);
     const errs = found.filter((e) => e.severity === 'ERROR').length;
     if (errs > 0) {
-      notify(`Found ${errs} blocking BOM/Item error(s). Review before running MRP.`, 'error');
+      notify(`Found ${errs} blocking BOM/Item/Routing error(s). Resolve or use Admin Override.`, 'error');
     } else {
-      notify(`Exception check passed with ${found.length} advisory note(s).`, 'success');
+      notify(`Exception check passed with ${found.length} advisory warning(s).`, 'success');
     }
   };
 
@@ -106,16 +124,19 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
       notify('Load and select at least one SO demand line first.', 'error');
       return;
     }
+    const found = exceptionsChecked ? exceptions : checkMrpExceptions(demandLines, items, bomDefinitions);
     if (!exceptionsChecked) {
-      const found = checkMrpExceptions(demandLines, items, bomDefinitions);
       setExceptions(found);
       setExceptionsChecked(true);
-      if (found.some((e) => e.severity === 'ERROR')) {
-        notify('Resolve blocking BOM/Item errors before executing MRP.', 'error');
-        return;
-      }
-    } else if (exceptions.some((e) => e.severity === 'ERROR')) {
-      notify('Resolve blocking BOM/Item errors before executing MRP.', 'error');
+    }
+    const hasBlocking = found.some((e) => e.severity === 'ERROR');
+    if (hasBlocking && !(isAdmin && adminOverrideChecked && adminOverrideReason.trim().length > 0)) {
+      notify(
+        isAdmin
+          ? 'Blocking BOM/Item errors found. Check Admin Override and enter reason to proceed.'
+          : 'Resolve blocking BOM/Item/Routing errors before executing MRP.',
+        'error'
+      );
       return;
     }
     const snap = executeBackwardMrpRun({
@@ -129,9 +150,13 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
       purchaseDocs: allPurchaseDocs,
       storeTxns: allStoreTxns,
     });
+    const finalSnap: MrpRunSnapshot = {
+      ...snap,
+      adminOverrideReason: hasBlocking ? adminOverrideReason.trim() : '',
+    };
     setSelectedRunId('');
-    setActiveRun(snap);
-    notify(`Executed Backward MRP ${snap.mrpNo}: ${snap.plannedLines.length} planned line(s).`, 'success');
+    setActiveRun(finalSnap);
+    notify(`Executed Backward MRP ${finalSnap.mrpNo}: ${finalSnap.plannedLines.length} planned line(s).`, 'success');
   };
 
   const handleSaveRun = async () => {
@@ -252,7 +277,7 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
         <button
           type="button"
           onClick={handleRunBackwardMrp}
-          disabled={demandLines.length === 0}
+          disabled={demandLines.length === 0 || (exceptionsChecked && !overridePermitted)}
           className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50"
         >
           <Play className="w-3.5 h-3.5" /> 3. Run MRP
@@ -292,23 +317,61 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Step 2: Exceptions */}
+      {/* Step 2: Hard Exception Gate */}
       {exceptionsChecked && (
-        <div className="space-y-1">
+        <div className="space-y-2">
           {exceptions.length === 0 ? (
             <div className="flex items-center gap-2 px-3 py-2 rounded border border-emerald-400/50 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-700 dark:text-emerald-300 font-semibold">
               <CheckCircle2 className="w-4 h-4" /> Step 2 Passed — All selected Sales Order items and multi-level BOMs verified cleanly.
             </div>
           ) : (
-            <div className="rounded border border-amber-400/50 bg-amber-50 dark:bg-amber-950/20 divide-y divide-amber-200/50">
+            <div
+              className={`rounded border divide-y ${
+                blockingErrorsCount > 0
+                  ? 'border-rose-500/50 bg-rose-50 dark:bg-rose-950/25 divide-rose-200/40'
+                  : 'border-amber-400/50 bg-amber-50 dark:bg-amber-950/20 divide-amber-200/50'
+              }`}
+            >
+              <div className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 font-bold">
+                <span className={blockingErrorsCount > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-amber-800 dark:text-amber-300'}>
+                  Exception Gate Summary: {blockingErrorsCount} Blocking Error(s) | {warningNotesCount} Warning(s)
+                </span>
+                {blockingErrorsCount > 0 && !isAdmin && (
+                  <span className="text-[11px] text-rose-700 dark:text-rose-300">
+                    MRP execution blocked — Admin override or BOM fix required.
+                  </span>
+                )}
+              </div>
               {exceptions.map((ex, i) => (
                 <div key={`${ex.code}_${i}`} className="px-3 py-1.5 flex items-center gap-2">
                   <AlertTriangle className={`w-3.5 h-3.5 shrink-0 ${ex.severity === 'ERROR' ? 'text-rose-600' : 'text-amber-600'}`} />
-                  <span className={`font-bold ${ex.severity === 'ERROR' ? 'text-rose-700' : 'text-amber-800'}`}>[{ex.severity}]</span>
+                  <span className={`font-bold ${ex.severity === 'ERROR' ? 'text-rose-700 dark:text-rose-300' : 'text-amber-800 dark:text-amber-300'}`}>
+                    [{ex.severity}] {ex.code}
+                  </span>
                   <span className="font-mono">{ex.soNo}</span>
                   <span>{ex.message}</span>
                 </div>
               ))}
+              {blockingErrorsCount > 0 && isAdmin && (
+                <div className="p-2.5 space-y-2 bg-[var(--gvpl-card)]">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-rose-700 dark:text-rose-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={adminOverrideChecked}
+                      onChange={(e) => setAdminOverrideChecked(e.target.checked)}
+                    />
+                    Admin Override Custom Valve BOM/Routing
+                  </label>
+                  {adminOverrideChecked && (
+                    <input
+                      value={adminOverrideReason}
+                      onChange={(e) => setAdminOverrideReason(e.target.value)}
+                      placeholder="Mandatory Admin override justification (audited on MRP Run)..."
+                      className="w-full px-2.5 py-1.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] text-xs"
+                    />
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -376,6 +439,7 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
                   <th className="p-2 text-right">Net Short</th>
                   <th className="p-2">Start -&gt; Due</th>
                   <th className="p-2">Released Doc</th>
+                  <th className="p-2 text-center">POGN</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--gvpl-border)]">
@@ -395,11 +459,21 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
                     </td>
                     <td className="p-2 font-mono text-[11px]">{ln.plannedStartDate} -&gt; {ln.requiredDate}</td>
                     <td className="p-2 font-mono font-bold text-sky-700 dark:text-sky-300">{ln.releasedDocNo || '-'}</td>
+                    <td className="p-2 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setHistoryItemName(ln.itemName)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)] text-[10px] font-semibold"
+                        title="PO & GRN History Intelligence"
+                      >
+                        <History className="w-3 h-3 text-sky-600" /> POGN
+                      </button>
+                    </td>
                   </tr>
                 ))}
                 {visibleLines.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="p-4 text-center text-[var(--gvpl-text-meta)]">
+                    <td colSpan={9} className="p-4 text-center text-[var(--gvpl-text-meta)]">
                       No {segTab} planned lines in this MRP run.
                     </td>
                   </tr>
@@ -407,8 +481,21 @@ export const EnterpriseMrpRunPanel: React.FC = () => {
               </tbody>
             </table>
           </div>
+          {displayedRun.adminOverrideReason && (
+            <div className="px-3 py-1.5 rounded border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300 font-semibold">
+              Admin BOM/Routing Override Audited: {displayedRun.adminOverrideReason}
+            </div>
+          )}
         </div>
       )}
+
+      <PrHistoryIntelligenceModal
+        open={Boolean(historyItemName)}
+        onClose={() => setHistoryItemName(null)}
+        itemName={historyItemName || ''}
+        purchaseDocs={allPurchaseDocs}
+        storeTxns={allStoreTxns}
+      />
     </div>
   );
 };

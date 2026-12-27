@@ -61,7 +61,12 @@ data class SalesGovernanceMeta(
     val approvedBy: String = "",
     val approvedAt: String = "",
     val rejectedReason: String = "",
-    val salesOrderRef: String = ""
+    val salesOrderRef: String = "",
+    val firmed: Boolean = false,
+    val held: Boolean = false,
+    val heldReason: String = "",
+    val progressPaymentsSummary: String = "",
+    val deallocatedAt: String = ""
 )
 
 data class PurchaseGovernanceMeta(
@@ -92,7 +97,10 @@ data class StoreWarehouseMeta(
     val processedQty: Double? = null,
     val unprocessedQty: Double? = null,
     val declaredScrapQty: Double? = null,
-    val cutSampleQty: Double? = null
+    val cutSampleQty: Double? = null,
+    val unprocessedStdQty: Double? = null,
+    val transferToUnit: String = "",
+    val transferAckBy: String = ""
 )
 
 data class OutsourceScoMeta(
@@ -109,6 +117,7 @@ data class OutsourceScoMeta(
     val unprocessedQty: Double = 0.0,
     val declaredScrapQty: Double = 0.0,
     val cutSampleQty: Double = 0.0,
+    val unprocessedStdQty: Double = 0.0,
     val approvalState: String = ApprovalStateValues.APPROVED,
     val lotHeatNo: String = ""
 )
@@ -184,7 +193,8 @@ data class WarehouseStockRow(
     val serialSummary: String,
     val qty: Double,
     val unitCost: Double,
-    val totalValue: Double
+    val totalValue: Double,
+    val transferNote: String = ""
 )
 
 data class WarehouseSummaryTotals(
@@ -317,7 +327,12 @@ object EnterpriseUpgradeEngine {
                 approvedBy = o.optString("ab", ""),
                 approvedAt = o.optString("aa", ""),
                 rejectedReason = o.optString("rr", ""),
-                salesOrderRef = o.optString("sr", doc.docNo).ifBlank { doc.docNo }
+                salesOrderRef = o.optString("sr", doc.docNo).ifBlank { doc.docNo },
+                firmed = o.optInt("fm", 0) == 1 || o.optBoolean("fm", false),
+                held = o.optInt("hd", 0) == 1 || o.optBoolean("hd", false),
+                heldReason = o.optString("hr", ""),
+                progressPaymentsSummary = o.optString("pp", ""),
+                deallocatedAt = o.optString("da", "")
             )
         }.getOrDefault(SalesGovernanceMeta(approvalState = fallbackState, salesOrderRef = doc.docNo))
     }
@@ -326,7 +341,7 @@ object EnterpriseUpgradeEngine {
 
     fun mergeSalesGovernanceMeta(terms: String, meta: SalesGovernanceMeta): String {
         val clean = stripSalesGovernanceMeta(terms)
-        val tag = "$SOGOV_TAG" + JSONObject()
+        val obj = JSONObject()
             .put("sv", meta.subVoucherType)
             .put("ic", meta.incoterms.take(24))
             .put("pt", meta.paymentTerms.take(60))
@@ -339,8 +354,12 @@ object EnterpriseUpgradeEngine {
             .put("aa", meta.approvedAt.take(24))
             .put("rr", meta.rejectedReason.take(80))
             .put("sr", meta.salesOrderRef.take(40))
-            .toString()
-        return appendBoundedTag(clean, tag, 7950)
+        if (meta.firmed) obj.put("fm", 1)
+        if (meta.held) obj.put("hd", 1)
+        if (meta.heldReason.isNotBlank()) obj.put("hr", meta.heldReason.take(80))
+        if (meta.progressPaymentsSummary.isNotBlank()) obj.put("pp", meta.progressPaymentsSummary.take(260))
+        if (meta.deallocatedAt.isNotBlank()) obj.put("da", meta.deallocatedAt.take(24))
+        return appendBoundedTag(clean, "$SOGOV_TAG$obj", 7950)
     }
 
     // --- 3. Purchase Governance Codec (purchase_orders.termsText) ---
@@ -434,7 +453,10 @@ object EnterpriseUpgradeEngine {
                 processedQty = if (o.has("pq")) o.optDouble("pq", 0.0) else null,
                 unprocessedQty = if (o.has("uq")) o.optDouble("uq", 0.0) else null,
                 declaredScrapQty = if (o.has("dq")) o.optDouble("dq", 0.0) else null,
-                cutSampleQty = if (o.has("cq")) o.optDouble("cq", 0.0) else null
+                cutSampleQty = if (o.has("cq")) o.optDouble("cq", 0.0) else null,
+                unprocessedStdQty = if (o.has("us")) o.optDouble("us", 0.0) else null,
+                transferToUnit = o.optString("tu", ""),
+                transferAckBy = o.optString("ta", "")
             )
         }.getOrDefault(StoreWarehouseMeta(warehouseBucket = inferred, approvalState = fallbackState))
     }
@@ -462,6 +484,9 @@ object EnterpriseUpgradeEngine {
         meta.unprocessedQty?.let { o.put("uq", it) }
         meta.declaredScrapQty?.let { o.put("dq", it) }
         meta.cutSampleQty?.let { o.put("cq", it) }
+        meta.unprocessedStdQty?.let { o.put("us", it) }
+        if (meta.transferToUnit.isNotBlank()) o.put("tu", meta.transferToUnit.take(24))
+        if (meta.transferAckBy.isNotBlank()) o.put("ta", meta.transferAckBy.take(32))
         return appendBoundedTag(clean, "$WH_TAG$o", 15900)
     }
 
@@ -492,6 +517,7 @@ object EnterpriseUpgradeEngine {
                 unprocessedQty = o.optDouble("un", ch.wpReturnQty).takeIf { it.isFinite() } ?: 0.0,
                 declaredScrapQty = o.optDouble("ds", 0.0).takeIf { it.isFinite() } ?: 0.0,
                 cutSampleQty = o.optDouble("cs", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                unprocessedStdQty = o.optDouble("usd", 0.0).takeIf { it.isFinite() } ?: 0.0,
                 approvalState = o.optString("ap", fallbackState).ifBlank { fallbackState },
                 lotHeatNo = o.optString("hl", "")
             )
@@ -501,8 +527,8 @@ object EnterpriseUpgradeEngine {
     fun stripOutsourceScoMeta(remark: String?): String = stripTagLines(remark, SCO_TAG)
 
     fun mergeOutsourceScoMeta(plainRemark: String, meta: OutsourceScoMeta): String {
-        val clean = stripOutsourceScoMeta(plainRemark).take(140)
-        val tag = "$SCO_TAG" + JSONObject()
+        val clean = stripOutsourceScoMeta(plainRemark).take(120)
+        val obj = JSONObject()
             .put("sc", meta.scoNo.take(22))
             .put("sa", meta.sacCode.take(10))
             .put("cf", meta.conversionFactor)
@@ -518,8 +544,8 @@ object EnterpriseUpgradeEngine {
             .put("cs", meta.cutSampleQty)
             .put("ap", meta.approvalState.take(16))
             .put("hl", meta.lotHeatNo.take(24))
-            .toString()
-        return appendBoundedTag(clean, tag, 395)
+        if (meta.unprocessedStdQty > 0.0) obj.put("usd", meta.unprocessedStdQty)
+        return appendBoundedTag(clean, "$SCO_TAG$obj", 395)
     }
 
     // --- 6. Process Log Enterprise Codec (process_logs.remark <= 400) ---
@@ -910,7 +936,8 @@ object EnterpriseUpgradeEngine {
             heatBatchNo: String,
             salesOrderRef: String,
             deltaQty: Double,
-            serialNote: String = ""
+            serialNote: String = "",
+            transferNote: String = ""
         ) {
             val cleanName = itemName.trim()
             if (cleanName.isBlank() || abs(deltaQty) < 0.0001) return
@@ -925,10 +952,12 @@ object EnterpriseUpgradeEngine {
                 val nextSerial = if (serialNote.isNotBlank() && !existing.serialSummary.contains(serialNote)) {
                     listOf(existing.serialSummary, serialNote).filter { it.isNotBlank() }.take(4).joinToString(", ")
                 } else existing.serialSummary
+                val nextTransfer = transferNote.ifBlank { existing.transferNote }
                 bucketMap[key] = existing.copy(
                     qty = nextQty,
                     totalValue = max(0.0, nextQty) * existing.unitCost,
-                    serialSummary = nextSerial
+                    serialSummary = nextSerial,
+                    transferNote = nextTransfer
                 )
             } else {
                 bucketMap[key] = WarehouseStockRow(
@@ -942,7 +971,8 @@ object EnterpriseUpgradeEngine {
                     serialSummary = serialNote,
                     qty = deltaQty,
                     unitCost = unitCost,
-                    totalValue = max(0.0, deltaQty) * unitCost
+                    totalValue = max(0.0, deltaQty) * unitCost,
+                    transferNote = transferNote
                 )
             }
         }
@@ -959,8 +989,10 @@ object EnterpriseUpgradeEngine {
             effLines.forEach { ln ->
                 val name = ln.itemName.trim()
                 if (name.isBlank()) return@forEach
-                storeTouched += name.lowercase(Locale.US)
-                val q = if (ln.qty > 0.0) ln.qty else t.qty
+                if (t.txnType != "STOCK_ADJUSTMENT") {
+                    storeTouched += name.lowercase(Locale.US)
+                }
+                val q = if (t.txnType == "STOCK_ADJUSTMENT") t.qty else if (ln.qty > 0.0) ln.qty else t.qty
                 val heat = ln.heatBatchNo.ifBlank { t.heatBatchNo }.ifBlank { "GENERAL" }
                 when (t.txnType) {
                     "OPENING_STOCK", "STOCK_VERIFICATION" -> {
@@ -972,6 +1004,7 @@ object EnterpriseUpgradeEngine {
                         if (isGrnSc) {
                             val proc = whMeta.processedQty ?: (if (t.acceptedQty > 0.0) t.acceptedQty else q)
                             val unproc = whMeta.unprocessedQty ?: 0.0
+                            val unprocStd = whMeta.unprocessedStdQty ?: 0.0
                             val scrap = whMeta.declaredScrapQty ?: t.scrapQty
                             val cut = whMeta.cutSampleQty ?: 0.0
                             if (whMeta.warehouseBucket == WarehouseBucket.SFG && t.status == "COMPLETED") {
@@ -979,9 +1012,9 @@ object EnterpriseUpgradeEngine {
                             } else {
                                 addQty(name, WarehouseBucket.QUARANTINE, heat, whMeta.salesOrderRef, proc)
                             }
-                            if (unproc > 0.0) addQty(name, WarehouseBucket.RAW, heat, whMeta.salesOrderRef, unproc)
+                            if (unproc + unprocStd > 0.0) addQty(name, WarehouseBucket.RAW, heat, whMeta.salesOrderRef, unproc + unprocStd)
                             if (scrap + cut > 0.0) addQty(name, WarehouseBucket.REJECTION, heat, whMeta.salesOrderRef, scrap + cut)
-                            addQty(name, WarehouseBucket.SUBCONTRACT_VENDOR, heat, whMeta.salesOrderRef, -(proc + unproc + scrap + cut))
+                            addQty(name, WarehouseBucket.SUBCONTRACT_VENDOR, heat, whMeta.salesOrderRef, -(proc + unproc + unprocStd + scrap + cut))
                         } else {
                             val acc = t.acceptedQty.coerceAtLeast(0.0)
                             val rej = t.rejectedQty.coerceAtLeast(0.0)
@@ -1011,7 +1044,13 @@ object EnterpriseUpgradeEngine {
                         addQty(name, WarehouseBucket.SUBCONTRACT_VENDOR, heat, whMeta.salesOrderRef, q)
                     }
                     "MANUAL_REJECTION" -> addQty(name, WarehouseBucket.REJECTION, heat, whMeta.salesOrderRef, q)
-                    "STOCK_ADJUSTMENT" -> addQty(name, whMeta.warehouseBucket, heat, whMeta.salesOrderRef, q)
+                    "STOCK_ADJUSTMENT" -> {
+                        val tNote = listOfNotNull(
+                            whMeta.transferToUnit.takeIf { it.isNotBlank() },
+                            whMeta.transferAckBy.takeIf { it.isNotBlank() }?.let { "Ack: $it" }
+                        ).joinToString(" • ")
+                        addQty(name, whMeta.warehouseBucket, heat, whMeta.salesOrderRef, q, transferNote = tNote)
+                    }
                 }
             }
         }
@@ -1082,4 +1121,97 @@ object EnterpriseUpgradeEngine {
         }
         return "$normPrefix${(maxSeq + 1).toString().padStart(3, '0')}"
     }
+
+    // --- Export Crating & CMM Dimensional QC Additive Codecs ---
+
+    private const val CRATE_TAG = "@CRATE::"
+
+    fun parseExportCratingMeta(boxDetailsText: String?): ExportCratingMeta {
+        val raw = extractTagLine(boxDetailsText, CRATE_TAG) ?: return ExportCratingMeta()
+        return runCatching {
+            val o = JSONObject(raw)
+            ExportCratingMeta(
+                ispm15Certified = o.optInt("ispm", 0) == 1 || o.optBoolean("ispm", false),
+                moistureBarrierPoly = o.optInt("poly", 0) == 1 || o.optBoolean("poly", false),
+                silicaGelPacked = o.optInt("sil", 0) == 1 || o.optBoolean("sil", false),
+                dimensionsLwh = o.optString("dim", ""),
+                shippingMarks = o.optString("mk", ""),
+                exportBundleReady = o.optInt("exp", 0) == 1 || o.optBoolean("exp", false)
+            )
+        }.getOrDefault(ExportCratingMeta())
+    }
+
+    fun stripExportCratingMeta(boxDetailsText: String?): String = stripTagLines(boxDetailsText, CRATE_TAG)
+
+    fun mergeExportCratingMeta(boxDetailsText: String, meta: ExportCratingMeta): String {
+        val clean = stripExportCratingMeta(boxDetailsText)
+        val tag = "$CRATE_TAG" + JSONObject()
+            .put("ispm", if (meta.ispm15Certified) 1 else 0)
+            .put("poly", if (meta.moistureBarrierPoly) 1 else 0)
+            .put("sil", if (meta.silicaGelPacked) 1 else 0)
+            .put("dim", meta.dimensionsLwh.take(40))
+            .put("mk", meta.shippingMarks.take(80))
+            .put("exp", if (meta.exportBundleReady) 1 else 0)
+            .toString()
+        return appendBoundedTag(clean, tag, 1480)
+    }
+
+    fun parseCmmCheckMeta(detailsJson: String?): CmmDimensionalCheckMeta {
+        if (detailsJson.isNullOrBlank()) return CmmDimensionalCheckMeta()
+        return runCatching {
+            val root = JSONObject(detailsJson)
+            val cmm = root.optJSONObject("cmm") ?: root
+            val disp = cmm.optString("defectDisposition", root.optString("defectDisposition", "NONE")).uppercase(Locale.US)
+            CmmDimensionalCheckMeta(
+                flangeOdMm = cmm.optString("flangeOdMm", ""),
+                pcdMm = cmm.optString("pcdMm", ""),
+                boreIdMm = cmm.optString("boreIdMm", ""),
+                faceToFaceMm = cmm.optString("faceToFaceMm", ""),
+                surfaceFinishRa = cmm.optString("surfaceFinishRa", ""),
+                tolerancePass = cmm.optBoolean("tolerancePass", true),
+                testBenchStation = cmm.optString("testBenchStation", "Station-1 (API 598)"),
+                gaugeCalStatus = cmm.optString("gaugeCalStatus", "VALID"),
+                defectDisposition = if (disp in listOf("REWORK", "SCRAP", "USE_AS_IS")) disp else "NONE"
+            )
+        }.getOrDefault(CmmDimensionalCheckMeta())
+    }
+
+    fun mergeCmmCheckMeta(existingDetailsJson: String?, meta: CmmDimensionalCheckMeta): String {
+        val base = runCatching {
+            if (!existingDetailsJson.isNullOrBlank()) JSONObject(existingDetailsJson) else JSONObject()
+        }.getOrDefault(JSONObject())
+        val cmmObj = JSONObject()
+            .put("flangeOdMm", meta.flangeOdMm.trim())
+            .put("pcdMm", meta.pcdMm.trim())
+            .put("boreIdMm", meta.boreIdMm.trim())
+            .put("faceToFaceMm", meta.faceToFaceMm.trim())
+            .put("surfaceFinishRa", meta.surfaceFinishRa.trim())
+            .put("tolerancePass", meta.tolerancePass)
+            .put("testBenchStation", meta.testBenchStation.trim())
+            .put("gaugeCalStatus", meta.gaugeCalStatus.trim())
+            .put("defectDisposition", meta.defectDisposition)
+        base.put("cmm", cmmObj)
+        return base.toString().take(15800)
+    }
 }
+
+data class ExportCratingMeta(
+    val ispm15Certified: Boolean = false,
+    val moistureBarrierPoly: Boolean = false,
+    val silicaGelPacked: Boolean = false,
+    val dimensionsLwh: String = "",
+    val shippingMarks: String = "",
+    val exportBundleReady: Boolean = false
+)
+
+data class CmmDimensionalCheckMeta(
+    val flangeOdMm: String = "",
+    val pcdMm: String = "",
+    val boreIdMm: String = "",
+    val faceToFaceMm: String = "",
+    val surfaceFinishRa: String = "",
+    val tolerancePass: Boolean = true,
+    val testBenchStation: String = "Station-1 (API 598)",
+    val gaugeCalStatus: String = "VALID",
+    val defectDisposition: String = "NONE" // NONE | REWORK | SCRAP | USE_AS_IS
+)

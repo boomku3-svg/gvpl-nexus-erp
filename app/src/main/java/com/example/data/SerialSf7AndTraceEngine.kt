@@ -51,7 +51,10 @@ data class SopMaterialDetailCard(
     val soQty: Double,
     val urQty: Double,
     val rsQty: Double,
-    val unitCost: Double
+    val unitCost: Double,
+    val rackBin: String = "BIN-GEN",
+    val pickedBy: String = "",
+    val pickedAt: String = ""
 )
 
 data class SoDispatchBucketRow(
@@ -294,17 +297,18 @@ object SerialSf7AndTraceEngine {
         processedQty: Double,
         unprocessedQty: Double,
         declaredScrapQty: Double,
-        cutSampleQty: Double
+        cutSampleQty: Double,
+        unprocessedStdQty: Double = 0.0
     ): GrnScOffsetEvaluation {
         val openDcBalance = max(0.0, sentQty - alreadyReceivedQty)
-        val total = max(0.0, processedQty) + max(0.0, unprocessedQty) + max(0.0, declaredScrapQty) + max(0.0, cutSampleQty)
+        val total = max(0.0, processedQty) + max(0.0, unprocessedQty) + max(0.0, declaredScrapQty) + max(0.0, cutSampleQty) + max(0.0, unprocessedStdQty)
         if (total <= 0.0) {
             return GrnScOffsetEvaluation(
                 ok = false,
                 totalAccountedQty = total,
                 openDcBalance = openDcBalance,
                 remainingDcAfterOffset = openDcBalance,
-                errorMessage = "Enter at least one quantity across Processed, Unprocessed, Declared Scrap, or Cut Sample."
+                errorMessage = "Enter at least one quantity across Processed, Unprocessed, Declared Scrap, Cut Sample, or Unprocessed Std Material."
             )
         }
         if (total > openDcBalance + 0.001) {
@@ -382,22 +386,35 @@ object SerialSf7AndTraceEngine {
         prc: PrcRecord,
         items: List<ItemRecord>,
         storeTxns: List<StoreTxnRecord>,
-        bomMaterials: List<ItemWorkbenchCatalog.MaterialRow>
+        bomMaterials: List<ItemWorkbenchCatalog.MaterialRow>,
+        prcMaterials: List<ProductionCatalog.PrcRequiredMaterialLine> = emptyList()
     ): List<SopMaterialDetailCard> {
         val mult = max(1.0, prc.qty)
         val issuedByItem = mutableMapOf<String, Double>()
-        storeTxns
-            .filter { it.txnType == "RM_ISSUE" && it.prcNo == prc.prcNo && (it.status == "ISSUED" || it.status == "COMPLETED") }
-            .forEach { t ->
-                val k = t.itemName.trim().lowercase(Locale.US)
+        val binByItem = mutableMapOf<String, String>()
+        storeTxns.forEach { t ->
+            val k = t.itemName.trim().lowercase(Locale.US)
+            if (k.isBlank()) return@forEach
+            if ((t.txnType == "STORE_LOCATION" || t.txnType == "GRN") && (t.rack.isNotBlank() || t.location.isNotBlank())) {
+                val binLabel = listOf(t.rack.trim(), t.location.trim()).filter { it.isNotBlank() }.joinToString(" • ")
+                if (binLabel.isNotBlank() && (!binByItem.containsKey(k) || t.txnType == "STORE_LOCATION")) {
+                    binByItem[k] = binLabel
+                }
+            }
+            if (t.txnType == "RM_ISSUE" && t.prcNo == prc.prcNo && (t.status == "ISSUED" || t.status == "COMPLETED")) {
                 issuedByItem[k] = (issuedByItem[k] ?: 0.0) + t.qty
             }
+        }
+        val prcLineByItem = prcMaterials.associateBy { it.itemName.trim().lowercase(Locale.US) }
 
         return bomMaterials.map { m ->
+            val key = m.componentName.trim().lowercase(Locale.US)
             val it = items.firstOrNull { it.itemName.trim().equals(m.componentName.trim(), ignoreCase = true) }
+            val prcLn = prcLineByItem[key]
             val roQty = round(m.requiredQty * mult * 1000.0) / 1000.0
-            val rsQty = round((issuedByItem[m.componentName.trim().lowercase(Locale.US)] ?: 0.0) * 1000.0) / 1000.0
+            val rsQty = round((issuedByItem[key] ?: 0.0) * 1000.0) / 1000.0
             val urQty = max(0.0, round((roQty - rsQty) * 1000.0) / 1000.0)
+            val rackBin = prcLn?.rackBin?.ifBlank { null } ?: binByItem[key] ?: "BIN-GEN"
             SopMaterialDetailCard(
                 itemName = m.componentName,
                 stageUsed = m.requiredInProcess.ifBlank { "Cutting" },
@@ -406,9 +423,12 @@ object SerialSf7AndTraceEngine {
                 soQty = it?.stockQty ?: 0.0,
                 urQty = urQty,
                 rsQty = rsQty,
-                unitCost = if (m.unitCost > 0.0) m.unitCost else (it?.price ?: 0.0)
+                unitCost = if (m.unitCost > 0.0) m.unitCost else (it?.price ?: 0.0),
+                rackBin = rackBin,
+                pickedBy = prcLn?.pickedBy.orEmpty(),
+                pickedAt = prcLn?.pickedAt.orEmpty()
             )
-        }
+        }.sortedWith(compareBy<SopMaterialDetailCard> { it.rackBin.lowercase(Locale.US) }.thenBy { it.itemName.lowercase(Locale.US) })
     }
 
     // --- 3. 5-BUCKET PENDING SO DISPATCH DASHBOARD ---
@@ -1153,7 +1173,24 @@ object SerialSf7AndTraceEngine {
                 status = "PENDING",
                 remark = EnterpriseUpgradeEngine.mergeOutsourceScoMeta(
                     "Open Returnable Conversion DC - Ready for GRN-SC Offset",
-                    OutsourceScoMeta(scoNo, "998821", 1.0, 18.0, true, so1No, mrpNo, "DC/$fy/901", "", 0.0, 0.0, 0.0, 0.0, ApprovalStateValues.APPROVED, "HT-WCB-901")
+                    OutsourceScoMeta(
+                        scoNo = scoNo,
+                        sacCode = "998821",
+                        conversionFactor = 1.0,
+                        gstPercent = 18.0,
+                        includeCost = true,
+                        salesOrderRef = so1No,
+                        mrpRef = mrpNo,
+                        dcNo = "DC/$fy/901",
+                        grnScNo = "",
+                        processedQty = 0.0,
+                        unprocessedQty = 0.0,
+                        declaredScrapQty = 0.0,
+                        cutSampleQty = 0.0,
+                        unprocessedStdQty = 0.0,
+                        approvalState = ApprovalStateValues.APPROVED,
+                        lotHeatNo = "HT-WCB-901"
+                    )
                 )
             )
         )

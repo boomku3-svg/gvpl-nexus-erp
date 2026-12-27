@@ -959,7 +959,22 @@ fun StoreModuleScreen(
                         valveSerials = valveSerials,
                         financeVouchers = financeVouchers,
                         company = company,
-                        searchQuery = search
+                        searchQuery = search,
+                        canWriteStore = canWriteStore,
+                        defaultActorName = session.member?.displayName ?: "GVPL Store",
+                        onInterUnitTransfer = { itemName, heatBatchNo, soRef, src, dest, qty, destUnit, ackBy, rem ->
+                            viewModel.postInterUnitWarehouseTransfer(
+                                itemName = itemName,
+                                heatBatchNo = heatBatchNo,
+                                salesOrderRef = soRef,
+                                sourceBucket = src,
+                                destBucket = dest,
+                                qty = qty,
+                                destUnitLabel = destUnit,
+                                ackBy = ackBy,
+                                remark = rem
+                            )
+                        }
                     )
                 }
             }

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,8 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BomDefinitionRecord
+import com.example.data.CmmDimensionalCheckMeta
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
+import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpValidation
 import com.example.data.GvplQualityCatalog
 import com.example.data.ItemRecord
@@ -58,12 +62,99 @@ import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 
 @Composable
+private fun CmmDimensionalAndNcrPanel(
+    title: String,
+    meta: CmmDimensionalCheckMeta,
+    hasRejections: Boolean,
+    showBenchAndGauge: Boolean,
+    onChange: (CmmDimensionalCheckMeta) -> Unit
+) {
+    val t = LocalGvplTheme.current
+    var expanded by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = t.headerSurface,
+        border = BorderStroke(1.dp, if (!meta.tolerancePass) t.dangerBorder else t.border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = t.textPrimary)
+                    Text(
+                        "${if (meta.tolerancePass) "Tolerance PASS" else "Tolerance FAIL"} • Bench: ${meta.testBenchStation}${if (meta.defectDisposition != "NONE") " • NCR: ${meta.defectDisposition}" else ""}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (!meta.tolerancePass) t.dangerInk else t.textSecondary
+                    )
+                }
+                StatusBadge(if (expanded) "HIDE" else "OPEN", if (meta.tolerancePass) BadgeTone.INFO else BadgeTone.DANGER)
+            }
+            if (expanded) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(meta.flangeOdMm, { onChange(meta.copy(flangeOdMm = it)) }, "Flange OD (mm)", modifier = Modifier.weight(1f))
+                    ErpTextField(meta.pcdMm, { onChange(meta.copy(pcdMm = it)) }, "PCD (mm)", modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ErpTextField(meta.boreIdMm, { onChange(meta.copy(boreIdMm = it)) }, "Bore ID (mm)", modifier = Modifier.weight(1f))
+                    ErpTextField(meta.faceToFaceMm, { onChange(meta.copy(faceToFaceMm = it)) }, "Face-to-Face (mm)", modifier = Modifier.weight(1f))
+                }
+                ErpTextField(meta.surfaceFinishRa, { onChange(meta.copy(surfaceFinishRa = it)) }, "Surface Finish Ra (um)")
+                if (showBenchAndGauge) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ErpDropdownField(
+                            label = "Test Bench Station",
+                            selectedValue = meta.testBenchStation,
+                            options = listOf("Station-1 (API 598)", "Station-2 (Hydro/Pneumatic)", "CMM-Bridge-01", "Custom Bench"),
+                            onSelect = { onChange(meta.copy(testBenchStation = it)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ErpDropdownField(
+                            label = "Gauge Cal Status",
+                            selectedValue = meta.gaugeCalStatus,
+                            options = listOf("VALID", "DUE_SOON", "CALIBRATION_HOLD"),
+                            onSelect = { onChange(meta.copy(gaugeCalStatus = it)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onChange(meta.copy(tolerancePass = !meta.tolerancePass)) },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("CMM Dimensional Tolerance PASS", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(checked = meta.tolerancePass, onCheckedChange = { onChange(meta.copy(tolerancePass = it)) })
+                }
+                if (hasRejections || !meta.tolerancePass || meta.defectDisposition != "NONE") {
+                    ErpDropdownField(
+                        label = "Defect / NCR Disposition",
+                        selectedValue = meta.defectDisposition,
+                        options = listOf("NONE", "REWORK", "SCRAP", "USE_AS_IS"),
+                        onSelect = { onChange(meta.copy(defectDisposition = it)) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun InwardQcInspectDialog(
     grn: StoreTxnRecord,
     existingInwardQc: QcRecord? = null,
     isAdmin: Boolean = false,
     onDismiss: () -> Unit,
-    onComplete: (okQty: Double, rejectQty: Double, shortQty: Double, location: String, remark: String, adminOverride: Boolean, extraDetails: QualityDetails?) -> Unit
+    onComplete: (okQty: Double, rejectQty: Double, shortQty: Double, location: String, remark: String, adminOverride: Boolean, extraDetails: QualityDetails?, cmmMeta: CmmDimensionalCheckMeta?) -> Unit
 ) {
     val t = LocalGvplTheme.current
     val stUpper = grn.status.uppercase()
@@ -95,6 +186,9 @@ fun InwardQcInspectDialog(
     }
     var lifecycleDetails by remember(grn.id, existingInwardQc?.id) {
         mutableStateOf(existingDet ?: QualityDetails())
+    }
+    var cmmMeta by remember(grn.id, existingInwardQc?.id) {
+        mutableStateOf(EnterpriseUpgradeEngine.parseCmmCheckMeta(existingInwardQc?.detailsJson))
     }
     var pendingMtcGate by remember(grn.id) { mutableStateOf<ComplianceGateResult?>(null) }
     var errorText by remember(grn.id) { mutableStateOf<String?>(null) }
@@ -140,7 +234,7 @@ fun InwardQcInspectDialog(
                         return@ErpFormDialog
                     }
                 }
-                onComplete(ok, rej, sh, location, remark, false, lifecycleDetails)
+                onComplete(ok, rej, sh, location, remark, false, lifecycleDetails, cmmMeta)
             }
         }
     ) {
@@ -206,6 +300,13 @@ fun InwardQcInspectDialog(
             details = lifecycleDetails,
             onChange = { lifecycleDetails = it }
         )
+        CmmDimensionalAndNcrPanel(
+            title = "Incoming Dimensional Check & NCR Disposition",
+            meta = cmmMeta,
+            hasRejections = (rejectQtyText.toDoubleOrNull() ?: 0.0) > 0.0,
+            showBenchAndGauge = false,
+            onChange = { cmmMeta = it }
+        )
         ErpTextField(remark, { remark = it }, "QC Inspection Remark", singleLine = false, minLines = 2)
     }
     pendingOverrideValues?.let { vals ->
@@ -217,7 +318,7 @@ fun InwardQcInspectDialog(
                 androidx.compose.material3.Button(
                     onClick = {
                         pendingOverrideValues = null
-                        onComplete(vals[0], vals[1], vals[2], location, remark, true, lifecycleDetails)
+                        onComplete(vals[0], vals[1], vals[2], location, remark, true, lifecycleDetails, cmmMeta)
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("Confirm Override") }
@@ -245,7 +346,8 @@ fun InwardQcInspectDialog(
                     ok, rej, sh, location,
                     listOf(remark.trim(), "MTC ADMIN OVERRIDE: $reason").filter { it.isNotBlank() }.joinToString(" | "),
                     false,
-                    lifecycleDetails.copy(adminOverrideReason = reason)
+                    lifecycleDetails.copy(adminOverrideReason = reason),
+                    cmmMeta
                 )
             }
         )
@@ -1108,7 +1210,7 @@ fun FinalInspectionCompleteDialog(
     lot: QcRecord,
     isAdmin: Boolean = false,
     onDismiss: () -> Unit,
-    onComplete: (acceptedQty: Double, rejectedQty: Double, remark: String, adminOverride: Boolean) -> Unit
+    onComplete: (acceptedQty: Double, rejectedQty: Double, remark: String, adminOverride: Boolean, cmmMeta: CmmDimensionalCheckMeta?) -> Unit
 ) {
     val t = LocalGvplTheme.current
     val isLocked = lot.subStatus.equals("COMPLETED", ignoreCase = true)
@@ -1116,6 +1218,7 @@ fun FinalInspectionCompleteDialog(
     var accText by remember(lot.id) { mutableStateOf(if (isLocked) lot.acceptedQty.toString() else lot.inspectedQty.toString()) }
     var rejText by remember(lot.id) { mutableStateOf(if (isLocked) lot.rejectedQty.toString() else "0") }
     var remark by remember(lot.id) { mutableStateOf(lot.remarks) }
+    var cmmMeta by remember(lot.id) { mutableStateOf(EnterpriseUpgradeEngine.parseCmmCheckMeta(lot.detailsJson)) }
     var errorText by remember(lot.id) { mutableStateOf<String?>(null) }
 
     ErpFormDialog(
@@ -1138,7 +1241,7 @@ fun FinalInspectionCompleteDialog(
             if (isLocked) {
                 pendingOverridePair = acc to rej
             } else {
-                onComplete(acc, rej, remark, false)
+                onComplete(acc, rej, remark, false, cmmMeta)
             }
         }
     ) {
@@ -1165,6 +1268,13 @@ fun FinalInspectionCompleteDialog(
             style = MaterialTheme.typography.labelSmall,
             color = if (liveCheck.valid) t.successInk else t.dangerInk
         )
+        CmmDimensionalAndNcrPanel(
+            title = "Pre-Packing CMM Dimensional QC & NCR",
+            meta = cmmMeta,
+            hasRejections = liveRej > 0.0,
+            showBenchAndGauge = true,
+            onChange = { cmmMeta = it }
+        )
         ErpTextField(remark, { remark = it }, "Final Inspection Remark", singleLine = false, minLines = 2)
     }
     pendingOverridePair?.let { (acc, rej) ->
@@ -1176,7 +1286,7 @@ fun FinalInspectionCompleteDialog(
                 androidx.compose.material3.Button(
                     onClick = {
                         pendingOverridePair = null
-                        onComplete(acc, rej, remark, true)
+                        onComplete(acc, rej, remark, true, cmmMeta)
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("Confirm Override") }

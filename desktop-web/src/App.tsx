@@ -1090,7 +1090,9 @@ const ErpWorkspaceShell: React.FC = () => {
               compact
             >
               <Suspense fallback={<ModuleSkeletonLoader title={currentNav?.title || destination} />}>
-                {destination === 'DASHBOARD' && <DashboardView />}
+                {destination === 'DASHBOARD' && (
+                  <DashboardView onOpenApprovalsInbox={() => setApprovalsInboxOpen(true)} />
+                )}
                 {destination === 'TEAM_CHAT' && <TeamChatView />}
                 {destination === 'ALERTS_CENTER' && <SmartAlertsView />}
                 {destination === 'AI_ASSISTANT' && <AiCopilotView />}

@@ -111,11 +111,15 @@ import {
 } from '../lib/valveLifecycleEngine';
 import { printSsNameplateWeb } from '../lib/valveLifecyclePrint';
 import {
+  DEFAULT_EXPORT_CRATING_META,
   DEFAULT_SALES_GOV_META,
+  mergeExportCratingMeta,
   mergeSalesGovernanceMeta,
+  parseExportCratingMeta,
   parseSalesGovernanceMeta,
   resolveTransactionApproval,
   stripSalesGovernanceMeta,
+  type ExportCratingMeta,
   type SalesGovernanceMeta,
 } from '../lib/enterpriseUpgradeEngine';
 import { FIRESTORE_COLLECTIONS, type DispatchRecord, type PrcRecord, type PurchaseDocRecord, type SalesDocRecord } from '../types/erp';
@@ -504,6 +508,11 @@ export const SalesDocumentModal: React.FC<{
   const [clientSuppliedItems, setClientSuppliedItems] = useState('');
   const [qapMeta, setQapMeta] = useState<SalesQapMeta>({ ...EMPTY_SALES_QAP_META });
   const [govMeta, setGovMeta] = useState<SalesGovernanceMeta>({ ...DEFAULT_SALES_GOV_META });
+  const [showPayForm, setShowPayForm] = useState(false);
+  const [payMilestone, setPayMilestone] = useState('Advance 30%');
+  const [payAmount, setPayAmount] = useState('');
+  const [showGovHistory, setShowGovHistory] = useState(false);
+  const [govNotice, setGovNotice] = useState<string | null>(null);
   const [qapGateModal, setQapGateModal] = useState<{
     gate: ComplianceGateResult;
     pendingAction: (overrideReason?: string) => Promise<void>;
@@ -1222,6 +1231,173 @@ export const SalesDocumentModal: React.FC<{
                   placeholder="e.g. IBR-BLR-06"
                 />
               </div>
+
+              <div className="pt-2 border-t border-[var(--gvpl-border)] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="font-bold text-[var(--gvpl-text-sec)]">SO Governance Actions:</span>
+                    {govMeta.firmed && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold">
+                        FIRMED
+                      </span>
+                    )}
+                    {govMeta.held && (
+                      <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold">
+                        HELD
+                      </span>
+                    )}
+                    {govMeta.deallocatedAt && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold">
+                        DE-ALLOCATED ({govMeta.deallocatedAt})
+                      </span>
+                    )}
+                    {status === 'SHORT_CLOSED' && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-500/15 text-slate-700 dark:text-slate-300 font-bold">
+                        SHORT CLOSED
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !govMeta.firmed;
+                        setGovMeta((prev) => ({ ...prev, firmed: next }));
+                        setGovNotice(next ? 'Order marked FIRMED for production lock.' : 'Firm lock cleared.');
+                      }}
+                      className={`px-2 py-1 rounded text-[11px] font-semibold border ${
+                        govMeta.firmed
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]'
+                      }`}
+                    >
+                      {govMeta.firmed ? 'Firmed' : 'Firm Order'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !govMeta.held;
+                        setGovMeta((prev) => ({ ...prev, held: next }));
+                        setGovNotice(next ? 'Order placed ON HOLD. Enter hold reason below.' : 'Order Hold released.');
+                      }}
+                      className={`px-2 py-1 rounded text-[11px] font-semibold border ${
+                        govMeta.held
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]'
+                      }`}
+                    >
+                      {govMeta.held ? 'Release Hold' : 'Set Held'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPayForm((v) => !v)}
+                      className="px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                    >
+                      + Progress Payment
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ordered = lines.reduce((s, l) => s + Number(l.qty || 0), 0);
+                        const dispMap = computeAlreadyDispatchedForSo(docNo.trim(), allDispatchRecords);
+                        const dispTotal = lines.reduce((s, l) => s + Number(dispMap[normSalesKey(l.itemName)] || 0), 0);
+                        const rem = Math.max(0, roundQty(ordered - dispTotal));
+                        setStatus('SHORT_CLOSED');
+                        setGovMeta((prev) => ({ ...prev, closeShortQty: rem }));
+                        setGovNotice(`Remainder (${rem} qty) marked Short-Closed. Save SO to commit.`);
+                      }}
+                      className="px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                    >
+                      Cancel Remainder
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const stamp = todayIsoDate();
+                        setGovMeta((prev) => ({ ...prev, deallocatedAt: stamp }));
+                        setGovNotice(`Reserved BOM/stock marked de-allocated (${stamp}).`);
+                      }}
+                      className="px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
+                    >
+                      De-allocate Stock
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowGovHistory((v) => !v)}
+                      className="px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-accent)]"
+                    >
+                      Revision History
+                    </button>
+                  </div>
+                </div>
+
+                {govMeta.held && (
+                  <Field
+                    label="Hold Reason *"
+                    value={govMeta.heldReason || ''}
+                    onChange={(v) => setGovMeta((prev) => ({ ...prev, heldReason: v }))}
+                    placeholder="e.g. Awaiting customer GAD drawing / advance LC"
+                  />
+                )}
+
+                {showPayForm && (
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end p-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)]">
+                    <div className="sm:col-span-5">
+                      <Field label="Payment Milestone" value={payMilestone} onChange={setPayMilestone} placeholder="Advance 30%" />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <Field label={`Amount (${currency})`} value={payAmount} onChange={setPayAmount} type="number" placeholder="50000" />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const amt = Number(payAmount || 0);
+                          if (amt <= 0) return;
+                          const entry = `${payMilestone.trim() || 'Payment'}: ${currency} ${amt.toFixed(0)} (${todayIsoDate()})`;
+                          const nextSummary = [govMeta.progressPaymentsSummary, entry].filter(Boolean).join(' | ').slice(0, 260);
+                          setGovMeta((prev) => ({ ...prev, progressPaymentsSummary: nextSummary }));
+                          setPayAmount('');
+                          setShowPayForm(false);
+                          setGovNotice(`Recorded progress payment: ${entry}`);
+                        }}
+                        className="w-full px-3 py-2 rounded text-xs font-semibold bg-[var(--gvpl-accent)] text-white"
+                      >
+                        Add Entry
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {govMeta.progressPaymentsSummary && (
+                  <div className="text-[11px] text-[var(--gvpl-text-sec)] bg-[var(--gvpl-card)] px-2.5 py-1.5 rounded border border-[var(--gvpl-border)]">
+                    <strong>Progress Payments:</strong> {govMeta.progressPaymentsSummary}
+                  </div>
+                )}
+
+                {showGovHistory && (
+                  <div className="text-[11px] p-2.5 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] space-y-1">
+                    <div className="font-bold text-[var(--gvpl-text)]">Revision &amp; Approval Audit Trail</div>
+                    <div>
+                      Rev: <span className="font-mono font-bold">{revisionNo || '00'}</span> | Status:{' '}
+                      <span className="font-mono font-bold">{status}</span> | Approval:{' '}
+                      <span className="font-mono">{govMeta.approvalState}</span>
+                    </div>
+                    <div>
+                      Approved By: <span className="font-semibold">{govMeta.approvedBy || initial?.approvedBy || 'Pending'}</span>{' '}
+                      {govMeta.approvedAt || initial?.approvedDate ? `on ${govMeta.approvedAt || initial?.approvedDate}` : ''}
+                    </div>
+                    {govMeta.closeShortQty > 0 && (
+                      <div>Short-Closed Remainder Qty: <span className="font-mono font-bold">{govMeta.closeShortQty}</span></div>
+                    )}
+                    {govMeta.heldReason && <div>Last Hold Reason: {govMeta.heldReason}</div>}
+                  </div>
+                )}
+
+                {govNotice && (
+                  <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">{govNotice}</div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1397,8 +1573,11 @@ export const SalesDocumentModal: React.FC<{
                 <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-3.5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="text-xs font-bold text-[var(--gvpl-text)]">
-                        Live Multi-Level Store Stock Check &amp; Min/Max Delivery Lead Time
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[var(--gvpl-text)]">
+                        <span>Live Multi-Level Store Stock Check &amp; Min/Max Delivery Lead Time</span>
+                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-mono text-[11px]">
+                          {feasibility.minTotalDays}-{feasibility.maxTotalDays} Days Window
+                        </span>
                       </div>
                       <div className="text-[11px] text-[var(--gvpl-text-sec)]">
                         Est. Delivery Window:{' '}
@@ -1414,10 +1593,13 @@ export const SalesDocumentModal: React.FC<{
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setDeliveryDate(feasibility.maxDeliveryDate)}
-                        className="px-2.5 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-header)] hover:border-[var(--gvpl-accent)]"
+                        onClick={() => {
+                          setDeliveryDate(feasibility.maxDeliveryDate);
+                          setGovNotice(`Suggested target delivery date (${feasibility.maxDeliveryDate}) applied.`);
+                        }}
+                        className="px-2.5 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-accent)]/50 bg-[var(--gvpl-accent-soft)]/50 text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent)] hover:text-white transition"
                       >
-                        Set Safe Target ({feasibility.maxDeliveryDate})
+                        Apply Suggested Date ({feasibility.maxDeliveryDate})
                       </button>
                       {mode === 'SALES_ORDER' && feasibility.shortageRows.length > 0 && salesRbac.canWritePurchase && (
                         <button
@@ -1858,6 +2040,8 @@ export const SalesPackingModal: React.FC<{
   const [grossWeightKg, setGrossWeightKg] = useState('0');
   const [status, setStatus] = useState<DispatchRecord['status']>('PACKED');
   const [batches, setBatches] = useState<PackingBatchRow[]>([]);
+  const [exportCrating, setExportCrating] = useState<ExportCratingMeta>(DEFAULT_EXPORT_CRATING_META);
+  const [cratingExpanded, setCratingExpanded] = useState(false);
   const [remark, setRemark] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1889,6 +2073,7 @@ export const SalesPackingModal: React.FC<{
         grossWeightKg: String(initial.grossWeightKg || 0),
         status: (initial.status || 'PACKED') as DispatchRecord['status'],
         batches: parsePackingBatches(initial.batchDetailsJson),
+        exportCrating: parseExportCratingMeta(initial.boxDetailsText),
         remark: initial.remark || '',
       };
     }
@@ -1906,6 +2091,7 @@ export const SalesPackingModal: React.FC<{
       grossWeightKg: '0',
       status: 'PACKED' as DispatchRecord['status'],
       batches: [] as PackingBatchRow[],
+      exportCrating: { ...DEFAULT_EXPORT_CRATING_META },
       remark: '',
     };
   }, [initial, defaultNo]);
@@ -1924,6 +2110,7 @@ export const SalesPackingModal: React.FC<{
     setGrossWeightKg(v.grossWeightKg);
     setStatus(v.status);
     setBatches(v.batches);
+    setExportCrating(v.exportCrating || { ...DEFAULT_EXPORT_CRATING_META });
     setRemark(v.remark);
   }, []);
 
@@ -1948,6 +2135,7 @@ export const SalesPackingModal: React.FC<{
         customerName: safeStr(sd.customerName, clean.customerName),
         productName: safeStr(sd.productName, clean.productName),
         batches: Array.isArray(sd.batches) ? sd.batches : clean.batches,
+        exportCrating: sd.exportCrating && typeof sd.exportCrating === 'object' ? sd.exportCrating : clean.exportCrating,
       });
       setDraftRestoredAt(saved.updatedAt);
     } else {
@@ -1971,6 +2159,7 @@ export const SalesPackingModal: React.FC<{
       grossWeightKg,
       status,
       batches,
+      exportCrating,
       remark,
     }),
     [
@@ -1987,6 +2176,7 @@ export const SalesPackingModal: React.FC<{
       grossWeightKg,
       status,
       batches,
+      exportCrating,
       remark,
     ]
   );
@@ -2153,7 +2343,10 @@ export const SalesPackingModal: React.FC<{
       transportName: '',
       vehicleNo: '',
       lrNo: '',
-      boxDetailsText: `${boxCount} Box x ${qtyPerBox} = ${totalQty} (${packingStandard})`,
+      boxDetailsText: mergeExportCratingMeta(
+        `${boxCount} Box x ${qtyPerBox} = ${totalQty} (${packingStandard})`,
+        exportCrating
+      ),
       batchDetailsJson: serializePackingBatches(batches),
       status,
       remark: remark.trim(),
@@ -2442,6 +2635,86 @@ export const SalesPackingModal: React.FC<{
               </table>
             </div>
           )}
+
+          <div className="rounded-lg border border-[var(--gvpl-border)] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setCratingExpanded((v) => !v)}
+              className="w-full px-3 py-2 bg-[var(--gvpl-header)] flex items-center justify-between text-left text-xs"
+            >
+              <div>
+                <span className="font-bold text-[var(--gvpl-text)]">Export Crating &amp; Moisture-Barrier Checklist</span>
+                <span className="ml-2 font-mono text-[11px] text-[var(--gvpl-text-sec)]">
+                  {[
+                    exportCrating.ispm15Certified,
+                    exportCrating.moistureBarrierPoly,
+                    exportCrating.silicaGelPacked,
+                    exportCrating.exportBundleReady,
+                  ].filter(Boolean).length}
+                  /4 checks • Dim: {exportCrating.dimensionsLwh || '-'}
+                </span>
+              </div>
+              <span className="text-[11px] font-bold text-[var(--gvpl-accent)]">
+                {cratingExpanded ? 'HIDE' : 'OPEN'}
+              </span>
+            </button>
+            {cratingExpanded && (
+              <div className="p-3 bg-[var(--gvpl-card)] border-t border-[var(--gvpl-border)] space-y-2.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={exportCrating.ispm15Certified}
+                      onChange={(e) => setExportCrating((prev) => ({ ...prev, ispm15Certified: e.target.checked }))}
+                      className="w-4 h-4 accent-[var(--gvpl-accent)]"
+                    />
+                    ISPM-15 Fumigated Crate Certified
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={exportCrating.moistureBarrierPoly}
+                      onChange={(e) => setExportCrating((prev) => ({ ...prev, moistureBarrierPoly: e.target.checked }))}
+                      className="w-4 h-4 accent-[var(--gvpl-accent)]"
+                    />
+                    VCI / Moisture-Barrier Poly Liner Sealed
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={exportCrating.silicaGelPacked}
+                      onChange={(e) => setExportCrating((prev) => ({ ...prev, silicaGelPacked: e.target.checked }))}
+                      className="w-4 h-4 accent-[var(--gvpl-accent)]"
+                    />
+                    Silica Gel Desiccant &amp; Flange End-Caps
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={exportCrating.exportBundleReady}
+                      onChange={(e) => setExportCrating((prev) => ({ ...prev, exportBundleReady: e.target.checked }))}
+                      className="w-4 h-4 accent-[var(--gvpl-accent)]"
+                    />
+                    Export Bundle (Packing List / COO / MTC) Ready
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <Field
+                    label="Crate Dimensions (L x W x H)"
+                    value={exportCrating.dimensionsLwh}
+                    onChange={(v) => setExportCrating((prev) => ({ ...prev, dimensionsLwh: v }))}
+                    placeholder="e.g. 120x100x95 cm"
+                  />
+                  <Field
+                    label="Shipping Marks / Port"
+                    value={exportCrating.shippingMarks}
+                    onChange={(v) => setExportCrating((prev) => ({ ...prev, shippingMarks: v }))}
+                    placeholder="e.g. GVPL-EXP-01 / JEBEL ALI"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
 
           <TextAreaField label="Packing Remark" value={remark} onChange={setRemark} rows={2} />
         </div>
