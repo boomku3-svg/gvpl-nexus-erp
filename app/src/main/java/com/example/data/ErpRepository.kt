@@ -1880,14 +1880,19 @@ class ErpRepository(
         }
     }
 
+    @Volatile private var lastPresenceQuotaBackoffUntilMs: Long = 0L
+
     suspend fun upsertPresenceSession(
         deviceId: String,
         sessionId: String,
         displayName: String,
         role: String,
         appVersion: String,
-        isOnline: Boolean
+        isOnline: Boolean,
+        updateMemberDoc: Boolean = false
     ) {
+        val nowCheckMs = System.currentTimeMillis()
+        if (isOnline && nowCheckMs < lastPresenceQuotaBackoffUntilMs) return
         try {
             val uid = auth.currentUser?.uid ?: return
             val cleanDeviceId = deviceId.trim().ifBlank { "android_device" }.take(80)
@@ -1939,17 +1944,23 @@ class ErpRepository(
                 )
                 docRef.set(record.toCreateMap(uid, members)).await()
             }
-            val nowSeen = SimpleDateFormat("dd-MM HH:mm", Locale.US).format(Date(nowMs))
-            runCatching {
-                workspaceRef.collection("members").document(uid).update(
-                    mapOf(
-                        "online" to isOnline,
-                        "lastSeenText" to nowSeen,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            if (updateMemberDoc) {
+                val nowSeen = SimpleDateFormat("dd-MM HH:mm", Locale.US).format(Date(nowMs))
+                runCatching {
+                    workspaceRef.collection("members").document(uid).update(
+                        mapOf(
+                            "online" to isOnline,
+                            "lastSeenText" to nowSeen,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
-        } catch (_: Exception) {
+        } catch (err: Exception) {
+            val msg = err.localizedMessage.orEmpty().lowercase(Locale.US)
+            if (msg.contains("resource_exhausted") || msg.contains("quota exceeded")) {
+                lastPresenceQuotaBackoffUntilMs = System.currentTimeMillis() + 300_000L
+            }
             // Non-fatal presence heartbeat
         }
     }

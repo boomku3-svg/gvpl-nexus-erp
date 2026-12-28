@@ -38,9 +38,9 @@ import {
   type WorkspaceMember,
 } from '../src/types/erp';
 
-test('presence 45s TTL drops stale ghost sessions and deduplicates multi-device users', () => {
+test('presence 135s TTL drops stale ghost sessions and deduplicates multi-device users', () => {
   const now = 1_700_000_000_000;
-  assert.equal(PRESENCE_TTL_MS, 45_000);
+  assert.equal(PRESENCE_TTL_MS, 135_000);
   const pcAlive = {
     id: 'u1__pc1__s1',
     uid: 'u1',
@@ -73,7 +73,7 @@ test('presence 45s TTL drops stale ghost sessions and deduplicates multi-device 
     sessionId: 's3',
     platform: 'web' as const,
     status: 'online' as const,
-    clientHeartbeatMs: now - 60_000,
+    clientHeartbeatMs: now - 150_000,
     memberUids: ['u2'],
     createdBy: 'u2',
   } as PresenceSessionRecord;
@@ -324,7 +324,7 @@ test('server lastSeen takes precedence over fast client clock in presence check'
     sessionId: 's1',
     platform: 'web' as const,
     status: 'online' as const,
-    lastSeen: now - 90_000,
+    lastSeen: now - 150_000,
     clientHeartbeatMs: now - 1_000,
     memberUids: ['u1'],
     createdBy: 'u1',

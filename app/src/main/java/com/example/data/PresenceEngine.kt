@@ -69,8 +69,8 @@ data class OnlineUserPresenceSummary(
 )
 
 object PresenceEngine {
-    const val HEARTBEAT_INTERVAL_MS = 20_000L
-    const val STALE_SESSION_TTL_MS = 45_000L
+    const val HEARTBEAT_INTERVAL_MS = 60_000L
+    const val STALE_SESSION_TTL_MS = 135_000L
     const val STALE_TICKER_INTERVAL_MS = 10_000L
 
     private const val PREFS_NAME = "gvpl_presence_prefs_v1"

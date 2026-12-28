@@ -24,7 +24,7 @@ class GvplUpgradeSuiteTest {
     @Test
     fun presenceStaleTtlAndMultiDeviceDeduplication() {
         val now = 1_700_000_000_000L
-        assertEquals(45_000L, PresenceEngine.STALE_SESSION_TTL_MS)
+        assertEquals(135_000L, PresenceEngine.STALE_SESSION_TTL_MS)
         val pc = PresenceSessionRecord(
             id = "u1__pc__s1",
             uid = "u1",
@@ -53,7 +53,7 @@ class GvplUpgradeSuiteTest {
             sessionId = "s3",
             platform = "web",
             status = "online",
-            clientHeartbeatMs = now - 60_000L
+            clientHeartbeatMs = now - 150_000L
         )
         assertTrue(PresenceEngine.isPresenceSessionOnline(pc, now))
         assertFalse(PresenceEngine.isPresenceSessionOnline(ghost, now))

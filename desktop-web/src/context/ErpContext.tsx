@@ -2691,6 +2691,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.clearInterval(ticker);
   }, [accessStatus]);
 
+  const presenceMembersRef = useRef<WorkspaceMember[]>(members);
+  const presenceWorkspaceUidsRef = useRef<string[]>(workspace?.memberUids || []);
+  const presenceQuotaBackoffUntilRef = useRef<number>(0);
+  presenceMembersRef.current = members;
+  presenceWorkspaceUidsRef.current = workspace?.memberUids || [];
+
   useEffect(() => {
     if (!handles || !user || accessStatus !== 'ACTIVE') return;
     const deviceId = presenceDeviceIdRef.current;
@@ -2704,19 +2710,24 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS,
       sessionDocId
     );
-    const myMemberSnap = members.find((m) => m.uid === user.uid || m.id === user.uid);
-    const displayName = (myMemberSnap?.displayName || user.displayName || user.email?.split('@')[0] || 'GVPL Staff').slice(0, 120);
-    const role = (myMemberSnap?.role || 'staff').slice(0, 32);
-    const memberList = Array.from(
-      new Set([
-        user.uid,
-        ...(workspace?.memberUids || []),
-        ...members.filter((m) => m.active && m.uid).map((m) => m.uid),
-      ].filter(Boolean))
-    ).slice(0, 200);
+    const readIdentity = () => {
+      const mList = presenceMembersRef.current;
+      const myMemberSnap = mList.find((m) => m.uid === user.uid || m.id === user.uid);
+      const displayName = (myMemberSnap?.displayName || user.displayName || user.email?.split('@')[0] || 'GVPL Staff').slice(0, 120);
+      const role = (myMemberSnap?.role || 'staff').slice(0, 32);
+      const memberList = Array.from(
+        new Set([
+          user.uid,
+          ...(presenceWorkspaceUidsRef.current || []),
+          ...mList.filter((m) => m.active && m.uid).map((m) => m.uid),
+        ].filter(Boolean))
+      ).slice(0, 200);
+      return { displayName, role, memberList };
+    };
 
     const pushElectronOfflineTarget = (tok: string) => {
       latestIdTokenRef.current = tok;
+      const { displayName, role, memberList } = readIdentity();
       const desktopBridge = (window as unknown as {
         gvplDesktop?: { setPresenceOfflineTarget?: (target: unknown) => void };
       }).gvplDesktop;
@@ -2750,8 +2761,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         .catch(() => {});
     });
 
+    const isQuotaErr = (err: unknown): boolean => {
+      const msg = String((err as { message?: string; code?: string })?.code || (err as { message?: string })?.message || err || '').toLowerCase();
+      return msg.includes('resource-exhausted') || msg.includes('resource_exhausted') || msg.includes('quota exceeded');
+    };
+
     const writeSessionStatus = async (status: 'online' | 'offline') => {
       const nowMs = Date.now();
+      if (status === 'online' && nowMs < presenceQuotaBackoffUntilRef.current) return;
+      const { displayName, role, memberList } = readIdentity();
       lastPresenceWriteRef.current = nowMs;
       lastPresenceOnlineRef.current = status === 'online';
       const updatePayload = {
@@ -2784,17 +2802,25 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await setDoc(sessionRef, createPayload);
           presenceDocCreatedRef.current = true;
         }
-      } catch {
+      } catch (err) {
+        if (isQuotaErr(err)) {
+          presenceQuotaBackoffUntilRef.current = Date.now() + 300_000;
+          return;
+        }
         try {
           await setDoc(sessionRef, createPayload);
           presenceDocCreatedRef.current = true;
-        } catch {
+        } catch (err2) {
+          if (isQuotaErr(err2)) {
+            presenceQuotaBackoffUntilRef.current = Date.now() + 300_000;
+          }
           // ignore offline/unload transient error
         }
       }
     };
 
     const flushOfflineBeacon = () => {
+      const { displayName, role, memberList } = readIdentity();
       lastPresenceOnlineRef.current = false;
       sendOfflinePresenceKeepalive({
         config: handles.config,
@@ -2811,15 +2837,23 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const markOnlineIfVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      refreshTokenAndElectronTarget();
-      void writeSessionStatus('online');
-      setPresenceClockMs(Date.now());
       const now = Date.now();
-      if (!isDeviceOffline && now - lastResumeSyncAtRef.current > 1_500) {
+      setPresenceClockMs(now);
+      if (!lastPresenceOnlineRef.current || now - lastPresenceWriteRef.current > 15_000) {
+        refreshTokenAndElectronTarget();
+        void writeSessionStatus('online');
+      }
+      const erroredCols = Object.keys(syncErrorsRef.current);
+      if (
+        !isDeviceOffline &&
+        now >= presenceQuotaBackoffUntilRef.current &&
+        (erroredCols.length > 0 || now - lastResumeSyncAtRef.current > 300_000)
+      ) {
         lastResumeSyncAtRef.current = now;
-        const erroredCols = Object.keys(syncErrorsRef.current);
         erroredCols.forEach((col) => listenerReattachRef.current[col]?.());
-        void resyncAllRef.current(false);
+        if (erroredCols.length > 0) {
+          void resyncAllRef.current(false);
+        }
       }
     };
 
@@ -2833,9 +2867,6 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const onOnlineResume = () => {
       markOnlineIfVisible();
-      lastResumeSyncAtRef.current = Date.now();
-      Object.keys(syncErrorsRef.current).forEach((col) => listenerReattachRef.current[col]?.());
-      void resyncAllRef.current(false);
     };
 
     const onPageUnload = () => {
@@ -2868,7 +2899,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('pagehide', onPageUnload);
       window.removeEventListener('beforeunload', onPageUnload);
     };
-  }, [handles, user, accessStatus, isDeviceOffline, members, workspace?.memberUids]);
+  }, [handles, user, accessStatus, isDeviceOffline]);
 
   const onlineUsers = useMemo(
     () => aggregateOnlineUsers(rawPresenceSessions, members, presenceClockMs),
@@ -3570,7 +3601,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       setIsDeviceOffline(false);
       setOfflineGraceElapsed(false);
-      if (handles && user) {
+      const now = Date.now();
+      if (handles && user && now >= presenceQuotaBackoffUntilRef.current && now - lastResumeSyncAtRef.current > 300_000) {
+        lastResumeSyncAtRef.current = now;
         void resyncAll(false);
       }
     };

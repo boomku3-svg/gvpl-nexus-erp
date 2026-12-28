@@ -506,7 +506,7 @@ class ErpViewModel(
     fun triggerResumeServerSync(force: Boolean = false) {
         if (_session.value.status != AccessStatus.AUTHORIZED || isForceSyncing.value || _isDeviceOffline.value) return
         val now = System.currentTimeMillis()
-        if (!force && now - lastResumeSyncAtMs < 1_500L) return
+        if (!force && now - lastResumeSyncAtMs < 300_000L && _streamError.value.isNullOrBlank()) return
         lastResumeSyncAtMs = now
         viewModelScope.launch {
             val s = _session.value
@@ -1864,21 +1864,26 @@ class ErpViewModel(
             }
         }
         viewModelScope.launch {
-            combine(_session, _isForegroundPresence) { s, fg -> s to fg }
-                .collectLatest { (s, fg) ->
-                    if (s.status != AccessStatus.AUTHORIZED || !fg) return@collectLatest
-                    val name = s.member?.displayName?.ifBlank { null }
-                        ?: s.member?.email?.substringBefore("@")
-                        ?: "GVPL Staff"
-                    val role = s.member?.role?.ifBlank { "staff" } ?: "staff"
+            combine(
+                _session.map { (it.status == AccessStatus.AUTHORIZED) to it.member?.uid }.distinctUntilChanged(),
+                _isForegroundPresence
+            ) { (authorized, _), fg -> authorized to fg }
+                .collectLatest { (authorized, fg) ->
+                    if (!authorized || !fg) return@collectLatest
                     while (true) {
+                        val s = _session.value
+                        val name = s.member?.displayName?.ifBlank { null }
+                            ?: s.member?.email?.substringBefore("@")
+                            ?: "GVPL Staff"
+                        val role = s.member?.role?.ifBlank { "staff" } ?: "staff"
                         repository.upsertPresenceSession(
                             deviceId = presenceDeviceId,
                             sessionId = presenceSessionId,
                             displayName = name,
                             role = role,
                             appVersion = BuildConfig.VERSION_NAME,
-                            isOnline = true
+                            isOnline = true,
+                            updateMemberDoc = false
                         )
                         delay(PresenceEngine.HEARTBEAT_INTERVAL_MS)
                     }
@@ -2075,9 +2080,13 @@ class ErpViewModel(
         }
     }
 
+    private var lastPresenceOnlineWriteMs: Long = 0L
+
     fun setOnlinePresence(isOnline: Boolean) {
+        val wasForeground = _isForegroundPresence.value
         _isForegroundPresence.value = isOnline
         val s = _session.value
+        if (s.status != AccessStatus.AUTHORIZED) return
         val name = s.member?.displayName?.ifBlank { null }
             ?: s.member?.email?.substringBefore("@")
             ?: "GVPL Staff"
@@ -2092,6 +2101,9 @@ class ErpViewModel(
             )
             return
         }
+        val nowMs = System.currentTimeMillis()
+        if (wasForeground && nowMs - lastPresenceOnlineWriteMs < 15_000L) return
+        lastPresenceOnlineWriteMs = nowMs
         viewModelScope.launch {
             repository.upsertPresenceSession(
                 deviceId = presenceDeviceId,
@@ -2099,7 +2111,8 @@ class ErpViewModel(
                 displayName = name,
                 role = role,
                 appVersion = BuildConfig.VERSION_NAME,
-                isOnline = true
+                isOnline = true,
+                updateMemberDoc = false
             )
         }
     }

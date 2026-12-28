@@ -3,8 +3,8 @@ import type { FirebaseWebConfig } from './firebase';
 import { firestoreDbArg } from './cloudSyncParity';
 import { safeTimestampMillis } from './cloudSanitizer';
 
-export const PRESENCE_HEARTBEAT_MS = 20_000;
-export const PRESENCE_TTL_MS = 45_000;
+export const PRESENCE_HEARTBEAT_MS = 60_000;
+export const PRESENCE_TTL_MS = 135_000;
 
 const DEVICE_ID_STORAGE_KEY = 'gvpl_presence_device_id_v1';
 const SESSION_ID_STORAGE_KEY = 'gvpl_presence_session_id_v1';
