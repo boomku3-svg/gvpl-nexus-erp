@@ -12,6 +12,8 @@ import {
   parseSerialListText,
   planLineSerialReservation,
   formatSerialRangeSummary,
+  planExistingSoSerialDelta,
+  isValveSerialVoided,
 } from '../src/lib/valveSerialCounterEngine';
 import {
   computeWeightedCompletion,
@@ -32,6 +34,7 @@ import {
   type PrcRecord,
   type PresenceSessionRecord,
   type SalesDocRecord,
+  type ValveSerialRecord,
   type WorkspaceMember,
 } from '../src/types/erp';
 
@@ -328,4 +331,136 @@ test('server lastSeen takes precedence over fast client clock in presence check'
   } as unknown as PresenceSessionRecord;
   assert.equal(isPresenceSessionOnline(staleServerFastClient, now), false);
 });
+
+test('existing AUTO SO qty increase reserves only delta serials without touching originals', () => {
+  const existingSerials: ValveSerialRecord[] = Array.from({ length: 10 }, (_, idx) => ({
+    id: `vs-${idx + 1}`,
+    serialNo: `G26${String(idx + 1).padStart(4, '0')}`,
+    soNo: 'SO/26-27/010',
+    soLineKey: 'SO/26-27/010#L1',
+    prcNo: 'SO/26-27/010',
+    productName: 'Gate Valve 2"',
+    hydroResult: 'PENDING',
+    ndtStatus: 'PENDING',
+    finalResult: 'PENDING',
+    serialMode: 'AUTO',
+    remark: 'Reserved on SO/26-27/010',
+    memberUids: ['u1'],
+    createdBy: 'u1',
+  })) as ValveSerialRecord[];
+
+  const plan = planExistingSoSerialDelta({
+    soNo: 'SO/26-27/010',
+    lines: [{ itemName: 'Gate Valve 2"', qty: 12, serialMode: 'AUTO' }],
+    existingSerials,
+  });
+
+  assert.equal(plan.additionalAutoQty, 2);
+  assert.equal(plan.autoLineDeltas.length, 1);
+  assert.equal(plan.autoLineDeltas[0].deltaQty, 2);
+  assert.equal(plan.keptActiveSerials.length, 10);
+  assert.equal(plan.serialsToVoid.length, 0);
+  assert.equal(plan.blockedSerials.length, 0);
+});
+
+test('existing AUTO SO qty decrease voids trailing unused serials and blocks linked downstream serials', () => {
+  const existingSerials: ValveSerialRecord[] = Array.from({ length: 10 }, (_, idx) => ({
+    id: `vs-${idx + 1}`,
+    serialNo: `G26${String(idx + 1).padStart(4, '0')}`,
+    soNo: 'SO/26-27/010',
+    soLineKey: 'SO/26-27/010#L1',
+    prcNo: 'SO/26-27/010',
+    productName: 'Gate Valve 2"',
+    hydroResult: 'PENDING',
+    ndtStatus: 'PENDING',
+    finalResult: 'PENDING',
+    serialMode: 'AUTO',
+    remark: 'Reserved on SO/26-27/010',
+    memberUids: ['u1'],
+    createdBy: 'u1',
+  })) as ValveSerialRecord[];
+
+  const decPlan = planExistingSoSerialDelta({
+    soNo: 'SO/26-27/010',
+    lines: [{ itemName: 'Gate Valve 2"', qty: 8, serialMode: 'AUTO' }],
+    existingSerials,
+    statusTag: 'VOID',
+    reason: 'Qty reduced 10 -> 8',
+  });
+  assert.equal(decPlan.additionalAutoQty, 0);
+  assert.equal(decPlan.keptActiveSerials.length, 8);
+  assert.deepEqual(
+    decPlan.serialsToVoid.map((v) => v.serialNo).sort(),
+    ['G260009', 'G260010']
+  );
+  assert.ok(decPlan.serialsToVoid[0].nextRemark.includes('[VOID: Qty reduced 10 -> 8]'));
+  assert.equal(isValveSerialVoided({ remark: decPlan.serialsToVoid[0].nextRemark }), true);
+
+  // Linked downstream serial (#10 shipped via DC) must block voiding
+  const linkedSerials = existingSerials.map((s) =>
+    s.serialNo === 'G260010' ? { ...s, dcNo: 'DC/26-27/001' } : s
+  );
+  const blockedPlan = planExistingSoSerialDelta({
+    soNo: 'SO/26-27/010',
+    lines: [{ itemName: 'Gate Valve 2"', qty: 8, serialMode: 'AUTO' }],
+    existingSerials: linkedSerials,
+  });
+  assert.equal(blockedPlan.blockedSerials.length, 1);
+  assert.equal(blockedPlan.blockedSerials[0].serialNo, 'G260010');
+});
+
+test('SO cancel and reverse void all unused serials and block if any serial is linked downstream', () => {
+  const unusedSerials: ValveSerialRecord[] = [
+    {
+      id: 'vs-1',
+      serialNo: 'G260001',
+      soNo: 'SO/26-27/020',
+      soLineKey: 'SO/26-27/020#L1',
+      prcNo: 'SO/26-27/020',
+      productName: 'Ball Valve 1"',
+      hydroResult: 'PENDING',
+      ndtStatus: 'PENDING',
+      finalResult: 'PENDING',
+      serialMode: 'AUTO',
+      remark: 'Reserved on SO/26-27/020',
+    } as ValveSerialRecord,
+    {
+      id: 'vs-2',
+      serialNo: 'G260002',
+      soNo: 'SO/26-27/020',
+      soLineKey: 'SO/26-27/020#L1',
+      prcNo: 'SO/26-27/020',
+      productName: 'Ball Valve 1"',
+      hydroResult: 'PENDING',
+      ndtStatus: 'PENDING',
+      finalResult: 'PENDING',
+      serialMode: 'AUTO',
+      remark: 'Reserved on SO/26-27/020',
+    } as ValveSerialRecord,
+  ];
+
+  const cancelPlan = planExistingSoSerialDelta({
+    soNo: 'SO/26-27/020',
+    lines: [],
+    existingSerials: unusedSerials,
+    isCancellingOrReversing: true,
+    statusTag: 'CANCELLED',
+    reason: 'Customer cancelled SO',
+  });
+  assert.equal(cancelPlan.serialsToVoid.length, 2);
+  assert.equal(cancelPlan.blockedSerials.length, 0);
+  assert.ok(cancelPlan.serialsToVoid[0].nextRemark.includes('[CANCELLED: Customer cancelled SO]'));
+
+  const reverseBlockedPlan = planExistingSoSerialDelta({
+    soNo: 'SO/26-27/020',
+    lines: [],
+    existingSerials: [unusedSerials[0], { ...unusedSerials[1], prcNo: 'PRC/26-27/099' }],
+    isCancellingOrReversing: true,
+    statusTag: 'VOID',
+    reason: 'SO reversed to PENDING',
+  });
+  assert.equal(reverseBlockedPlan.blockedSerials.length, 1);
+  assert.equal(reverseBlockedPlan.blockedSerials[0].serialNo, 'G260002');
+});
+
 

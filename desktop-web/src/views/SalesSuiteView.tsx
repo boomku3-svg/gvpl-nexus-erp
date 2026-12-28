@@ -47,6 +47,7 @@ import {
   makeSoLineKey,
   normalizeSerialMode,
   parseSerialListText,
+  planExistingSoSerialDelta,
 } from '../lib/valveSerialCounterEngine';
 import { matchDispatchIbrStatus, safeLower } from '../lib/cloudSanitizer';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
@@ -408,6 +409,7 @@ export const SalesSuiteView: React.FC = () => {
     }
     let finalPayload = payload;
     const serialDocsToCreate: ReturnType<typeof buildReservedValveSerialDoc>[] = [];
+    const serialsToVoid: Array<{ id: string; serialNo: string; nextRemark: string; statusTag: 'VOID' | 'CANCELLED' }> = [];
     if (!existingId && payload.docType === 'SALES_ORDER') {
       const parsedSoLines = parseSalesLines(payload.itemsJson);
       const existingSerialSet = new Set(
@@ -506,6 +508,117 @@ export const SalesSuiteView: React.FC = () => {
         serialMode: primaryMode,
         serialSummary: formatSerialRangeSummary(allReserved).slice(0, 120),
       };
+    } else if (existingId && payload.docType === 'SALES_ORDER') {
+      const parsedSoLines = parseSalesLines(payload.itemsJson);
+      const isCancelling = String(payload.status || '').toUpperCase() === 'CANCELLED';
+      const activePrcRemarks = allPrcOrders
+        .filter((p) => String(p.status || '').toUpperCase() !== 'CANCELLED')
+        .map((p) => `${p.soNo || ''} ${p.prcNo || ''} ${p.remark || ''}`);
+      const deltaPlan = planExistingSoSerialDelta({
+        soNo: payload.docNo,
+        lines: parsedSoLines,
+        existingSerials: allValveSerials,
+        isCancellingOrReversing: isCancelling,
+        statusTag: isCancelling ? 'CANCELLED' : 'VOID',
+        reason: isCancelling ? `SO ${payload.docNo} cancelled` : `SO ${payload.docNo} edited`,
+        activePrcRemarks,
+      });
+      if (deltaPlan.blockedSerials.length > 0) {
+        const preview = deltaPlan.blockedSerials
+          .slice(0, 3)
+          .map((b) => `${b.serialNo} (${b.reason})`)
+          .join(', ');
+        const msg = `Cannot void/remove in-process or shipped serial(s): ${preview}. Reverse linked downstream entries first.`;
+        notify(msg, 'error');
+        throw new Error(msg);
+      }
+      const existingSerialSet = new Set(
+        allValveSerials.map((s) => String(s.serialNo || '').trim().toUpperCase()).filter(Boolean)
+      );
+      const seenNewCustom = new Set<string>();
+      for (const c of deltaPlan.customToCreate) {
+        const key = String(c.serialNo || '').trim().toUpperCase();
+        if (existingSerialSet.has(key) || seenNewCustom.has(key)) {
+          const msg = `Duplicate custom valve serial number "${c.serialNo}". Already-assigned or voided serials cannot be reused.`;
+          notify(msg, 'error');
+          throw new Error(msg);
+        }
+        seenNewCustom.add(key);
+      }
+      if (deltaPlan.additionalAutoQty > 0 && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const msg = 'Cannot reserve additional AUTO valve serials while offline. Reconnect to cloud before increasing quantity.';
+        notify(msg, 'error');
+        throw new Error(msg);
+      }
+      const autoBlock = deltaPlan.additionalAutoQty > 0
+        ? await reserveValveSerialSequence(deltaPlan.additionalAutoQty)
+        : [];
+      let autoCursor = 0;
+      const uid = user?.uid || currentMember?.uid || '';
+      const activeUids = workspaceMembers.filter((m) => m.active).map((m) => m.uid);
+      const members = activeUids.length ? activeUids : uid ? [uid] : [];
+      const newlyCreatedSerials: string[] = [];
+      for (const d of deltaPlan.autoLineDeltas) {
+        const seqSerials = autoBlock.slice(autoCursor, autoCursor + d.deltaQty);
+        autoCursor += d.deltaQty;
+        seqSerials.forEach((sn) => {
+          newlyCreatedSerials.push(sn);
+          serialDocsToCreate.push(
+            buildReservedValveSerialDoc({
+              serialNo: sn,
+              soNo: payload.docNo,
+              soLineKey: d.soLineKey,
+              serialMode: 'AUTO',
+              customerName: payload.customerName,
+              productName: d.itemName,
+              materialGrade: d.materialGrade,
+              prcNo: payload.docNo,
+              remark: `Delta reserved on ${payload.docNo} edit`,
+              memberUids: members,
+              createdBy: uid,
+            })
+          );
+        });
+      }
+      for (const c of deltaPlan.customToCreate) {
+        newlyCreatedSerials.push(c.serialNo);
+        serialDocsToCreate.push(
+          buildReservedValveSerialDoc({
+            serialNo: c.serialNo,
+            soNo: payload.docNo,
+            soLineKey: c.soLineKey,
+            serialMode: 'CUSTOM',
+            customerName: payload.customerName,
+            productName: c.itemName,
+            materialGrade: c.materialGrade,
+            prcNo: payload.docNo,
+            remark: `Added on ${payload.docNo} edit`,
+            memberUids: members,
+            createdBy: uid,
+          })
+        );
+      }
+      deltaPlan.serialsToVoid.forEach((v) => {
+        serialsToVoid.push({
+          id: v.id,
+          serialNo: v.serialNo,
+          nextRemark: v.nextRemark,
+          statusTag: v.statusTag,
+        });
+      });
+      const finalActiveSerials = [...deltaPlan.keptActiveSerials, ...newlyCreatedSerials];
+      if (isCancelling) {
+        finalPayload = {
+          ...payload,
+          serialSummary: prevDoc?.serialSummary || formatSerialRangeSummary(finalActiveSerials).slice(0, 120),
+        };
+      } else if (finalActiveSerials.length > 0 || deltaPlan.serialsToVoid.length > 0) {
+        finalPayload = {
+          ...payload,
+          serialMode: deltaPlan.primaryMode,
+          serialSummary: formatSerialRangeSummary(finalActiveSerials).slice(0, 120),
+        };
+      }
     }
     await saveRecord(
       FIRESTORE_COLLECTIONS.SALES_DOCS,
@@ -525,7 +638,31 @@ export const SalesSuiteView: React.FC = () => {
           vs.serialNo
         ).catch(() => {});
       }
-      notify(`Reserved ${serialDocsToCreate.length} valve serial(s) for ${finalPayload.docNo}.`, 'success');
+    }
+    if (serialsToVoid.length > 0) {
+      for (const v of serialsToVoid) {
+        const existingRec = allValveSerials.find((s) => s.id === v.id);
+        if (!existingRec) continue;
+        const {
+          id: _id,
+          memberUids: _m,
+          createdBy: _cb,
+          ...rest
+        } = existingRec;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.VALVE_SERIALS,
+          v.id,
+          { ...rest, remark: v.nextRemark } as unknown as Record<string, unknown>,
+          `Valve Serial ${v.statusTag}`,
+          v.serialNo
+        ).catch(() => {});
+      }
+    }
+    if (serialDocsToCreate.length > 0 || serialsToVoid.length > 0) {
+      const parts: string[] = [];
+      if (serialDocsToCreate.length > 0) parts.push(`${serialDocsToCreate.length} reserved`);
+      if (serialsToVoid.length > 0) parts.push(`${serialsToVoid.length} marked VOID/CANCELLED`);
+      notify(`Valve serials updated for ${finalPayload.docNo}: ${parts.join(', ')}.`, 'success');
     }
     if (!existingId && payload.sourceDocId) {
       const parentDoc = allSalesDocs.find(
@@ -655,6 +792,37 @@ export const SalesSuiteView: React.FC = () => {
             approvedDate: todayIsoDate(),
           }
         : {};
+    let cancelVoidList: Array<{ id: string; serialNo: string; nextRemark: string }> = [];
+    if (doc.docType === 'SALES_ORDER' && nextStatus === 'CANCELLED') {
+      const activePrcRemarks = allPrcOrders
+        .filter((p) => String(p.status || '').toUpperCase() !== 'CANCELLED')
+        .map((p) => `${p.soNo || ''} ${p.prcNo || ''} ${p.remark || ''}`);
+      const cancelPlan = planExistingSoSerialDelta({
+        soNo: doc.docNo,
+        lines: parseSalesLines(doc.itemsJson),
+        existingSerials: allValveSerials,
+        isCancellingOrReversing: true,
+        statusTag: 'CANCELLED',
+        reason: `SO ${doc.docNo} cancelled`,
+        activePrcRemarks,
+      });
+      if (cancelPlan.blockedSerials.length > 0) {
+        const preview = cancelPlan.blockedSerials
+          .slice(0, 3)
+          .map((b) => `${b.serialNo} (${b.reason})`)
+          .join(', ');
+        notify(
+          `Cannot cancel ${doc.docNo}: serial(s) already linked downstream (${preview}). Reverse linked entries first.`,
+          'error'
+        );
+        return;
+      }
+      cancelVoidList = cancelPlan.serialsToVoid.map((v) => ({
+        id: v.id,
+        serialNo: v.serialNo,
+        nextRemark: v.nextRemark,
+      }));
+    }
     await saveRecord(
       FIRESTORE_COLLECTIONS.SALES_DOCS,
       id,
@@ -662,7 +830,27 @@ export const SalesSuiteView: React.FC = () => {
       label,
       doc.docNo
     );
-    notify(`${doc.docNo} marked ${nextStatus.replace(/_/g, ' ')}`, 'success');
+    if (cancelVoidList.length > 0) {
+      for (const v of cancelVoidList) {
+        const existingRec = allValveSerials.find((s) => s.id === v.id);
+        if (!existingRec) continue;
+        const {
+          id: _sid,
+          memberUids: _m,
+          createdBy: _cb,
+          ...sRest
+        } = existingRec;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.VALVE_SERIALS,
+          v.id,
+          { ...sRest, remark: v.nextRemark } as unknown as Record<string, unknown>,
+          'Valve Serial CANCELLED',
+          v.serialNo
+        ).catch(() => {});
+      }
+    }
+    const serialNote = cancelVoidList.length > 0 ? ` (${cancelVoidList.length} serial(s) marked CANCELLED)` : '';
+    notify(`${doc.docNo} marked ${nextStatus.replace(/_/g, ' ')}${serialNote}`, 'success');
   };
 
   const handleReviseQuotation = (q: SalesDocRecord) => {

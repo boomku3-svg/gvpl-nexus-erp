@@ -6964,6 +6964,7 @@ class ErpViewModel(
             )
             var finalNormalized = normalized
             val serialDocsToCreate = mutableListOf<ValveSerialRecord>()
+            val serialsToVoid = mutableListOf<ValveSerialCounterEngine.SoSerialVoidAction>()
             if (isCreate && normalized.docType.equals("SALES_ORDER", ignoreCase = true) && parsedLines.isNotEmpty()) {
                 val existingSerialSet = allValveSerials.value
                     .map { it.serialNo.trim().uppercase() }
@@ -7063,6 +7064,110 @@ class ErpViewModel(
                     serialMode = primaryMode,
                     serialSummary = summary
                 )
+            } else if (!isCreate && normalized.docType.equals("SALES_ORDER", ignoreCase = true)) {
+                val isCancelling = normalized.status.equals("CANCELLED", ignoreCase = true)
+                val activePrcRemarks = allPrcs.value
+                    .filter { !it.status.equals("CANCELLED", ignoreCase = true) }
+                    .map { "${it.soNo} ${it.prcNo} ${it.remark}" }
+                val deltaPlan = ValveSerialCounterEngine.planExistingSoSerialDelta(
+                    soNo = normalized.docNo,
+                    lines = parsedLines,
+                    existingSerials = allValveSerials.value,
+                    isCancellingOrReversing = isCancelling,
+                    statusTag = if (isCancelling) "CANCELLED" else "VOID",
+                    reason = if (isCancelling) "SO ${normalized.docNo} cancelled" else "SO ${normalized.docNo} edited",
+                    activePrcRemarks = activePrcRemarks
+                )
+                if (deltaPlan.blockedSerials.isNotEmpty()) {
+                    val preview = deltaPlan.blockedSerials.take(3).joinToString(", ") { "${it.serialNo} (${it.reason})" }
+                    showMessage("Cannot void/remove in-process or shipped serial(s): $preview. Reverse linked downstream entries first.")
+                    return@launch
+                }
+                val existingSerialSet = allValveSerials.value
+                    .map { it.serialNo.trim().uppercase() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                val seenNewCustom = mutableSetOf<String>()
+                deltaPlan.customToCreate.forEach { c ->
+                    val key = c.serialNo.trim().uppercase()
+                    if (key in existingSerialSet || key in seenNewCustom) {
+                        showMessage("Duplicate custom valve serial number \"${c.serialNo}\". Already-assigned or voided serials cannot be reused.")
+                        return@launch
+                    }
+                    seenNewCustom.add(key)
+                }
+                val memberUidsList = members.value.filter { it.active }.map { it.uid }
+                    .ifEmpty { listOfNotNull(s.member?.uid).filter { it.isNotBlank() } }
+                val actorName = s.member?.displayName?.ifBlank { actor } ?: actor
+                val autoBlock = if (deltaPlan.additionalAutoQty > 0) {
+                    val res = repository.reserveValveSerialSequence(deltaPlan.additionalAutoQty, actorName, memberUidsList)
+                    if (res.isFailure) {
+                        val errMsg = res.exceptionOrNull()?.message
+                            ?: "Cannot reserve additional AUTO valve serials while offline. Reconnect and try again."
+                        showMessage(errMsg)
+                        return@launch
+                    }
+                    res.getOrNull().orEmpty()
+                } else {
+                    emptyList()
+                }
+                var autoCursor = 0
+                val newlyCreated = mutableListOf<String>()
+                deltaPlan.autoLineDeltas.forEach { d ->
+                    val seqSerials = autoBlock.subList(
+                        autoCursor.coerceAtMost(autoBlock.size),
+                        (autoCursor + d.deltaQty).coerceAtMost(autoBlock.size)
+                    )
+                    autoCursor += d.deltaQty
+                    seqSerials.forEach { sn ->
+                        newlyCreated.add(sn)
+                        serialDocsToCreate.add(
+                            ValveSerialCounterEngine.buildReservedSerialRecord(
+                                serialNo = sn,
+                                soNo = normalized.docNo,
+                                soLineKey = d.soLineKey,
+                                serialMode = "AUTO",
+                                customerName = normalized.customerName,
+                                productName = d.itemName,
+                                materialGrade = d.materialGrade,
+                                prcNo = normalized.docNo,
+                                remark = "Delta reserved on ${normalized.docNo} edit"
+                            )
+                        )
+                    }
+                }
+                deltaPlan.customToCreate.forEach { c ->
+                    newlyCreated.add(c.serialNo)
+                    serialDocsToCreate.add(
+                        ValveSerialCounterEngine.buildReservedSerialRecord(
+                            serialNo = c.serialNo,
+                            soNo = normalized.docNo,
+                            soLineKey = c.soLineKey,
+                            serialMode = "CUSTOM",
+                            customerName = normalized.customerName,
+                            productName = c.itemName,
+                            materialGrade = c.materialGrade,
+                            prcNo = normalized.docNo,
+                            remark = "Added on ${normalized.docNo} edit"
+                        )
+                    )
+                }
+                serialsToVoid.addAll(deltaPlan.serialsToVoid)
+                val finalActive = deltaPlan.keptActiveSerials + newlyCreated
+                finalNormalized = if (isCancelling) {
+                    normalized.copy(
+                        serialSummary = prevDoc?.serialSummary?.ifBlank {
+                            ValveSerialCounterEngine.formatSerialRangeSummary(finalActive).take(120)
+                        } ?: ValveSerialCounterEngine.formatSerialRangeSummary(finalActive).take(120)
+                    )
+                } else if (finalActive.isNotEmpty() || deltaPlan.serialsToVoid.isNotEmpty()) {
+                    normalized.copy(
+                        serialMode = deltaPlan.primaryMode,
+                        serialSummary = ValveSerialCounterEngine.formatSerialRangeSummary(finalActive).take(120)
+                    )
+                } else {
+                    normalized
+                }
             }
             val finalUpdates = updates + mapOf(
                 "serialMode" to finalNormalized.serialMode,
@@ -7079,7 +7184,18 @@ class ErpViewModel(
                                 emptyMap()
                             )
                         }
-                        val serialMsg = if (serialDocsToCreate.isNotEmpty()) " • ${serialDocsToCreate.size} serial(s) reserved" else ""
+                        serialsToVoid.forEach { v ->
+                            repository.updateFields(
+                                "valve_serials",
+                                v.id,
+                                mapOf("remark" to v.nextRemark)
+                            )
+                        }
+                        val serialParts = buildList {
+                            if (serialDocsToCreate.isNotEmpty()) add("${serialDocsToCreate.size} reserved")
+                            if (serialsToVoid.isNotEmpty()) add("${serialsToVoid.size} marked VOID/CANCELLED")
+                        }
+                        val serialMsg = if (serialParts.isNotEmpty()) " • ${serialParts.joinToString(", ")}" else ""
                         showMessage("Saved ${finalNormalized.docType.replace('_', ' ')} ${finalNormalized.docNo}$serialMsg")
                         repository.recordAuditLog(
                             module = "Sales",
@@ -7829,6 +7945,28 @@ class ErpViewModel(
             return
         }
 
+        val reversedSalesDoc = if (collectionName == "sales_docs" && plan.toStage == "PENDING") {
+            allSalesDocs.value.firstOrNull { it.id == docId }?.takeIf { it.docType.equals("SALES_ORDER", ignoreCase = true) }
+        } else null
+        val serialReversePlan = reversedSalesDoc?.let { so ->
+            ValveSerialCounterEngine.planExistingSoSerialDelta(
+                soNo = so.docNo,
+                lines = emptyList(),
+                existingSerials = allValveSerials.value,
+                isCancellingOrReversing = true,
+                statusTag = "VOID",
+                reason = "SO ${so.docNo} reversed to PENDING",
+                activePrcRemarks = allPrcs.value
+                    .filter { !it.status.equals("CANCELLED", ignoreCase = true) }
+                    .map { "${it.soNo} ${it.prcNo} ${it.remark}" }
+            )
+        }
+        if (serialReversePlan != null && serialReversePlan.blockedSerials.isNotEmpty()) {
+            val preview = serialReversePlan.blockedSerials.take(3).joinToString(", ") { "${it.serialNo} (${it.reason})" }
+            showMessage("Cannot reverse ${reversedSalesDoc.docNo}: serial(s) already linked downstream ($preview).")
+            return
+        }
+
         val displayRef = plan.docRef.ifBlank { label }
         requestConfirm(
             title = "Reverse $displayRef?",
@@ -7866,6 +8004,12 @@ class ErpViewModel(
                         )
                         return@launch
                     }
+                }
+
+                var voidedSerialCount = 0
+                serialReversePlan?.serialsToVoid?.forEach { vs ->
+                    val vRes = repository.updateFields("valve_serials", vs.id, mapOf("remark" to vs.nextRemark))
+                    if (vRes.isSuccess) voidedSerialCount += 1
                 }
 
                 val patchesByKey = buildMap<Pair<String, String>, Map<String, Any>> {
@@ -7945,13 +8089,14 @@ class ErpViewModel(
                     )
                 }
 
+                val voidSuffix = if (voidedSerialCount > 0) " • $voidedSerialCount valve serial(s) marked VOID" else ""
                 repository.recordAuditLog(
                     collectionName,
                     "REVERSE",
                     displayRef,
-                    plan.auditSummary.ifBlank { "Reversed $displayRef from ${plan.fromStage} back to ${plan.toStage}" }
+                    "${plan.auditSummary.ifBlank { "Reversed $displayRef from ${plan.fromStage} back to ${plan.toStage}" }}$voidSuffix"
                 )
-                showMessage("$displayRef reversed from ${plan.fromStage} back to ${plan.toStage}.")
+                showMessage("$displayRef reversed from ${plan.fromStage} back to ${plan.toStage}$voidSuffix.")
             }
         }
     }
@@ -15474,12 +15619,39 @@ class ErpViewModel(
             when (item.category) {
                 "SALES_ORDER" -> {
                     val so = allSalesDocs.value.firstOrNull { it.id == item.id } ?: return@launch
+                    val cancelPlan = ValveSerialCounterEngine.planExistingSoSerialDelta(
+                        soNo = so.docNo,
+                        lines = emptyList(),
+                        existingSerials = allValveSerials.value,
+                        isCancellingOrReversing = true,
+                        statusTag = "CANCELLED",
+                        reason = "SO ${so.docNo} rejected: $cleanReason",
+                        activePrcRemarks = allPrcs.value
+                            .filter { !it.status.equals("CANCELLED", ignoreCase = true) }
+                            .map { "${it.soNo} ${it.prcNo} ${it.remark}" }
+                    )
+                    if (cancelPlan.blockedSerials.isNotEmpty()) {
+                        val preview = cancelPlan.blockedSerials.take(3).joinToString(", ") { "${it.serialNo} (${it.reason})" }
+                        showMessage("Cannot reject ${so.docNo}: serial(s) already linked downstream ($preview).")
+                        return@launch
+                    }
                     val meta = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(so)
                     val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
                         so.termsAndConditions,
                         meta.copy(approvalState = ApprovalStateValues.REJECTED, approvedBy = actor, approvedAt = stamp, rejectedReason = cleanReason)
                     )
                     repository.updateFields("sales_docs", so.id, mapOf("status" to "CANCELLED", "termsAndConditions" to nextTerms, "remark" to "Rejected: $cleanReason".take(390)))
+                    cancelPlan.serialsToVoid.forEach { vs ->
+                        repository.updateFields("valve_serials", vs.id, mapOf("remark" to vs.nextRemark))
+                    }
+                    if (cancelPlan.serialsToVoid.isNotEmpty()) {
+                        repository.recordAuditLog(
+                            module = "Sales",
+                            action = "UPDATE",
+                            docRef = so.docNo,
+                            summary = "Rejected SO ${so.docNo} • ${cancelPlan.serialsToVoid.size} valve serial(s) marked CANCELLED"
+                        )
+                    }
                 }
                 "MRP_RUN" -> {
                     val mrp = bomDefinitions.value.firstOrNull { it.id == item.id } ?: return@launch

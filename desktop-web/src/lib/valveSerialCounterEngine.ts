@@ -238,3 +238,337 @@ export function inferHighestSeqForPrefix(
   }
   return maxSeq;
 }
+
+export function isValveSerialVoided(
+  serial: Partial<Pick<ValveSerialRecord, 'remark' | 'ndtStatus'>>
+): boolean {
+  const ndt = String(serial?.ndtStatus || '').trim().toUpperCase();
+  if (ndt === 'VOID' || ndt === 'CANCELLED') return true;
+  const rem = String(serial?.remark || '').toUpperCase();
+  return rem.includes('[VOID') || rem.includes('[CANCELLED');
+}
+
+export function markValveSerialVoidRemark(
+  existingRemark: string | undefined | null,
+  reason: string,
+  statusTag: 'VOID' | 'CANCELLED' = 'VOID'
+): string {
+  const cleanReason = String(reason || 'SO updated').trim().slice(0, 120);
+  const tag = `[${statusTag}: ${cleanReason}]`;
+  const base = String(existingRemark || '').trim();
+  if (!base) return tag.slice(0, 500);
+  if (base.toUpperCase().includes(`[${statusTag}:`)) return base.slice(0, 500);
+  const combined = `${base} ${tag}`;
+  return combined.length <= 500 ? combined : `${base.slice(0, Math.max(0, 499 - tag.length))} ${tag}`;
+}
+
+export function isValveSerialLinkedDownstream(
+  serial: Partial<
+    Pick<
+      ValveSerialRecord,
+      | 'serialNo'
+      | 'soNo'
+      | 'prcNo'
+      | 'packingNo'
+      | 'dcNo'
+      | 'invoiceNo'
+      | 'mtcNo'
+      | 'hydroResult'
+      | 'ndtStatus'
+      | 'finalResult'
+    >
+  >,
+  soNo: string,
+  activePrcRemarks: string[] = []
+): string | null {
+  const norm = (v?: string | null) => String(v || '').trim().toUpperCase();
+  const serialNo = norm(serial?.serialNo);
+  const cleanSo = norm(soNo || serial?.soNo);
+  if (norm(serial?.invoiceNo)) return `Linked to Invoice ${serial.invoiceNo}`;
+  if (norm(serial?.dcNo)) return `Linked to Delivery Challan ${serial.dcNo}`;
+  if (norm(serial?.packingNo)) return `Linked to Packing ${serial.packingNo}`;
+  if (norm(serial?.mtcNo)) return `Linked to MTC ${serial.mtcNo}`;
+  const hydro = norm(serial?.hydroResult);
+  if (hydro && hydro !== 'PENDING') return `Hydro test already recorded (${hydro})`;
+  const finalRes = norm(serial?.finalResult);
+  if (finalRes && finalRes !== 'PENDING') return `Final QC already recorded (${finalRes})`;
+  const ndt = norm(serial?.ndtStatus);
+  if (ndt && ndt !== 'PENDING' && ndt !== 'VOID' && ndt !== 'CANCELLED') {
+    return `NDT status already recorded (${ndt})`;
+  }
+  const prcNo = norm(serial?.prcNo);
+  if (prcNo && prcNo !== cleanSo && prcNo !== 'PENDING_PRC') {
+    return `Linked to PRC ${serial.prcNo}`;
+  }
+  if (serialNo && activePrcRemarks.some((r) => norm(r).includes(serialNo))) {
+    return `Referenced in active PRC`;
+  }
+  return null;
+}
+
+export interface SoSerialDeltaLineInput {
+  itemName: string;
+  materialGrade?: string;
+  qty: number;
+  serialMode?: string;
+  customSerials?: string;
+}
+
+export interface SoSerialAutoLineDelta {
+  lineIndex: number;
+  soLineKey: string;
+  itemName: string;
+  materialGrade: string;
+  existingActiveCount: number;
+  deltaQty: number;
+}
+
+export interface SoSerialCustomCreate {
+  lineIndex: number;
+  soLineKey: string;
+  itemName: string;
+  materialGrade: string;
+  serialNo: string;
+}
+
+export interface SoSerialVoidAction {
+  id: string;
+  serialNo: string;
+  soLineKey: string;
+  nextRemark: string;
+  statusTag: 'VOID' | 'CANCELLED';
+}
+
+export interface SoSerialDeltaPlan {
+  additionalAutoQty: number;
+  autoLineDeltas: SoSerialAutoLineDelta[];
+  customToCreate: SoSerialCustomCreate[];
+  serialsToVoid: SoSerialVoidAction[];
+  blockedSerials: Array<{ serialNo: string; reason: string }>;
+  keptActiveSerials: string[];
+  primaryMode: ValveSerialMode;
+}
+
+function compareSerialOrderDesc(a: ValveSerialRecord, b: ValveSerialRecord): number {
+  const pa = parseValveSerialFormat(a.serialNo);
+  const pb = parseValveSerialFormat(b.serialNo);
+  if (pa && pb && pa.prefix === pb.prefix) return pb.seq - pa.seq;
+  return String(b.serialNo || '').localeCompare(String(a.serialNo || ''));
+}
+
+export function planExistingSoSerialDelta(params: {
+  soNo: string;
+  lines: SoSerialDeltaLineInput[];
+  existingSerials: ValveSerialRecord[];
+  isCancellingOrReversing?: boolean;
+  statusTag?: 'VOID' | 'CANCELLED';
+  reason?: string;
+  activePrcRemarks?: string[];
+}): SoSerialDeltaPlan {
+  const cleanSo = String(params.soNo || '').trim().toUpperCase();
+  const statusTag: 'VOID' | 'CANCELLED' = params.statusTag || 'VOID';
+  const reason = String(
+    params.reason || (params.isCancellingOrReversing ? `SO ${cleanSo} ${statusTag}` : `SO ${cleanSo} qty reduced`)
+  ).trim();
+  const prcRemarks = params.activePrcRemarks || [];
+
+  const forThisSoActive = params.existingSerials.filter(
+    (s) => String(s.soNo || '').trim().toUpperCase() === cleanSo && !isValveSerialVoided(s)
+  );
+
+  if (params.isCancellingOrReversing) {
+    const serialsToVoid: SoSerialVoidAction[] = [];
+    const blockedSerials: Array<{ serialNo: string; reason: string }> = [];
+    const keptActiveSerials: string[] = [];
+    for (const s of forThisSoActive) {
+      const linkReason = isValveSerialLinkedDownstream(s, cleanSo, prcRemarks);
+      if (linkReason) {
+        blockedSerials.push({ serialNo: s.serialNo, reason: linkReason });
+        keptActiveSerials.push(s.serialNo);
+      } else {
+        serialsToVoid.push({
+          id: s.id,
+          serialNo: s.serialNo,
+          soLineKey: s.soLineKey || '',
+          nextRemark: markValveSerialVoidRemark(s.remark, reason, statusTag),
+          statusTag,
+        });
+      }
+    }
+    return {
+      additionalAutoQty: 0,
+      autoLineDeltas: [],
+      customToCreate: [],
+      serialsToVoid,
+      blockedSerials,
+      keptActiveSerials,
+      primaryMode: 'NONE',
+    };
+  }
+
+  const autoLineDeltas: SoSerialAutoLineDelta[] = [];
+  const customToCreate: SoSerialCustomCreate[] = [];
+  const serialsToVoid: SoSerialVoidAction[] = [];
+  const blockedSerials: Array<{ serialNo: string; reason: string }> = [];
+  const keptActiveSerials: string[] = [];
+  const usedActiveIds = new Set<string>();
+  let additionalAutoQty = 0;
+  let primaryMode: ValveSerialMode = 'NONE';
+
+  params.lines.forEach((ln, idx) => {
+    const mode = normalizeSerialMode(ln.serialMode);
+    const lineQty = Math.ceil(Math.max(0, Number(ln.qty) || 0));
+    const soLineKey = makeSoLineKey(params.soNo, idx);
+    const lineActive = forThisSoActive.filter(
+      (s) =>
+        !usedActiveIds.has(s.id) &&
+        String(s.soLineKey || '').trim().toUpperCase() === soLineKey.toUpperCase()
+    );
+    lineActive.forEach((s) => usedActiveIds.add(s.id));
+
+    if (mode === 'AUTO') {
+      if (lineQty > 0 || lineActive.length > 0) primaryMode = 'AUTO';
+      const autoActive = lineActive.filter((s) => normalizeSerialMode(s.serialMode) === 'AUTO' || !s.serialMode);
+      const nonAutoActive = lineActive.filter((s) => !autoActive.includes(s));
+      nonAutoActive.forEach((s) => {
+        const linkReason = isValveSerialLinkedDownstream(s, cleanSo, prcRemarks);
+        if (linkReason) {
+          blockedSerials.push({ serialNo: s.serialNo, reason: linkReason });
+          keptActiveSerials.push(s.serialNo);
+        } else {
+          serialsToVoid.push({
+            id: s.id,
+            serialNo: s.serialNo,
+            soLineKey,
+            nextRemark: markValveSerialVoidRemark(s.remark, reason, statusTag),
+            statusTag,
+          });
+        }
+      });
+
+      if (lineQty > autoActive.length) {
+        const deltaQty = lineQty - autoActive.length;
+        additionalAutoQty += deltaQty;
+        autoLineDeltas.push({
+          lineIndex: idx,
+          soLineKey,
+          itemName: ln.itemName,
+          materialGrade: ln.materialGrade || '',
+          existingActiveCount: autoActive.length,
+          deltaQty,
+        });
+        autoActive.forEach((s) => keptActiveSerials.push(s.serialNo));
+      } else if (lineQty < autoActive.length) {
+        const dropCount = autoActive.length - lineQty;
+        const sortedDesc = [...autoActive].sort(compareSerialOrderDesc);
+        let dropped = 0;
+        for (const s of sortedDesc) {
+          if (dropped < dropCount) {
+            const linkReason = isValveSerialLinkedDownstream(s, cleanSo, prcRemarks);
+            if (linkReason) {
+              blockedSerials.push({ serialNo: s.serialNo, reason: linkReason });
+              keptActiveSerials.push(s.serialNo);
+            } else {
+              serialsToVoid.push({
+                id: s.id,
+                serialNo: s.serialNo,
+                soLineKey,
+                nextRemark: markValveSerialVoidRemark(s.remark, reason, statusTag),
+                statusTag,
+              });
+              dropped += 1;
+            }
+          } else {
+            keptActiveSerials.push(s.serialNo);
+          }
+        }
+      } else {
+        autoActive.forEach((s) => keptActiveSerials.push(s.serialNo));
+      }
+    } else if (mode === 'CUSTOM') {
+      if (primaryMode === 'NONE') primaryMode = 'CUSTOM';
+      const desired = parseSerialListText(ln.customSerials);
+      const desiredSet = new Set(desired);
+      const activeBySn = new Map(
+        lineActive.map((s) => [String(s.serialNo || '').trim().toUpperCase(), s])
+      );
+      desired.forEach((sn) => {
+        if (activeBySn.has(sn)) {
+          keptActiveSerials.push(sn);
+        } else {
+          customToCreate.push({
+            lineIndex: idx,
+            soLineKey,
+            itemName: ln.itemName,
+            materialGrade: ln.materialGrade || '',
+            serialNo: sn,
+          });
+        }
+      });
+      lineActive.forEach((s) => {
+        const sn = String(s.serialNo || '').trim().toUpperCase();
+        if (!desiredSet.has(sn)) {
+          const linkReason = isValveSerialLinkedDownstream(s, cleanSo, prcRemarks);
+          if (linkReason) {
+            blockedSerials.push({ serialNo: s.serialNo, reason: linkReason });
+            keptActiveSerials.push(s.serialNo);
+          } else {
+            serialsToVoid.push({
+              id: s.id,
+              serialNo: s.serialNo,
+              soLineKey,
+              nextRemark: markValveSerialVoidRemark(s.remark, reason, statusTag),
+              statusTag,
+            });
+          }
+        }
+      });
+    } else {
+      lineActive.forEach((s) => {
+        const linkReason = isValveSerialLinkedDownstream(s, cleanSo, prcRemarks);
+        if (linkReason) {
+          blockedSerials.push({ serialNo: s.serialNo, reason: linkReason });
+          keptActiveSerials.push(s.serialNo);
+        } else {
+          serialsToVoid.push({
+            id: s.id,
+            serialNo: s.serialNo,
+            soLineKey,
+            nextRemark: markValveSerialVoidRemark(s.remark, reason, statusTag),
+            statusTag,
+          });
+        }
+      });
+    }
+  });
+
+  // Any active serials belonging to removed SO lines (lineIndex beyond params.lines.length)
+  forThisSoActive
+    .filter((s) => !usedActiveIds.has(s.id))
+    .forEach((s) => {
+      const linkReason = isValveSerialLinkedDownstream(s, cleanSo, prcRemarks);
+      if (linkReason) {
+        blockedSerials.push({ serialNo: s.serialNo, reason: linkReason });
+        keptActiveSerials.push(s.serialNo);
+      } else {
+        serialsToVoid.push({
+          id: s.id,
+          serialNo: s.serialNo,
+          soLineKey: s.soLineKey || '',
+          nextRemark: markValveSerialVoidRemark(s.remark, reason, statusTag),
+          statusTag,
+        });
+      }
+    });
+
+  return {
+    additionalAutoQty,
+    autoLineDeltas,
+    customToCreate,
+    serialsToVoid,
+    blockedSerials,
+    keptActiveSerials,
+    primaryMode,
+  };
+}
+

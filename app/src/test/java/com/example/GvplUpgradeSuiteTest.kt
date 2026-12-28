@@ -172,4 +172,116 @@ class GvplUpgradeSuiteTest {
         assertTrue(alerts.any { it.title.contains("Overdue Vendor SLA") })
         assertTrue(alerts.any { it.title.contains("SO Short by 7 pcs") })
     }
+
+    @Test
+    fun existingAutoSoDeltaQtyIncreaseReservesOnlyDelta() {
+        val existing = (1..10).map { idx ->
+            com.example.data.ValveSerialRecord(
+                id = "vs-$idx",
+                serialNo = "G26${idx.toString().padStart(4, '0')}",
+                soNo = "SO/26-27/010",
+                soLineKey = "SO/26-27/010#L1",
+                prcNo = "SO/26-27/010",
+                productName = "Gate Valve 2\"",
+                serialMode = "AUTO",
+                remark = "Reserved on SO/26-27/010"
+            )
+        }
+        val plan = ValveSerialCounterEngine.planExistingSoSerialDelta(
+            soNo = "SO/26-27/010",
+            lines = listOf(com.example.data.SalesLineItem(itemName = "Gate Valve 2\"", qty = 12.0, serialMode = "AUTO")),
+            existingSerials = existing
+        )
+        assertEquals(2, plan.additionalAutoQty)
+        assertEquals(1, plan.autoLineDeltas.size)
+        assertEquals(2, plan.autoLineDeltas[0].deltaQty)
+        assertEquals(10, plan.keptActiveSerials.size)
+        assertTrue(plan.serialsToVoid.isEmpty())
+        assertTrue(plan.blockedSerials.isEmpty())
+    }
+
+    @Test
+    fun existingAutoSoQtyDecreaseVoidsTrailingAndBlocksLinkedDownstream() {
+        val existing = (1..10).map { idx ->
+            com.example.data.ValveSerialRecord(
+                id = "vs-$idx",
+                serialNo = "G26${idx.toString().padStart(4, '0')}",
+                soNo = "SO/26-27/010",
+                soLineKey = "SO/26-27/010#L1",
+                prcNo = "SO/26-27/010",
+                productName = "Gate Valve 2\"",
+                serialMode = "AUTO",
+                remark = "Reserved on SO/26-27/010"
+            )
+        }
+        val decPlan = ValveSerialCounterEngine.planExistingSoSerialDelta(
+            soNo = "SO/26-27/010",
+            lines = listOf(com.example.data.SalesLineItem(itemName = "Gate Valve 2\"", qty = 8.0, serialMode = "AUTO")),
+            existingSerials = existing,
+            statusTag = "VOID",
+            reason = "Qty reduced 10 -> 8"
+        )
+        assertEquals(0, decPlan.additionalAutoQty)
+        assertEquals(8, decPlan.keptActiveSerials.size)
+        assertEquals(listOf("G260009", "G260010"), decPlan.serialsToVoid.map { it.serialNo }.sorted())
+        assertTrue(decPlan.serialsToVoid[0].nextRemark.contains("[VOID: Qty reduced 10 -> 8]"))
+        assertTrue(ValveSerialCounterEngine.isValveSerialVoided(existing[0].copy(remark = decPlan.serialsToVoid[0].nextRemark)))
+
+        val linked = existing.map { if (it.serialNo == "G260010") it.copy(dcNo = "DC/26-27/001") else it }
+        val blockedPlan = ValveSerialCounterEngine.planExistingSoSerialDelta(
+            soNo = "SO/26-27/010",
+            lines = listOf(com.example.data.SalesLineItem(itemName = "Gate Valve 2\"", qty = 8.0, serialMode = "AUTO")),
+            existingSerials = linked
+        )
+        assertEquals(1, blockedPlan.blockedSerials.size)
+        assertEquals("G260010", blockedPlan.blockedSerials[0].serialNo)
+    }
+
+    @Test
+    fun soCancelAndReverseVoidUnusedSerialsAndBlockInProcess() {
+        val unused = listOf(
+            com.example.data.ValveSerialRecord(
+                id = "vs-1",
+                serialNo = "G260001",
+                soNo = "SO/26-27/020",
+                soLineKey = "SO/26-27/020#L1",
+                prcNo = "SO/26-27/020",
+                productName = "Ball Valve 1\"",
+                serialMode = "AUTO",
+                remark = "Reserved on SO/26-27/020"
+            ),
+            com.example.data.ValveSerialRecord(
+                id = "vs-2",
+                serialNo = "G260002",
+                soNo = "SO/26-27/020",
+                soLineKey = "SO/26-27/020#L1",
+                prcNo = "SO/26-27/020",
+                productName = "Ball Valve 1\"",
+                serialMode = "AUTO",
+                remark = "Reserved on SO/26-27/020"
+            )
+        )
+        val cancelPlan = ValveSerialCounterEngine.planExistingSoSerialDelta(
+            soNo = "SO/26-27/020",
+            lines = emptyList(),
+            existingSerials = unused,
+            isCancellingOrReversing = true,
+            statusTag = "CANCELLED",
+            reason = "Customer cancelled SO"
+        )
+        assertEquals(2, cancelPlan.serialsToVoid.size)
+        assertTrue(cancelPlan.blockedSerials.isEmpty())
+        assertTrue(cancelPlan.serialsToVoid[0].nextRemark.contains("[CANCELLED: Customer cancelled SO]"))
+
+        val reverseBlocked = ValveSerialCounterEngine.planExistingSoSerialDelta(
+            soNo = "SO/26-27/020",
+            lines = emptyList(),
+            existingSerials = listOf(unused[0], unused[1].copy(prcNo = "PRC/26-27/099")),
+            isCancellingOrReversing = true,
+            statusTag = "VOID",
+            reason = "SO reversed to PENDING"
+        )
+        assertEquals(1, reverseBlocked.blockedSerials.size)
+        assertEquals("G260002", reverseBlocked.blockedSerials[0].serialNo)
+    }
 }

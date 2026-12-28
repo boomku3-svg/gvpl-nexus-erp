@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type Auth, type User } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged, type Auth, type User } from 'firebase/auth';
 import { loadWebVaultSecret, saveWebVaultSecret } from '../lib/webSecretVault';
 import { sharedWebRateLimiter } from '../lib/rateLimiter';
 import { buildWriteFingerprint, sharedWriteIdempotency } from '../lib/idempotencyGuard';
@@ -52,6 +52,7 @@ import {
   DEFAULT_VALVE_SERIAL_PREFIX,
   formatSerialRangeSummary,
   generateSequentialSerials,
+  planExistingSoSerialDelta,
   sanitizeSerialPrefix,
 } from '../lib/valveSerialCounterEngine';
 import {
@@ -2714,31 +2715,40 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ].filter(Boolean))
     ).slice(0, 200);
 
+    const pushElectronOfflineTarget = (tok: string) => {
+      latestIdTokenRef.current = tok;
+      const desktopBridge = (window as unknown as {
+        gvplDesktop?: { setPresenceOfflineTarget?: (target: unknown) => void };
+      }).gvplDesktop;
+      if (desktopBridge?.setPresenceOfflineTarget && handles.config?.projectId) {
+        desktopBridge.setPresenceOfflineTarget({
+          projectId: handles.config.projectId,
+          databaseId: handles.config.databaseId || '(default)',
+          workspaceId: ERP_CONSTANTS.WORKSPACE_ID,
+          sessionDocId,
+          platform,
+          displayName,
+          role,
+          appVersion: APP_VERSION,
+          memberUids: memberList,
+          idToken: tok,
+        });
+      }
+    };
+
     const refreshTokenAndElectronTarget = () => {
       void user.getIdToken()
-        .then((tok) => {
-          latestIdTokenRef.current = tok;
-          const desktopBridge = (window as unknown as {
-            gvplDesktop?: { setPresenceOfflineTarget?: (target: unknown) => void };
-          }).gvplDesktop;
-          if (desktopBridge?.setPresenceOfflineTarget && handles.config?.projectId) {
-            desktopBridge.setPresenceOfflineTarget({
-              projectId: handles.config.projectId,
-              databaseId: handles.config.databaseId || '(default)',
-              workspaceId: ERP_CONSTANTS.WORKSPACE_ID,
-              sessionDocId,
-              platform,
-              displayName,
-              role,
-              appVersion: APP_VERSION,
-              memberUids: memberList,
-              idToken: tok,
-            });
-          }
-        })
+        .then((tok) => pushElectronOfflineTarget(tok))
         .catch(() => {});
     };
     refreshTokenAndElectronTarget();
+
+    const unsubIdToken = onIdTokenChanged(handles.auth, (nextUser) => {
+      if (!nextUser || nextUser.uid !== user.uid) return;
+      void nextUser.getIdToken()
+        .then((tok) => pushElectronOfflineTarget(tok))
+        .catch(() => {});
+    });
 
     const writeSessionStatus = async (status: 'online' | 'offline') => {
       const nowMs = Date.now();
@@ -2850,6 +2860,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, PRESENCE_HEARTBEAT_MS);
 
     return () => {
+      unsubIdToken();
       window.clearInterval(timer);
       window.removeEventListener('focus', markOnlineIfVisible);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -7392,6 +7403,36 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify(primarySizeErr, 'error');
         return false;
       }
+      const reversedSalesDoc =
+        collectionName === FIRESTORE_COLLECTIONS.SALES_DOCS && plan.toStage === 'PENDING'
+          ? rawSalesDocsRef.current.find((sd) => sd.id === id) || null
+          : null;
+      const serialReversePlan =
+        reversedSalesDoc && reversedSalesDoc.docType === 'SALES_ORDER'
+          ? planExistingSoSerialDelta({
+              soNo: reversedSalesDoc.docNo,
+              lines: [],
+              existingSerials: rawValveSerials,
+              isCancellingOrReversing: true,
+              statusTag: 'VOID',
+              reason: `SO ${reversedSalesDoc.docNo} reversed to PENDING`,
+              activePrcRemarks: rawPrcOrders
+                .filter((p) => String(p.status || '').toUpperCase() !== 'CANCELLED')
+                .map((p) => `${p.soNo || ''} ${p.prcNo || ''} ${p.remark || ''}`),
+            })
+          : null;
+      if (serialReversePlan && serialReversePlan.blockedSerials.length > 0) {
+        const preview = serialReversePlan.blockedSerials
+          .slice(0, 3)
+          .map((b) => `${b.serialNo} (${b.reason})`)
+          .join(', ');
+        notify(
+          `Cannot reverse ${reversedSalesDoc?.docNo || docRefLabel}: serial(s) already linked downstream (${preview}).`,
+          'error'
+        );
+        return false;
+      }
+
       await updateDoc(doc(wsCol(db, collectionName), id), {
         ...sanitizedPrimary,
         updatedByName: actorName,
@@ -7405,11 +7446,25 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           notify(secSizeErr, 'error');
           return false;
         }
+        const extraMeta =
+          sec.collectionName === FIRESTORE_COLLECTIONS.VALVE_SERIALS
+            ? { updatedAt: serverTimestamp() }
+            : { updatedByName: actorName, updatedAt: serverTimestamp() };
         await updateDoc(doc(wsCol(db, sec.collectionName), sec.docId), {
           ...sanitizedSec,
-          updatedByName: actorName,
-          updatedAt: serverTimestamp(),
+          ...extraMeta,
         });
+      }
+
+      let voidedSerialCount = 0;
+      if (serialReversePlan && serialReversePlan.serialsToVoid.length > 0) {
+        for (const vs of serialReversePlan.serialsToVoid) {
+          await updateDoc(doc(wsCol(db, FIRESTORE_COLLECTIONS.VALVE_SERIALS), vs.id), {
+            remark: vs.nextRemark,
+            updatedAt: serverTimestamp(),
+          });
+          voidedSerialCount += 1;
+        }
       }
 
       const patchMap = new Map<string, Record<string, unknown>>();
@@ -7446,17 +7501,18 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
 
+      const voidSuffix = voidedSerialCount > 0 ? ` • ${voidedSerialCount} valve serial(s) marked VOID` : '';
       await writeAudit(
         db,
         actor,
         moduleLabel,
         'REVERSE',
         plan.docRef || docRefLabel,
-        plan.auditSummary || `Reversed ${plan.docRef || docRefLabel} from ${plan.fromStage} back to ${plan.toStage}`
+        `${plan.auditSummary || `Reversed ${plan.docRef || docRefLabel} from ${plan.fromStage} back to ${plan.toStage}`}${voidSuffix}`
       );
       setLastServerSyncAt(nowDisplayTime());
       notify(
-        `${plan.docRef || docRefLabel} reversed from ${plan.fromStage} back to ${plan.toStage}.`,
+        `${plan.docRef || docRefLabel} reversed from ${plan.fromStage} back to ${plan.toStage}${voidSuffix}.`,
         'success'
       );
       return true;

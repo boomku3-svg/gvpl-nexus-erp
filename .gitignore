@@ -16,8 +16,15 @@
 local.properties
 .env
 debug.keystore
+debug.keystore.base64
+*.keystore
+*.jks
+google-services.json
+app/google-services.json
 .android-preview/
 *-debug.log
+node_modules/
+dist/
 desktop-web/node_modules/
 desktop-web/dist/
 desktop-web/release/

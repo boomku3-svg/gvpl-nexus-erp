@@ -220,4 +220,339 @@ object ValveSerialCounterEngine {
         }
         return maxSeq
     }
+
+    fun isValveSerialVoided(serial: ValveSerialRecord): Boolean {
+        val ndt = serial.ndtStatus.trim().uppercase()
+        if (ndt == "VOID" || ndt == "CANCELLED") return true
+        val rem = serial.remark.uppercase()
+        return rem.contains("[VOID") || rem.contains("[CANCELLED")
+    }
+
+    fun markValveSerialVoidRemark(
+        existingRemark: String,
+        reason: String,
+        statusTag: String = "VOID"
+    ): String {
+        val cleanTag = if (statusTag.equals("CANCELLED", ignoreCase = true)) "CANCELLED" else "VOID"
+        val cleanReason = reason.trim().ifBlank { "SO updated" }.take(120)
+        val tag = "[$cleanTag: $cleanReason]"
+        val base = existingRemark.trim()
+        if (base.isEmpty()) return tag.take(500)
+        if (base.uppercase().contains("[$cleanTag:")) return base.take(500)
+        val combined = "$base $tag"
+        return if (combined.length <= 500) combined else "${base.take((499 - tag.length).coerceAtLeast(0))} $tag"
+    }
+
+    fun isValveSerialLinkedDownstream(
+        serial: ValveSerialRecord,
+        soNo: String,
+        activePrcRemarks: List<String> = emptyList()
+    ): String? {
+        val cleanSo = soNo.ifBlank { serial.soNo }.trim().uppercase()
+        val serialNo = serial.serialNo.trim().uppercase()
+        if (serial.invoiceNo.isNotBlank()) return "Linked to Invoice ${serial.invoiceNo}"
+        if (serial.dcNo.isNotBlank()) return "Linked to Delivery Challan ${serial.dcNo}"
+        if (serial.packingNo.isNotBlank()) return "Linked to Packing ${serial.packingNo}"
+        if (serial.mtcNo.isNotBlank()) return "Linked to MTC ${serial.mtcNo}"
+        val hydro = serial.hydroResult.trim().uppercase()
+        if (hydro.isNotEmpty() && hydro != "PENDING") return "Hydro test already recorded ($hydro)"
+        val finalRes = serial.finalResult.trim().uppercase()
+        if (finalRes.isNotEmpty() && finalRes != "PENDING") return "Final QC already recorded ($finalRes)"
+        val ndt = serial.ndtStatus.trim().uppercase()
+        if (ndt.isNotEmpty() && ndt != "PENDING" && ndt != "VOID" && ndt != "CANCELLED") {
+            return "NDT status already recorded ($ndt)"
+        }
+        val prcNo = serial.prcNo.trim().uppercase()
+        if (prcNo.isNotEmpty() && prcNo != cleanSo && prcNo != "PENDING_PRC") {
+            return "Linked to PRC ${serial.prcNo}"
+        }
+        if (serialNo.isNotEmpty() && activePrcRemarks.any { it.uppercase().contains(serialNo) }) {
+            return "Referenced in active PRC"
+        }
+        return null
+    }
+
+    data class SoSerialAutoLineDelta(
+        val lineIndex: Int,
+        val soLineKey: String,
+        val itemName: String,
+        val materialGrade: String,
+        val existingActiveCount: Int,
+        val deltaQty: Int
+    )
+
+    data class SoSerialCustomCreate(
+        val lineIndex: Int,
+        val soLineKey: String,
+        val itemName: String,
+        val materialGrade: String,
+        val serialNo: String
+    )
+
+    data class SoSerialVoidAction(
+        val id: String,
+        val serialNo: String,
+        val soLineKey: String,
+        val nextRemark: String,
+        val statusTag: String
+    )
+
+    data class SoSerialBlocked(
+        val serialNo: String,
+        val reason: String
+    )
+
+    data class SoSerialDeltaPlan(
+        val additionalAutoQty: Int,
+        val autoLineDeltas: List<SoSerialAutoLineDelta>,
+        val customToCreate: List<SoSerialCustomCreate>,
+        val serialsToVoid: List<SoSerialVoidAction>,
+        val blockedSerials: List<SoSerialBlocked>,
+        val keptActiveSerials: List<String>,
+        val primaryMode: String
+    )
+
+    private fun compareSerialOrderDesc(a: ValveSerialRecord, b: ValveSerialRecord): Int {
+        val pa = parseValveSerialFormat(a.serialNo)
+        val pb = parseValveSerialFormat(b.serialNo)
+        if (pa != null && pb != null && pa.prefix == pb.prefix) {
+            return pb.seq.compareTo(pa.seq)
+        }
+        return b.serialNo.compareTo(a.serialNo)
+    }
+
+    fun planExistingSoSerialDelta(
+        soNo: String,
+        lines: List<SalesLineItem>,
+        existingSerials: List<ValveSerialRecord>,
+        isCancellingOrReversing: Boolean = false,
+        statusTag: String = "VOID",
+        reason: String = "",
+        activePrcRemarks: List<String> = emptyList()
+    ): SoSerialDeltaPlan {
+        val cleanSo = soNo.trim().uppercase()
+        val cleanTag = if (statusTag.equals("CANCELLED", ignoreCase = true)) "CANCELLED" else "VOID"
+        val resolvedReason = reason.trim().ifBlank {
+            if (isCancellingOrReversing) "SO $cleanSo $cleanTag" else "SO $cleanSo qty reduced"
+        }
+
+        val forThisSoActive = existingSerials.filter {
+            it.soNo.trim().uppercase() == cleanSo && !isValveSerialVoided(it)
+        }
+
+        if (isCancellingOrReversing) {
+            val serialsToVoid = mutableListOf<SoSerialVoidAction>()
+            val blockedSerials = mutableListOf<SoSerialBlocked>()
+            val keptActiveSerials = mutableListOf<String>()
+            forThisSoActive.forEach { s ->
+                val linkReason = isValveSerialLinkedDownstream(s, cleanSo, activePrcRemarks)
+                if (linkReason != null) {
+                    blockedSerials.add(SoSerialBlocked(s.serialNo, linkReason))
+                    keptActiveSerials.add(s.serialNo)
+                } else {
+                    serialsToVoid.add(
+                        SoSerialVoidAction(
+                            id = s.id,
+                            serialNo = s.serialNo,
+                            soLineKey = s.soLineKey,
+                            nextRemark = markValveSerialVoidRemark(s.remark, resolvedReason, cleanTag),
+                            statusTag = cleanTag
+                        )
+                    )
+                }
+            }
+            return SoSerialDeltaPlan(
+                additionalAutoQty = 0,
+                autoLineDeltas = emptyList(),
+                customToCreate = emptyList(),
+                serialsToVoid = serialsToVoid,
+                blockedSerials = blockedSerials,
+                keptActiveSerials = keptActiveSerials,
+                primaryMode = "NONE"
+            )
+        }
+
+        val autoLineDeltas = mutableListOf<SoSerialAutoLineDelta>()
+        val customToCreate = mutableListOf<SoSerialCustomCreate>()
+        val serialsToVoid = mutableListOf<SoSerialVoidAction>()
+        val blockedSerials = mutableListOf<SoSerialBlocked>()
+        val keptActiveSerials = mutableListOf<String>()
+        val usedActiveIds = mutableSetOf<String>()
+        var additionalAutoQty = 0
+        var primaryMode = "NONE"
+
+        lines.forEachIndexed { idx, ln ->
+            val mode = normalizeSerialMode(ln.serialMode)
+            val lineQty = ceil(ln.qty.coerceAtLeast(0.0)).toInt()
+            val soLineKey = makeSoLineKey(soNo, idx)
+            val lineActive = forThisSoActive.filter {
+                it.id !in usedActiveIds && it.soLineKey.trim().uppercase() == soLineKey.uppercase()
+            }
+            lineActive.forEach { usedActiveIds.add(it.id) }
+
+            when (mode) {
+                "AUTO" -> {
+                    if (lineQty > 0 || lineActive.isNotEmpty()) primaryMode = "AUTO"
+                    val autoActive = lineActive.filter {
+                        normalizeSerialMode(it.serialMode) == "AUTO" || it.serialMode.isBlank()
+                    }
+                    val nonAutoActive = lineActive.filter { it !in autoActive }
+                    nonAutoActive.forEach { s ->
+                        val linkReason = isValveSerialLinkedDownstream(s, cleanSo, activePrcRemarks)
+                        if (linkReason != null) {
+                            blockedSerials.add(SoSerialBlocked(s.serialNo, linkReason))
+                            keptActiveSerials.add(s.serialNo)
+                        } else {
+                            serialsToVoid.add(
+                                SoSerialVoidAction(
+                                    id = s.id,
+                                    serialNo = s.serialNo,
+                                    soLineKey = soLineKey,
+                                    nextRemark = markValveSerialVoidRemark(s.remark, resolvedReason, cleanTag),
+                                    statusTag = cleanTag
+                                )
+                            )
+                        }
+                    }
+
+                    when {
+                        lineQty > autoActive.size -> {
+                            val deltaQty = lineQty - autoActive.size
+                            additionalAutoQty += deltaQty
+                            autoLineDeltas.add(
+                                SoSerialAutoLineDelta(
+                                    lineIndex = idx,
+                                    soLineKey = soLineKey,
+                                    itemName = ln.itemName,
+                                    materialGrade = ln.materialGrade,
+                                    existingActiveCount = autoActive.size,
+                                    deltaQty = deltaQty
+                                )
+                            )
+                            autoActive.forEach { keptActiveSerials.add(it.serialNo) }
+                        }
+                        lineQty < autoActive.size -> {
+                            val dropCount = autoActive.size - lineQty
+                            val sortedDesc = autoActive.sortedWith(::compareSerialOrderDesc)
+                            var dropped = 0
+                            sortedDesc.forEach { s ->
+                                if (dropped < dropCount) {
+                                    val linkReason = isValveSerialLinkedDownstream(s, cleanSo, activePrcRemarks)
+                                    if (linkReason != null) {
+                                        blockedSerials.add(SoSerialBlocked(s.serialNo, linkReason))
+                                        keptActiveSerials.add(s.serialNo)
+                                    } else {
+                                        serialsToVoid.add(
+                                            SoSerialVoidAction(
+                                                id = s.id,
+                                                serialNo = s.serialNo,
+                                                soLineKey = soLineKey,
+                                                nextRemark = markValveSerialVoidRemark(s.remark, resolvedReason, cleanTag),
+                                                statusTag = cleanTag
+                                            )
+                                        )
+                                        dropped += 1
+                                    }
+                                } else {
+                                    keptActiveSerials.add(s.serialNo)
+                                }
+                            }
+                        }
+                        else -> autoActive.forEach { keptActiveSerials.add(it.serialNo) }
+                    }
+                }
+                "CUSTOM" -> {
+                    if (primaryMode == "NONE") primaryMode = "CUSTOM"
+                    val desired = parseSerialListText(ln.customSerials)
+                    val desiredSet = desired.toSet()
+                    val activeBySn = lineActive.associateBy { it.serialNo.trim().uppercase() }
+                    desired.forEach { sn ->
+                        if (sn in activeBySn) {
+                            keptActiveSerials.add(sn)
+                        } else {
+                            customToCreate.add(
+                                SoSerialCustomCreate(
+                                    lineIndex = idx,
+                                    soLineKey = soLineKey,
+                                    itemName = ln.itemName,
+                                    materialGrade = ln.materialGrade,
+                                    serialNo = sn
+                                )
+                            )
+                        }
+                    }
+                    lineActive.forEach { s ->
+                        val sn = s.serialNo.trim().uppercase()
+                        if (sn !in desiredSet) {
+                            val linkReason = isValveSerialLinkedDownstream(s, cleanSo, activePrcRemarks)
+                            if (linkReason != null) {
+                                blockedSerials.add(SoSerialBlocked(s.serialNo, linkReason))
+                                keptActiveSerials.add(s.serialNo)
+                            } else {
+                                serialsToVoid.add(
+                                    SoSerialVoidAction(
+                                        id = s.id,
+                                        serialNo = s.serialNo,
+                                        soLineKey = soLineKey,
+                                        nextRemark = markValveSerialVoidRemark(s.remark, resolvedReason, cleanTag),
+                                        statusTag = cleanTag
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    lineActive.forEach { s ->
+                        val linkReason = isValveSerialLinkedDownstream(s, cleanSo, activePrcRemarks)
+                        if (linkReason != null) {
+                            blockedSerials.add(SoSerialBlocked(s.serialNo, linkReason))
+                            keptActiveSerials.add(s.serialNo)
+                        } else {
+                            serialsToVoid.add(
+                                SoSerialVoidAction(
+                                    id = s.id,
+                                    serialNo = s.serialNo,
+                                    soLineKey = soLineKey,
+                                    nextRemark = markValveSerialVoidRemark(s.remark, resolvedReason, cleanTag),
+                                    statusTag = cleanTag
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        forThisSoActive
+            .filter { it.id !in usedActiveIds }
+            .forEach { s ->
+                val linkReason = isValveSerialLinkedDownstream(s, cleanSo, activePrcRemarks)
+                if (linkReason != null) {
+                    blockedSerials.add(SoSerialBlocked(s.serialNo, linkReason))
+                    keptActiveSerials.add(s.serialNo)
+                } else {
+                    serialsToVoid.add(
+                        SoSerialVoidAction(
+                            id = s.id,
+                            serialNo = s.serialNo,
+                            soLineKey = s.soLineKey,
+                            nextRemark = markValveSerialVoidRemark(s.remark, resolvedReason, cleanTag),
+                            statusTag = cleanTag
+                        )
+                    )
+                }
+            }
+
+        return SoSerialDeltaPlan(
+            additionalAutoQty = additionalAutoQty,
+            autoLineDeltas = autoLineDeltas,
+            customToCreate = customToCreate,
+            serialsToVoid = serialsToVoid,
+            blockedSerials = blockedSerials,
+            keptActiveSerials = keptActiveSerials,
+            primaryMode = primaryMode
+        )
+    }
 }
+
