@@ -64,12 +64,14 @@ import com.example.data.IbrRemarkItem
 import com.example.data.IbrSubTab
 import com.example.data.UnifiedIbrOrderRow
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DriveAttachmentCardViewer
 import com.example.ui.components.DriveAttachmentPickerField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
@@ -77,6 +79,8 @@ import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.KpiTile
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
@@ -1037,81 +1041,125 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                 KeyValueLine("Heat / Inv / Date", "${m.heatNo.ifBlank { "-" }} | ${m.invoiceNo.ifBlank { "-" }} | ${m.certDate}")
 
                                 Spacer(Modifier.height(8.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (canWrite && avail > 0.0) {
-                                        Button(
-                                            onClick = {
-                                                releaseTargetMtc = m
-                                                releasePrefillClient = m.clientLock
-                                                releasePrefillOrder = ""
-                                                releasePrefillSr = ""
-                                                releasePrefillQty = ""
-                                                releasePrefillSource = "QUALITY_IBR"
-                                                releasePrefillPrc = ""
-                                                releasePrefillManualOrderId = null
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("ibr_consume_${m.no}")
-                                        ) { Text("Release / Consume") }
-                                    }
-                                    if (canWrite && m.custodyLocation.equals("OFFICE", true)) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                dispatchTargetMtc = m
-                                                releasePrefillClient = m.clientLock
-                                                releasePrefillOrder = ""
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) { Text("Dispatch MTC") }
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            selectedTraceMtcId = m.id
-                                            activeTab = IbrSubTab.TRACE
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) { Text("Trace") }
-                                    if (canModify) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                if (canEditCheck.allowed) {
-                                                    adminOverrideUnlocked = false
-                                                    loadMtcIntoIntake(m, false)
-                                                } else if (session.isAdmin) {
-                                                    pendingUnlockMtc = m
-                                                } else {
-                                                    viewModel.showMessage(canEditCheck.reason ?: "Edit locked.")
-                                                }
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            Text(
-                                                when {
-                                                    canEditCheck.allowed -> "Edit"
-                                                    session.isAdmin -> "Unlock"
-                                                    else -> "Locked"
-                                                }
+                                AdaptiveRowActions(
+                                    actions = buildList {
+                                        if (canWrite && avail > 0.0) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "ibr_consume_${m.id}",
+                                                    label = "Release / Consume",
+                                                    shortLabel = "Release / Consume",
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    testTag = "ibr_consume_${m.no}",
+                                                    onClick = {
+                                                        releaseTargetMtc = m
+                                                        releasePrefillClient = m.clientLock
+                                                        releasePrefillOrder = ""
+                                                        releasePrefillSr = ""
+                                                        releasePrefillQty = ""
+                                                        releasePrefillSource = "QUALITY_IBR"
+                                                        releasePrefillPrc = ""
+                                                        releasePrefillManualOrderId = null
+                                                    }
+                                                )
                                             )
                                         }
-                                    }
-                                    if (canWrite) {
-                                        OutlinedButton(
-                                            onClick = { loadMtcIntoIntake(m, true) },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) { Text("Duplicate") }
-                                    }
-                                    if (canDelete) {
-                                        IconButton(onClick = {
-                                            if (canDelCheck.allowed) viewModel.deleteIbrMtc(m)
-                                            else viewModel.showMessage(canDelCheck.reason ?: "Delete blocked.")
-                                        }) {
-                                            Icon(
-                                                GvplIcons.TrashDelete,
-                                                contentDescription = "Delete MTC",
-                                                tint = if (canDelCheck.allowed) t.dangerInk else t.textMeta
+                                        if (canWrite && m.custodyLocation.equals("OFFICE", true)) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "ibr_dispatch_${m.id}",
+                                                    label = "Dispatch MTC",
+                                                    shortLabel = "Dispatch MTC",
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.INFO,
+                                                    testTag = "ibr_dispatch_${m.no}",
+                                                    onClick = {
+                                                        dispatchTargetMtc = m
+                                                        releasePrefillClient = m.clientLock
+                                                        releasePrefillOrder = ""
+                                                    }
+                                                )
                                             )
                                         }
-                                    }
-                                }
+                                        add(
+                                            ErpRowAction(
+                                                id = "ibr_trace_${m.id}",
+                                                label = "Traceability Tree",
+                                                shortLabel = "Trace",
+                                                group = RowActionGroup.SAFE,
+                                                tone = RowActionTone.DEFAULT,
+                                                testTag = "ibr_trace_${m.no}",
+                                                onClick = {
+                                                    selectedTraceMtcId = m.id
+                                                    activeTab = IbrSubTab.TRACE
+                                                }
+                                            )
+                                        )
+                                        if (canModify) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "ibr_edit_${m.id}",
+                                                    label = when {
+                                                        canEditCheck.allowed -> "Edit MTC"
+                                                        session.isAdmin -> "Unlock MTC"
+                                                        else -> "Locked"
+                                                    },
+                                                    shortLabel = when {
+                                                        canEditCheck.allowed -> "Edit"
+                                                        session.isAdmin -> "Unlock"
+                                                        else -> "Locked"
+                                                    },
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    testTag = "ibr_edit_${m.no}",
+                                                    onClick = {
+                                                        if (canEditCheck.allowed) {
+                                                            adminOverrideUnlocked = false
+                                                            loadMtcIntoIntake(m, false)
+                                                        } else if (session.isAdmin) {
+                                                            pendingUnlockMtc = m
+                                                        } else {
+                                                            viewModel.showMessage(canEditCheck.reason ?: "Edit locked.")
+                                                        }
+                                                    }
+                                                )
+                                            )
+                                        }
+                                        if (canWrite) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "ibr_dup_${m.id}",
+                                                    label = "Duplicate MTC",
+                                                    shortLabel = "Duplicate",
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.DEFAULT,
+                                                    testTag = "ibr_dup_${m.no}",
+                                                    onClick = { loadMtcIntoIntake(m, true) }
+                                                )
+                                            )
+                                        }
+                                        if (canDelete) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "ibr_del_${m.id}",
+                                                    label = "Delete MTC",
+                                                    shortLabel = "Delete",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    tone = RowActionTone.DANGER,
+                                                    iconOnlyInline = true,
+                                                    testTag = "ibr_del_${m.no}",
+                                                    onClick = {
+                                                        if (canDelCheck.allowed) viewModel.deleteIbrMtc(m)
+                                                        else viewModel.showMessage(canDelCheck.reason ?: "Delete blocked.")
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    },
+                                    menuTag = "ibr_mtc_actions_${m.id}"
+                                )
                             }
                         }
                     }
@@ -1200,9 +1248,22 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                         Text(ord.description, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                     }
                                     if (canDelete && ord.source == "MANUAL_IBR" && ord.manualRecord != null) {
-                                        IconButton(onClick = { viewModel.deleteIbrOrder(ord.manualRecord) }) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete Manual IBR Order", tint = t.dangerInk)
-                                        }
+                                        AdaptiveRowActions(
+                                            actions = listOf(
+                                                ErpRowAction(
+                                                    id = "del_ibr_ord_${ord.rowKey}",
+                                                    label = "Delete Manual IBR Order",
+                                                    shortLabel = "Delete",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    tone = RowActionTone.DANGER,
+                                                    iconOnlyInline = true,
+                                                    testTag = "del_ibr_ord_${ord.rowKey}",
+                                                    onClick = { viewModel.deleteIbrOrder(ord.manualRecord) }
+                                                )
+                                            ),
+                                            menuTag = "ibr_ord_actions_${ord.rowKey}"
+                                        )
                                     }
                                 }
 
@@ -1305,34 +1366,57 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                 }
                                 KeyValueLine("PO No / Date", "${mv.poNo.ifBlank { "-" }} | ${mv.poDate.ifBlank { "-" }}")
                                 Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            PrintAndExportService.printHtmlDocument(
-                                                context,
-                                                "IBR_GatePass_${mv.mtcNo}",
-                                                IbrEngine.buildGatePassHtml(company ?: CompanyInfo(), mv, relMtc)
+                                AdaptiveRowActions(
+                                    actions = buildList {
+                                        add(
+                                            ErpRowAction(
+                                                id = "gatepass_ibr_${mv.id}",
+                                                label = "Print Gate Pass",
+                                                shortLabel = "Gate Pass",
+                                                icon = GvplIcons.PrintDoc,
+                                                group = RowActionGroup.SAFE,
+                                                tone = RowActionTone.DEFAULT,
+                                                testTag = "gatepass_ibr_${mv.id}",
+                                                onClick = {
+                                                    PrintAndExportService.printHtmlDocument(
+                                                        context,
+                                                        "IBR_GatePass_${mv.mtcNo}",
+                                                        IbrEngine.buildGatePassHtml(company ?: CompanyInfo(), mv, relMtc)
+                                                    )
+                                                }
                                             )
-                                        },
-                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                    ) {
-                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print Gate Pass", modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Gate Pass")
-                                    }
-                                    if (canModify) {
-                                        Button(
-                                            onClick = { viewModel.returnIbrCustodyToOffice(mv) },
-                                            colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                        ) { Text("Mark Returned") }
-                                    }
-                                    if (canDelete) {
-                                        IconButton(onClick = { viewModel.deleteIbrMove(mv) }) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete Custody Record", tint = t.dangerInk)
+                                        )
+                                        if (canModify) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "return_ibr_${mv.id}",
+                                                    label = "Mark Returned",
+                                                    shortLabel = "Mark Returned",
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.SUCCESS,
+                                                    testTag = "return_ibr_${mv.id}",
+                                                    onClick = { viewModel.returnIbrCustodyToOffice(mv) }
+                                                )
+                                            )
                                         }
-                                    }
-                                }
+                                        if (canDelete) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "del_ibr_move_${mv.id}",
+                                                    label = "Delete Custody Record",
+                                                    shortLabel = "Delete",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    tone = RowActionTone.DANGER,
+                                                    iconOnlyInline = true,
+                                                    testTag = "del_ibr_move_${mv.id}",
+                                                    onClick = { viewModel.deleteIbrMove(mv) }
+                                                )
+                                            )
+                                        }
+                                    },
+                                    menuTag = "ibr_move_actions_${mv.id}"
+                                )
                             }
                         }
                     }
@@ -1352,20 +1436,45 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         StatusBadge("RETURNED", BadgeTone.SUCCESS)
-                                        IconButton(onClick = {
-                                            PrintAndExportService.printHtmlDocument(
-                                                context,
-                                                "IBR_GatePass_${mv.mtcNo}",
-                                                IbrEngine.buildGatePassHtml(company ?: CompanyInfo(), mv, relMtc)
-                                            )
-                                        }) {
-                                            Icon(GvplIcons.PrintDoc, contentDescription = "Print Returned Gate Pass", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                        }
-                                        if (canDelete) {
-                                            IconButton(onClick = { viewModel.deleteIbrMove(mv) }) {
-                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete Returned Custody Record", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                            }
-                                        }
+                                        AdaptiveRowActions(
+                                            actions = buildList {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "print_ret_ibr_${mv.id}",
+                                                        label = "Print Returned Gate Pass",
+                                                        shortLabel = "Print",
+                                                        icon = GvplIcons.PrintDoc,
+                                                        group = RowActionGroup.SAFE,
+                                                        tone = RowActionTone.DEFAULT,
+                                                        iconOnlyInline = true,
+                                                        testTag = "print_ret_ibr_${mv.id}",
+                                                        onClick = {
+                                                            PrintAndExportService.printHtmlDocument(
+                                                                context,
+                                                                "IBR_GatePass_${mv.mtcNo}",
+                                                                IbrEngine.buildGatePassHtml(company ?: CompanyInfo(), mv, relMtc)
+                                                            )
+                                                        }
+                                                    )
+                                                )
+                                                if (canDelete) {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "del_ret_ibr_${mv.id}",
+                                                            label = "Delete Returned Custody Record",
+                                                            shortLabel = "Delete",
+                                                            icon = GvplIcons.TrashDelete,
+                                                            group = RowActionGroup.DELETE,
+                                                            tone = RowActionTone.DANGER,
+                                                            iconOnlyInline = true,
+                                                            testTag = "del_ret_ibr_${mv.id}",
+                                                            onClick = { viewModel.deleteIbrMove(mv) }
+                                                        )
+                                                    )
+                                                }
+                                            },
+                                            menuTag = "ibr_ret_move_actions_${mv.id}"
+                                        )
                                     }
                                 }
                             }
@@ -1452,34 +1561,57 @@ fun IbrSuiteScreen(viewModel: ErpViewModel) {
                                     )
                                 }
                                 Spacer(Modifier.height(8.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (canModify && l.status == "INSPECTION PENDING") {
-                                        Button(
-                                            onClick = { verifyQcTargetLog = l },
-                                            colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) { Text("Verify QC") }
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            PrintAndExportService.printHtmlDocument(
-                                                context,
-                                                "IBR_Slip_${l.mtcNo}",
-                                                IbrEngine.buildConsumptionSlipHtml(company ?: CompanyInfo(), l, relMtc)
+                                AdaptiveRowActions(
+                                    actions = buildList {
+                                        if (canModify && l.status == "INSPECTION PENDING") {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "verify_ibr_log_${l.id}",
+                                                    label = "Verify QC",
+                                                    shortLabel = "Verify QC",
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.SUCCESS,
+                                                    testTag = "verify_ibr_log_${l.id}",
+                                                    onClick = { verifyQcTargetLog = l }
+                                                )
                                             )
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print Consumption Slip", modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Print Slip")
-                                    }
-                                    if (canDelete) {
-                                        IconButton(onClick = { viewModel.deleteIbrLogWithReversal(l) }) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete Log & Reverse Stock", tint = t.dangerInk)
                                         }
-                                    }
-                                }
+                                        add(
+                                            ErpRowAction(
+                                                id = "print_ibr_log_${l.id}",
+                                                label = "Print Consumption Slip",
+                                                shortLabel = "Print Slip",
+                                                icon = GvplIcons.PrintDoc,
+                                                group = RowActionGroup.SAFE,
+                                                tone = RowActionTone.DEFAULT,
+                                                testTag = "print_ibr_log_${l.id}",
+                                                onClick = {
+                                                    PrintAndExportService.printHtmlDocument(
+                                                        context,
+                                                        "IBR_Slip_${l.mtcNo}",
+                                                        IbrEngine.buildConsumptionSlipHtml(company ?: CompanyInfo(), l, relMtc)
+                                                    )
+                                                }
+                                            )
+                                        )
+                                        if (canDelete) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "del_ibr_log_${l.id}",
+                                                    label = "Delete Log & Reverse Stock",
+                                                    shortLabel = "Delete",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    tone = RowActionTone.DANGER,
+                                                    iconOnlyInline = true,
+                                                    testTag = "del_ibr_log_${l.id}",
+                                                    onClick = { viewModel.deleteIbrLogWithReversal(l) }
+                                                )
+                                            )
+                                        }
+                                    },
+                                    menuTag = "ibr_log_actions_${l.id}"
+                                )
                             }
                         }
                     }

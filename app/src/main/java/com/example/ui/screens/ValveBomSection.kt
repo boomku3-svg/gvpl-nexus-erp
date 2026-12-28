@@ -59,7 +59,11 @@ import com.example.data.MultiLevelBomStep
 import com.example.data.Phase3Engines
 import com.example.data.PrcRecord
 import com.example.data.StoreTxnRecord
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpRowAction
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
 import org.json.JSONArray
@@ -177,37 +181,77 @@ fun ValveBomSectionContent(
                         Text("+ ${lines.size - 4} more BOM components...", style = MaterialTheme.typography.labelSmall, color = extras.textMeta)
                     }
 
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(onClick = { explodeBom = bom }, modifier = Modifier.heightIn(min = 48.dp).testTag("explode_bom_${bom.id}")) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Explode for PRC", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Explode")
-                        }
-                        OutlinedButton(onClick = { treeBom = bom }, modifier = Modifier.heightIn(min = 48.dp).testTag("tree_bom_${bom.id}")) {
-                            Icon(Icons.Default.AccountTree, contentDescription = "Multi-level BOM tree", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Tree")
-                        }
-                        OutlinedButton(onClick = { workbenchBom = bom }, modifier = Modifier.heightIn(min = 48.dp).testTag("workbench_bom_${bom.id}")) {
-                            Icon(Icons.Default.Build, contentDescription = "Open 6-tab item workbench", modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Workbench")
-                        }
-                        if (canModify) {
-                            IconButton(onClick = { editingBom = bom }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit BOM")
+                    AdaptiveRowActions(
+                        actions = buildList {
+                            add(
+                                ErpRowAction(
+                                    id = "explode_bom_${bom.id}",
+                                    label = "Explode for PRC",
+                                    shortLabel = "Explode",
+                                    icon = Icons.Default.PlayArrow,
+                                    group = RowActionGroup.SAFE,
+                                    tone = RowActionTone.PRIMARY,
+                                    testTag = "explode_bom_${bom.id}",
+                                    onClick = { explodeBom = bom }
+                                )
+                            )
+                            add(
+                                ErpRowAction(
+                                    id = "tree_bom_${bom.id}",
+                                    label = "Multi-level BOM Tree",
+                                    shortLabel = "Tree",
+                                    icon = Icons.Default.AccountTree,
+                                    group = RowActionGroup.SAFE,
+                                    tone = RowActionTone.INFO,
+                                    testTag = "tree_bom_${bom.id}",
+                                    onClick = { treeBom = bom }
+                                )
+                            )
+                            add(
+                                ErpRowAction(
+                                    id = "workbench_bom_${bom.id}",
+                                    label = "Open 6-tab Item Workbench",
+                                    shortLabel = "Workbench",
+                                    icon = Icons.Default.Build,
+                                    group = RowActionGroup.SAFE,
+                                    tone = RowActionTone.DEFAULT,
+                                    testTag = "workbench_bom_${bom.id}",
+                                    onClick = { workbenchBom = bom }
+                                )
+                            )
+                            if (canModify) {
+                                add(
+                                    ErpRowAction(
+                                        id = "edit_bom_${bom.id}",
+                                        label = "Edit BOM",
+                                        shortLabel = "Edit",
+                                        icon = Icons.Default.Edit,
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.PRIMARY,
+                                        iconOnlyInline = true,
+                                        testTag = "edit_bom_${bom.id}",
+                                        onClick = { editingBom = bom }
+                                    )
+                                )
                             }
-                        }
-                        if (canDelete) {
-                            IconButton(onClick = { viewModel.deleteBomDefinition(bom) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete BOM", tint = MaterialTheme.colorScheme.error)
+                            if (canDelete) {
+                                add(
+                                    ErpRowAction(
+                                        id = "delete_bom_${bom.id}",
+                                        label = "Delete BOM",
+                                        shortLabel = "Delete",
+                                        icon = Icons.Default.Delete,
+                                        group = RowActionGroup.DELETE,
+                                        tone = RowActionTone.DANGER,
+                                        iconOnlyInline = true,
+                                        testTag = "delete_bom_${bom.id}",
+                                        onClick = { viewModel.deleteBomDefinition(bom) }
+                                    )
+                                )
                             }
-                        }
-                    }
+                        },
+                        menuTag = "bom_actions_${bom.id}"
+                    )
                 }
             }
         }

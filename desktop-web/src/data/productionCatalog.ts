@@ -501,6 +501,9 @@ export interface PrcProcessStep {
   isInitial: boolean;
   isOutsource: boolean;
   completedQty: number;
+  enabled?: boolean;
+  preferredVendor?: string;
+  slaDays?: number;
 }
 
 export interface StageBoardCard {
@@ -958,6 +961,9 @@ export function parsePrcProcessRoute(rawJson?: string): PrcProcessStep[] {
         isInitial: Boolean(r?.isInitial),
         isOutsource: Boolean(r?.isOutsource),
         completedQty: Math.max(0, Number(r?.completedQty || 0) || 0),
+        enabled: r?.enabled === undefined ? true : Boolean(r?.enabled),
+        preferredVendor: String(r?.preferredVendor || '').trim(),
+        slaDays: Math.max(0, Math.floor(Number(r?.slaDays || 0) || 0)),
       }))
       .filter((s) => Boolean(s.processName))
       .sort((a, b) => a.seq - b.seq);
@@ -976,6 +982,9 @@ export function serializePrcProcessRoute(steps: PrcProcessStep[]): string {
         isInitial: Boolean(s.isInitial),
         isOutsource: Boolean(s.isOutsource),
         completedQty: Math.round((Number(s.completedQty) || 0) * 1000) / 1000,
+        enabled: s.enabled !== false,
+        preferredVendor: String(s.preferredVendor || '').trim(),
+        slaDays: Math.max(0, Math.floor(Number(s.slaDays) || 0)),
       }))
   );
 }
@@ -1083,6 +1092,9 @@ export function buildDefaultPrcRoute(
         sName.toLowerCase().includes('heat') ||
         sName.toLowerCase().includes('shot'),
       completedQty: 0,
+      enabled: true,
+      preferredVendor: '',
+      slaDays: 0,
     };
   });
 }

@@ -52,12 +52,16 @@ import com.example.services.EnterprisePrintDossiers
 import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.ThermalLabelQuickDialog
@@ -396,53 +400,85 @@ fun ValveSerialMtcSection(viewModel: ErpViewModel) {
                                     color = t.textMeta
                                 )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = {
-                                        val linkedDispatch = dispatches.firstOrNull {
-                                            (s.dcNo.isNotBlank() && it.dispatchNo.equals(s.dcNo, true)) ||
-                                                (s.prcNo.isNotBlank() && it.prcNo.equals(s.prcNo, true))
-                                        }
-                                        ShareAndLabelService.printCompleteQualityDossierPdf(
-                                            context = context,
-                                            company = company,
-                                            serial = s,
-                                            prc = linkedPrc,
-                                            qcRecords = qcRecords,
-                                            qaRecords = qaComplianceRecords,
-                                            dispatch = linkedDispatch
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("serial_dossier_${s.serialNo}")
-                                ) {
-                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print Quality Dossier", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
-                                }
-                                if (rbac.canModifyQuality) {
-                                    if (s.finalResult != "PASS") {
-                                        OutlinedButton(
+                            AdaptiveRowActions(
+                                actions = buildList {
+                                    add(
+                                        ErpRowAction(
+                                            id = "dossier_${s.id}",
+                                            label = "Print Quality Dossier",
+                                            shortLabel = "Dossier",
+                                            icon = GvplIcons.PrintDoc,
+                                            group = RowActionGroup.SAFE,
+                                            tone = RowActionTone.INFO,
+                                            iconOnlyInline = true,
+                                            testTag = "serial_dossier_${s.serialNo}",
                                             onClick = {
-                                                viewModel.saveValveSerial(
-                                                    s.copy(hydroResult = "PASS", ndtStatus = "PASS", finalResult = "PASS")
+                                                val linkedDispatch = dispatches.firstOrNull {
+                                                    (s.dcNo.isNotBlank() && it.dispatchNo.equals(s.dcNo, true)) ||
+                                                        (s.prcNo.isNotBlank() && it.prcNo.equals(s.prcNo, true))
+                                                }
+                                                ShareAndLabelService.printCompleteQualityDossierPdf(
+                                                    context = context,
+                                                    company = company,
+                                                    serial = s,
+                                                    prc = linkedPrc,
+                                                    qcRecords = qcRecords,
+                                                    qaRecords = qaComplianceRecords,
+                                                    dispatch = linkedDispatch
                                                 )
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("serial_pass_${s.serialNo}")
-                                        ) {
-                                            Text("Pass All", style = MaterialTheme.typography.labelSmall)
-                                        }
+                                            }
+                                        )
+                                    )
+                                    if (rbac.canModifyQuality && s.finalResult != "PASS") {
+                                        add(
+                                            ErpRowAction(
+                                                id = "pass_serial_${s.id}",
+                                                label = "Pass All",
+                                                shortLabel = "Pass All",
+                                                group = RowActionGroup.SAFE,
+                                                tone = RowActionTone.SUCCESS,
+                                                testTag = "serial_pass_${s.serialNo}",
+                                                onClick = {
+                                                    viewModel.saveValveSerial(
+                                                        s.copy(hydroResult = "PASS", ndtStatus = "PASS", finalResult = "PASS")
+                                                    )
+                                                }
+                                            )
+                                        )
                                     }
-                                    IconButton(onClick = { editingSerial = s }) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit Serial", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                    if (rbac.canModifyQuality) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "edit_serial_${s.id}",
+                                                label = "Edit Serial",
+                                                shortLabel = "Edit",
+                                                icon = GvplIcons.EditPen,
+                                                group = RowActionGroup.SAFE,
+                                                tone = RowActionTone.PRIMARY,
+                                                iconOnlyInline = true,
+                                                testTag = "edit_serial_${s.serialNo}",
+                                                onClick = { editingSerial = s }
+                                            )
+                                        )
                                     }
-                                }
-                                if (rbac.canDeleteQuality) {
-                                    IconButton(onClick = { viewModel.deleteValveSerial(s) }) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete Serial", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                    if (rbac.canDeleteQuality) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "del_serial_${s.id}",
+                                                label = "Delete Serial",
+                                                shortLabel = "Delete",
+                                                icon = GvplIcons.TrashDelete,
+                                                group = RowActionGroup.DELETE,
+                                                tone = RowActionTone.DANGER,
+                                                iconOnlyInline = true,
+                                                testTag = "del_serial_${s.serialNo}",
+                                                onClick = { viewModel.deleteValveSerial(s) }
+                                            )
+                                        )
                                     }
-                                }
-                            }
+                                },
+                                menuTag = "serial_actions_${s.serialNo}"
+                            )
                         }
                     }
                 }

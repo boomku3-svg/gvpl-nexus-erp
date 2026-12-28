@@ -75,6 +75,11 @@ import com.example.data.ValveSerialRecord
 import com.example.data.WarehouseBucket
 import com.example.services.EnterprisePrintDossiers
 import com.example.services.ShareAndLabelService
+import com.example.ui.components.AdaptiveRowActions
+import com.example.ui.components.ErpRowAction
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
+import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
 import java.util.Locale
@@ -354,6 +359,7 @@ fun AccountsBillingScreen(viewModel: ErpViewModel) {
                                 val body = "Dear ${inv.partyName},\n\nPlease find details of GST Tax Invoice ${inv.voucherNo} dated ${inv.voucherDate}.\nNet Amount: INR ${fmtCur(inv.netAmount)}\nBalance Due: INR ${fmtCur(inv.balanceAmount)}\nDue Date: ${inv.dueDate}\nE-Way Bill: ${inv.ewayBillNo.ifBlank { "N/A" }}\n\nRegards,\n${company.companyName}"
                                 ShareAndLabelService.shareViaEmail(context, party?.email ?: "", "GST Tax Invoice ${inv.voucherNo} - ${company.companyName}", body)
                             },
+                            onReverse = if ((caps.canModify || caps.isAdmin) && inv.status != "UNPAID") ({ viewModel.reverseWorkflowRecord("finance_vouchers", inv.id, inv.voucherNo) }) else null,
                             onDelete = {
                                 if (AccountsGstValidation.isVoucherLocked(inv)) deleteOverrideTarget = inv
                                 else viewModel.deleteFinanceVoucher(inv)
@@ -408,6 +414,7 @@ fun AccountsBillingScreen(viewModel: ErpViewModel) {
                                 val body = "Supplier Bill ${bill.voucherNo} for PO ${bill.soOrPoNo} / Ref ${bill.refDocNo} recorded for INR ${fmtCur(bill.netAmount)} ($matchLabel)."
                                 ShareAndLabelService.shareViaEmail(context, party?.email ?: "", "Purchase Bill ${bill.voucherNo} - GVPL", body)
                             },
+                            onReverse = if ((caps.canModify || caps.isAdmin) && bill.status != "UNPAID") ({ viewModel.reverseWorkflowRecord("finance_vouchers", bill.id, bill.voucherNo) }) else null,
                             onDelete = {
                                 if (AccountsGstValidation.isVoucherLocked(bill)) deleteOverrideTarget = bill
                                 else viewModel.deleteFinanceVoucher(bill)
@@ -462,6 +469,7 @@ fun AccountsBillingScreen(viewModel: ErpViewModel) {
                             onEmail = {
                                 ShareAndLabelService.shareViaEmail(context, party?.email ?: "", "GVPL ${v.voucherNo}", "Voucher ${v.voucherNo} dated ${v.voucherDate} for INR ${fmtCur(v.netAmount)} (${v.paymentMode}).")
                             },
+                            onReverse = if ((caps.canModify || caps.isAdmin) && v.status != "UNPAID") ({ viewModel.reverseWorkflowRecord("finance_vouchers", v.id, v.voucherNo) }) else null,
                             onDelete = {
                                 if (AccountsGstValidation.isVoucherLocked(v)) deleteOverrideTarget = v
                                 else viewModel.deleteFinanceVoucher(v)
@@ -786,6 +794,7 @@ private fun VoucherCard(
     onReopen: () -> Unit,
     onWhatsApp: () -> Unit,
     onEmail: () -> Unit,
+    onReverse: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val extras = LocalGvplTheme.current
@@ -850,47 +859,130 @@ private fun VoucherCard(
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (onSettle != null && !isCancelled && voucher.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin)) {
-                    OutlinedButton(onClick = onSettle, modifier = Modifier.testTag("settle_voucher_${voucher.id}")) {
-                        Icon(Icons.Default.Payments, contentDescription = "Record Payment", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Pay")
+            AdaptiveRowActions(
+                menuTag = "voucher_actions_${voucher.id}",
+                actions = buildList {
+                    if (onSettle != null && !isCancelled && voucher.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin)) {
+                        add(
+                            ErpRowAction(
+                                id = "pay_${voucher.id}",
+                                label = "Record Payment",
+                                shortLabel = "Pay",
+                                icon = Icons.Default.Payments,
+                                tone = RowActionTone.SUCCESS,
+                                testTag = "settle_voucher_${voucher.id}",
+                                onClick = onSettle
+                            )
+                        )
+                    }
+                    if (canEdit) {
+                        add(
+                            ErpRowAction(
+                                id = "edit_${voucher.id}",
+                                label = "Edit Voucher",
+                                icon = Icons.Default.Edit,
+                                tone = RowActionTone.PRIMARY,
+                                iconOnlyInline = true,
+                                testTag = "edit_voucher_${voucher.id}",
+                                onClick = onEdit
+                            )
+                        )
+                    }
+                    if (canCancel) {
+                        add(
+                            ErpRowAction(
+                                id = "cancel_${voucher.id}",
+                                label = "Cancel Voucher",
+                                icon = Icons.Default.Block,
+                                tone = RowActionTone.WARNING,
+                                iconOnlyInline = true,
+                                testTag = "cancel_voucher_${voucher.id}",
+                                onClick = onCancel
+                            )
+                        )
+                    }
+                    if (canReopen) {
+                        add(
+                            ErpRowAction(
+                                id = "reopen_${voucher.id}",
+                                label = "Reopen Voucher",
+                                icon = Icons.Default.Restore,
+                                tone = RowActionTone.PRIMARY,
+                                iconOnlyInline = true,
+                                testTag = "reopen_voucher_${voucher.id}",
+                                onClick = onReopen
+                            )
+                        )
+                    }
+                    add(
+                        ErpRowAction(
+                            id = "print_${voucher.id}",
+                            label = "Print Tax Invoice PDF",
+                            icon = Icons.Default.Print,
+                            iconOnlyInline = true,
+                            onClick = onPrint
+                        )
+                    )
+                    if (onPrintGatePass != null) {
+                        add(
+                            ErpRowAction(
+                                id = "gate_pass_${voucher.id}",
+                                label = "Print Gate Pass with Picked Serials",
+                                icon = Icons.Default.Verified,
+                                tone = RowActionTone.PRIMARY,
+                                iconOnlyInline = true,
+                                testTag = "gate_pass_print_${voucher.id}",
+                                onClick = onPrintGatePass
+                            )
+                        )
+                    }
+                    add(
+                        ErpRowAction(
+                            id = "wa_${voucher.id}",
+                            label = "Share via WhatsApp",
+                            icon = Icons.Default.Share,
+                            tone = RowActionTone.SUCCESS,
+                            iconOnlyInline = true,
+                            onClick = onWhatsApp
+                        )
+                    )
+                    add(
+                        ErpRowAction(
+                            id = "email_${voucher.id}",
+                            label = "Share via Email",
+                            icon = Icons.Default.Email,
+                            iconOnlyInline = true,
+                            onClick = onEmail
+                        )
+                    )
+                    if (onReverse != null) {
+                        add(
+                            ErpRowAction(
+                                id = "reverse_${voucher.id}",
+                                label = "Reverse Stage",
+                                icon = GvplIcons.RotateBack,
+                                group = RowActionGroup.REVERSE,
+                                iconOnlyInline = true,
+                                testTag = "reverse_voucher_${voucher.id}",
+                                onClick = onReverse
+                            )
+                        )
+                    }
+                    if (canDelete) {
+                        add(
+                            ErpRowAction(
+                                id = "delete_${voucher.id}",
+                                label = "Delete Voucher",
+                                icon = Icons.Default.Delete,
+                                group = RowActionGroup.DELETE,
+                                iconOnlyInline = true,
+                                testTag = "delete_voucher_${voucher.id}",
+                                onClick = onDelete
+                            )
+                        )
                     }
                 }
-                if (canEdit) {
-                    IconButton(onClick = onEdit, modifier = Modifier.testTag("edit_voucher_${voucher.id}")) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit Voucher")
-                    }
-                }
-                if (canCancel) {
-                    IconButton(onClick = onCancel, modifier = Modifier.testTag("cancel_voucher_${voucher.id}")) {
-                        Icon(Icons.Default.Block, contentDescription = "Cancel Voucher", tint = MaterialTheme.colorScheme.error)
-                    }
-                }
-                if (canReopen) {
-                    IconButton(onClick = onReopen, modifier = Modifier.testTag("reopen_voucher_${voucher.id}")) {
-                        Icon(Icons.Default.Restore, contentDescription = "Reopen Voucher", tint = MaterialTheme.colorScheme.primary)
-                    }
-                }
-                IconButton(onClick = onPrint) { Icon(Icons.Default.Print, contentDescription = "Print Tax Invoice PDF") }
-                if (onPrintGatePass != null) {
-                    IconButton(onClick = onPrintGatePass, modifier = Modifier.testTag("gate_pass_print_${voucher.id}")) {
-                        Icon(Icons.Default.Verified, contentDescription = "Print Gate Pass with Picked Serials", tint = MaterialTheme.colorScheme.primary)
-                    }
-                }
-                IconButton(onClick = onWhatsApp) { Icon(Icons.Default.Share, contentDescription = "Share via WhatsApp") }
-                IconButton(onClick = onEmail) { Icon(Icons.Default.Email, contentDescription = "Share via Email") }
-                if (canDelete) {
-                    IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_voucher_${voucher.id}")) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete Voucher", tint = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
+            )
         }
     }
 }

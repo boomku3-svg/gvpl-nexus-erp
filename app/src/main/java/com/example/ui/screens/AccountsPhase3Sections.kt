@@ -75,6 +75,10 @@ import com.example.data.ItemRecord
 import com.example.data.PartyRecord
 import com.example.data.Phase3Engines
 import com.example.services.ShareAndLabelService
+import com.example.ui.components.AdaptiveRowActions
+import com.example.ui.components.ErpRowAction
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
 import java.util.Locale
@@ -231,57 +235,155 @@ fun ExportInvoicesTabSection(
                         Text("INR ${fmtPhase3(inv.netAmount * fx)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(onClick = { ShareAndLabelService.printExportCommercialInvoicePdf(context, company, inv, party) }) {
-                            Icon(Icons.Default.Print, contentDescription = "Commercial Invoice PDF", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Commercial Inv")
-                        }
-                        OutlinedButton(onClick = { ShareAndLabelService.printExportPackingListPdf(context, company, inv, party) }) {
-                            Icon(Icons.Default.Inventory2, contentDescription = "Export Packing List PDF", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Packing List")
-                        }
-                        if (!isCancelled && inv.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin)) {
-                            OutlinedButton(onClick = { onSettle(inv) }) {
-                                Icon(Icons.Default.Payments, contentDescription = "Settle", modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Receipt")
+                    AdaptiveRowActions(
+                        actions = buildList {
+                            add(
+                                ErpRowAction(
+                                    id = "print_export_ci_${inv.id}",
+                                    label = "Commercial Invoice PDF",
+                                    shortLabel = "Commercial Inv",
+                                    icon = Icons.Default.Print,
+                                    group = RowActionGroup.SAFE,
+                                    tone = RowActionTone.DEFAULT,
+                                    testTag = "print_export_ci_${inv.id}",
+                                    onClick = { ShareAndLabelService.printExportCommercialInvoicePdf(context, company, inv, party) }
+                                )
+                            )
+                            add(
+                                ErpRowAction(
+                                    id = "print_export_pl_${inv.id}",
+                                    label = "Export Packing List PDF",
+                                    shortLabel = "Packing List",
+                                    icon = Icons.Default.Inventory2,
+                                    group = RowActionGroup.SAFE,
+                                    tone = RowActionTone.DEFAULT,
+                                    testTag = "print_export_pl_${inv.id}",
+                                    onClick = { ShareAndLabelService.printExportPackingListPdf(context, company, inv, party) }
+                                )
+                            )
+                            if (!isCancelled && inv.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin)) {
+                                add(
+                                    ErpRowAction(
+                                        id = "settle_export_${inv.id}",
+                                        label = "Record Receipt",
+                                        shortLabel = "Receipt",
+                                        icon = Icons.Default.Payments,
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.SUCCESS,
+                                        testTag = "settle_export_${inv.id}",
+                                        onClick = { onSettle(inv) }
+                                    )
+                                )
                             }
-                        }
-                        if (canEdit) {
-                            IconButton(onClick = { editingExport = inv }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit Export Invoice")
+                            if (!isCancelled && !inv.status.equals("UNPAID", true) && (caps.canModify || caps.isAdmin)) {
+                                add(
+                                    ErpRowAction(
+                                        id = "reverse_export_${inv.id}",
+                                        label = "Reverse Stage (Reopen Unpaid)",
+                                        shortLabel = "Reverse Stage",
+                                        icon = Icons.Default.Restore,
+                                        group = RowActionGroup.REVERSE,
+                                        tone = RowActionTone.WARNING,
+                                        testTag = "reverse_export_${inv.id}",
+                                        onClick = { viewModel.reverseWorkflowRecord("finance_vouchers", inv.id, inv.voucherNo) }
+                                    )
+                                )
                             }
-                        }
-                        if (canCancel) {
-                            IconButton(onClick = { onCancel(inv) }) {
-                                Icon(Icons.Default.Block, contentDescription = "Cancel Export Invoice", tint = MaterialTheme.colorScheme.error)
+                            if (canEdit) {
+                                add(
+                                    ErpRowAction(
+                                        id = "edit_export_${inv.id}",
+                                        label = "Edit Export Invoice",
+                                        shortLabel = "Edit",
+                                        icon = Icons.Default.Edit,
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.PRIMARY,
+                                        iconOnlyInline = true,
+                                        testTag = "edit_export_${inv.id}",
+                                        onClick = { editingExport = inv }
+                                    )
+                                )
                             }
-                        }
-                        if (canReopen) {
-                            IconButton(onClick = { onReopen(inv) }) {
-                                Icon(Icons.Default.Restore, contentDescription = "Reopen Export Invoice", tint = MaterialTheme.colorScheme.primary)
+                            if (canCancel) {
+                                add(
+                                    ErpRowAction(
+                                        id = "cancel_export_${inv.id}",
+                                        label = "Cancel Export Invoice",
+                                        shortLabel = "Cancel",
+                                        icon = Icons.Default.Block,
+                                        group = RowActionGroup.REVERSE,
+                                        tone = RowActionTone.DANGER,
+                                        iconOnlyInline = true,
+                                        testTag = "cancel_export_${inv.id}",
+                                        onClick = { onCancel(inv) }
+                                    )
+                                )
                             }
-                        }
-                        IconButton(onClick = {
-                            val msg = "GVPL Export Commercial Invoice ${inv.voucherNo} (${inv.voucherDate})\nBuyer: ${inv.partyName}\nTotal: $curr ${fmtPhase3(inv.netAmount)} (${inv.incoterms})\nPort: ${inv.portOfLoading} -> ${inv.portOfDischarge}"
-                            ShareAndLabelService.shareViaWhatsApp(context, party?.whatsapp?.ifBlank { party.mobile } ?: "", msg)
-                        }) { Icon(Icons.Default.Share, contentDescription = "Share WhatsApp") }
-                        IconButton(onClick = {
-                            val body = "Dear ${inv.partyName},\n\nExport Commercial Invoice ${inv.voucherNo} dated ${inv.voucherDate}.\nAmount: $curr ${fmtPhase3(inv.netAmount)} (${inv.incoterms})\nPort of Loading: ${inv.portOfLoading}\nPort of Discharge: ${inv.portOfDischarge}\n\nRegards,\n${company.companyName}"
-                            ShareAndLabelService.shareViaEmail(context, party?.email ?: "", "Export Commercial Invoice ${inv.voucherNo} - ${company.companyName}", body)
-                        }) { Icon(Icons.Default.Email, contentDescription = "Share Email") }
-                        if (canDelete) {
-                            IconButton(onClick = { viewModel.deleteFinanceVoucher(inv) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete Export Invoice", tint = MaterialTheme.colorScheme.error)
+                            if (canReopen) {
+                                add(
+                                    ErpRowAction(
+                                        id = "reopen_export_${inv.id}",
+                                        label = "Reopen Export Invoice",
+                                        shortLabel = "Reopen",
+                                        icon = Icons.Default.Restore,
+                                        group = RowActionGroup.REVERSE,
+                                        tone = RowActionTone.PRIMARY,
+                                        iconOnlyInline = true,
+                                        testTag = "reopen_export_${inv.id}",
+                                        onClick = { onReopen(inv) }
+                                    )
+                                )
                             }
-                        }
-                    }
+                            add(
+                                ErpRowAction(
+                                    id = "wa_export_${inv.id}",
+                                    label = "Share WhatsApp",
+                                    shortLabel = "WhatsApp",
+                                    icon = Icons.Default.Share,
+                                    group = RowActionGroup.SAFE,
+                                    tone = RowActionTone.DEFAULT,
+                                    iconOnlyInline = true,
+                                    testTag = "wa_export_${inv.id}",
+                                    onClick = {
+                                        val msg = "GVPL Export Commercial Invoice ${inv.voucherNo} (${inv.voucherDate})\nBuyer: ${inv.partyName}\nTotal: $curr ${fmtPhase3(inv.netAmount)} (${inv.incoterms})\nPort: ${inv.portOfLoading} -> ${inv.portOfDischarge}"
+                                        ShareAndLabelService.shareViaWhatsApp(context, party?.whatsapp?.ifBlank { party.mobile } ?: "", msg)
+                                    }
+                                )
+                            )
+                            add(
+                                ErpRowAction(
+                                    id = "email_export_${inv.id}",
+                                    label = "Share Email",
+                                    shortLabel = "Email",
+                                    icon = Icons.Default.Email,
+                                    group = RowActionGroup.SAFE,
+                                    tone = RowActionTone.DEFAULT,
+                                    iconOnlyInline = true,
+                                    testTag = "email_export_${inv.id}",
+                                    onClick = {
+                                        val body = "Dear ${inv.partyName},\n\nExport Commercial Invoice ${inv.voucherNo} dated ${inv.voucherDate}.\nAmount: $curr ${fmtPhase3(inv.netAmount)} (${inv.incoterms})\nPort of Loading: ${inv.portOfLoading}\nPort of Discharge: ${inv.portOfDischarge}\n\nRegards,\n${company.companyName}"
+                                        ShareAndLabelService.shareViaEmail(context, party?.email ?: "", "Export Commercial Invoice ${inv.voucherNo} - ${company.companyName}", body)
+                                    }
+                                )
+                            )
+                            if (canDelete) {
+                                add(
+                                    ErpRowAction(
+                                        id = "delete_export_${inv.id}",
+                                        label = "Delete Export Invoice",
+                                        shortLabel = "Delete",
+                                        icon = Icons.Default.Delete,
+                                        group = RowActionGroup.DELETE,
+                                        tone = RowActionTone.DANGER,
+                                        iconOnlyInline = true,
+                                        testTag = "delete_export_${inv.id}",
+                                        onClick = { viewModel.deleteFinanceVoucher(inv) }
+                                    )
+                                )
+                            }
+                        },
+                        menuTag = "export_actions_${inv.id}"
+                    )
                 }
             }
         }
@@ -632,18 +734,43 @@ fun FactoryExpensesTabSection(
                             "Taxable: INR ${fmtPhase3(exp.taxableAmount)} + GST (${exp.gstPercent.toInt()}%): INR ${fmtPhase3(exp.gstAmount)}",
                             style = MaterialTheme.typography.bodySmall
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("INR ${fmtPhase3(exp.totalAmount)}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold)
-                            if (caps.canModify || caps.isAdmin) {
-                                IconButton(onClick = { editingExpense = exp }) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Edit Expense")
-                                }
-                            }
-                            if (caps.canDelete || caps.isAdmin) {
-                                IconButton(onClick = { viewModel.deleteFactoryExpense(exp) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete Expense", tint = MaterialTheme.colorScheme.error)
-                                }
-                            }
+                            AdaptiveRowActions(
+                                actions = buildList {
+                                    if (caps.canModify || caps.isAdmin) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "edit_expense_${exp.id}",
+                                                label = "Edit Expense",
+                                                shortLabel = "Edit",
+                                                icon = Icons.Default.Edit,
+                                                group = RowActionGroup.SAFE,
+                                                tone = RowActionTone.PRIMARY,
+                                                iconOnlyInline = true,
+                                                testTag = "edit_expense_${exp.id}",
+                                                onClick = { editingExpense = exp }
+                                            )
+                                        )
+                                    }
+                                    if (caps.canDelete || caps.isAdmin) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "delete_expense_${exp.id}",
+                                                label = "Delete Expense",
+                                                shortLabel = "Delete",
+                                                icon = Icons.Default.Delete,
+                                                group = RowActionGroup.DELETE,
+                                                tone = RowActionTone.DANGER,
+                                                iconOnlyInline = true,
+                                                testTag = "delete_expense_${exp.id}",
+                                                onClick = { viewModel.deleteFactoryExpense(exp) }
+                                            )
+                                        )
+                                    }
+                                },
+                                menuTag = "expense_actions_${exp.id}"
+                            )
                         }
                     }
                 }

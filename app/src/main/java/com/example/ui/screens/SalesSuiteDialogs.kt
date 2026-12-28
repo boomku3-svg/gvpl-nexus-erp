@@ -117,6 +117,15 @@ fun SalesLineItemEditorDialog(
     var revisionNo by remember { mutableStateOf(initial?.revisionNo ?: "") }
     var drawingReceipt by remember { mutableStateOf(initial?.drawingReceipt ?: "NO") }
     var deliveryDate by remember { mutableStateOf(initial?.deliveryDate ?: "") }
+    var serialMode by remember {
+        mutableStateOf(
+            when (initial?.serialMode?.uppercase()) {
+                "AUTO", "CUSTOM", "NONE" -> initial.serialMode.uppercase()
+                else -> if (mode == "SALES_ORDER") "AUTO" else "NONE"
+            }
+        )
+    }
+    var customSerials by remember { mutableStateOf(initial?.customSerials ?: "") }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
     var quickAddTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
 
@@ -178,7 +187,9 @@ fun SalesLineItemEditorDialog(
                     revisionNo = revisionNo.trim(),
                     drawingReceipt = drawingReceipt,
                     deliveryDate = deliveryDate.trim(),
-                    remark = remark.trim()
+                    remark = remark.trim(),
+                    serialMode = if (mode == "SALES_ORDER") serialMode else (initial?.serialMode ?: "NONE"),
+                    customSerials = if (mode == "SALES_ORDER" && serialMode == "CUSTOM") customSerials.trim() else ""
                 )
             )
             onDismiss()
@@ -251,6 +262,25 @@ fun SalesLineItemEditorDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ErpTextField(materialGrade, { materialGrade = it }, "Material Grade", modifier = Modifier.weight(1.2f))
                 ErpTextField(hsnCode, { hsnCode = it }, "HSN", modifier = Modifier.weight(0.8f))
+            }
+            if (mode == "SALES_ORDER") {
+                ErpDropdownField(
+                    label = "Valve Serial Mode",
+                    selectedValue = serialMode,
+                    options = listOf("AUTO", "CUSTOM", "NONE"),
+                    onSelect = { serialMode = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (serialMode == "CUSTOM") {
+                    ErpTextField(
+                        value = customSerials,
+                        onValueChange = { customSerials = it },
+                        label = "Custom Valve Serials (comma/newline)",
+                        placeholder = "e.g., CUST-001, CUST-002",
+                        singleLine = false,
+                        minLines = 2
+                    )
+                }
             }
         }
         ErpTextField(remark, { remark = it }, "Line Remark", singleLine = false, minLines = 2)

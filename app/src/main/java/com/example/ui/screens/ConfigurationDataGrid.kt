@@ -56,7 +56,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ConfigMasterRecord
 import com.example.data.GvplConfigCatalog
+import com.example.ui.components.AdaptiveRowActions
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.GvplCard
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
@@ -350,27 +354,45 @@ fun ConfigSpreadsheetTable(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
+                        Box(
                             modifier = Modifier.width(actionWidth),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            contentAlignment = Alignment.CenterStart
                         ) {
-                            if (canEdit) {
-                                IconButton(
-                                    onClick = { onEdit(rec) },
-                                    modifier = Modifier.size(48.dp).testTag("grid_edit_${rec.id}")
-                                ) {
-                                    Icon(GvplIcons.EditPen, contentDescription = "Edit", tint = t.accentPrimary, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                            if (canDelete) {
-                                IconButton(
-                                    onClick = { onDelete(rec) },
-                                    modifier = Modifier.size(48.dp).testTag("grid_delete_${rec.id}")
-                                ) {
-                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete", tint = t.dangerInk, modifier = Modifier.size(16.dp))
-                                }
-                            }
+                            AdaptiveRowActions(
+                                actions = buildList {
+                                    if (canEdit) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "grid_edit_${rec.id}",
+                                                label = "Edit ${rec.name}",
+                                                shortLabel = "Edit",
+                                                icon = GvplIcons.EditPen,
+                                                group = RowActionGroup.SAFE,
+                                                tone = RowActionTone.PRIMARY,
+                                                iconOnlyInline = true,
+                                                testTag = "grid_edit_${rec.id}",
+                                                onClick = { onEdit(rec) }
+                                            )
+                                        )
+                                    }
+                                    if (canDelete) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "grid_delete_${rec.id}",
+                                                label = "Delete ${rec.name}",
+                                                shortLabel = "Delete",
+                                                icon = GvplIcons.TrashDelete,
+                                                group = RowActionGroup.DELETE,
+                                                tone = RowActionTone.DANGER,
+                                                iconOnlyInline = true,
+                                                testTag = "grid_delete_${rec.id}",
+                                                onClick = { onDelete(rec) }
+                                            )
+                                        )
+                                    }
+                                },
+                                menuTag = "grid_actions_${rec.id}"
+                            )
                         }
 
                         Text(

@@ -350,6 +350,7 @@ export function computeBatchStockForItem(
       return;
     }
     if (t.txnType === 'OUT_CHALLAN') {
+      if (statusUpper === 'PENDING' || statusUpper === 'PENDING_APPROVAL' || statusUpper === 'REJECTED' || statusUpper === 'CANCELLED' || statusUpper === 'REVERSED') return;
       const lines = parseStoreLineItems(t);
       let remainingReturn = Number(t.returnQty || 0);
       lines.forEach((ln) => {
@@ -362,7 +363,7 @@ export function computeBatchStockForItem(
       return;
     }
     if (t.txnType === 'RM_ISSUE' || t.txnType === 'TOOL_ISSUE') {
-      if (statusUpper === 'PENDING' || statusUpper === 'PENDING_APPROVAL' || statusUpper === 'REJECTED' || statusUpper === 'CANCELLED') return;
+      if (statusUpper === 'PENDING' || statusUpper === 'PENDING_APPROVAL' || statusUpper === 'REJECTED' || statusUpper === 'CANCELLED' || statusUpper === 'REVERSED') return;
       const lines = parseStoreLineItems(t);
       let remainingReturn = Number(t.returnQty || 0);
       lines.forEach((ln) => {
@@ -471,6 +472,7 @@ export function computeItemHistoryLedger(
       return;
     }
     if (t.txnType === 'OUT_CHALLAN') {
+      if (statusUpper === 'PENDING' || statusUpper === 'PENDING_APPROVAL' || statusUpper === 'REJECTED' || statusUpper === 'CANCELLED' || statusUpper === 'REVERSED') return;
       const lines = parseStoreLineItems(t);
       let remainingReturn = Number(t.returnQty || 0);
       lines.forEach((ln, idx) => {
@@ -494,7 +496,7 @@ export function computeItemHistoryLedger(
       return;
     }
     if (t.txnType === 'RM_ISSUE' || t.txnType === 'TOOL_ISSUE') {
-      if (statusUpper === 'PENDING' || statusUpper === 'PENDING_APPROVAL' || statusUpper === 'REJECTED' || statusUpper === 'CANCELLED') return;
+      if (statusUpper === 'PENDING' || statusUpper === 'PENDING_APPROVAL' || statusUpper === 'REJECTED' || statusUpper === 'CANCELLED' || statusUpper === 'REVERSED') return;
       const lines = parseStoreLineItems(t);
       let remainingReturn = Number(t.returnQty || 0);
       lines.forEach((ln, idx) => {

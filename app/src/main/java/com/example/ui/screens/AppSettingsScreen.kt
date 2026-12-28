@@ -357,6 +357,19 @@ fun AppSettingsScreen(
                             onCheckedChange = { v -> onUpdateSettings { it.copy(enableAnimations = v) } },
                             testTag = "sw_animations"
                         )
+                        SettingsSwitchRow(
+                            title = "Compact Action Menu (Collapse Row Buttons)",
+                            subtitle = "Collapse table & card row action buttons into one Actions menu",
+                            checked = settings.compactActionMenu,
+                            onCheckedChange = { v ->
+                                onUpdateSettings { it.copy(compactActionMenu = v) }
+                                viewModel.showMessage(
+                                    if (v) "Compact Action Menu enabled."
+                                    else "Compact Action Menu disabled — showing full action buttons."
+                                )
+                            },
+                            testTag = "sw_compact_actions"
+                        )
                         ResetCategoryButton(
                             category = SettingsResetCategory.DISPLAY,
                             onReset = {

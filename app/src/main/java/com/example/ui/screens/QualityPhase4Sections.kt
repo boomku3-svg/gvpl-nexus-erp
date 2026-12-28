@@ -42,18 +42,22 @@ import com.example.data.TpiWitnessMeta
 import com.example.data.ValveLifecycleEngine
 import com.example.data.ValveSerialRecord
 import com.example.services.ShareAndLabelService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DriveAttachmentCardViewer
 import com.example.ui.components.DriveAttachmentPickerField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.KpiTile
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
@@ -272,18 +276,41 @@ fun QualityCompliancePhase4Section(
                             }
                             Text(rec.title.ifBlank { rec.gaugeCode }, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                         }
-                        Row {
-                            if (canModify) {
-                                IconButton(onClick = { editing = rec; prefillStatus = null; showDialog = true }) {
-                                    Icon(GvplIcons.EditPen, contentDescription = "Edit QA Record", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                        AdaptiveRowActions(
+                            actions = buildList {
+                                if (canModify) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "edit_qa_p4_${rec.id}",
+                                            label = "Edit QA Record",
+                                            shortLabel = "Edit",
+                                            icon = GvplIcons.EditPen,
+                                            group = RowActionGroup.SAFE,
+                                            tone = RowActionTone.PRIMARY,
+                                            iconOnlyInline = true,
+                                            testTag = "edit_qa_p4_${rec.id}",
+                                            onClick = { editing = rec; prefillStatus = null; showDialog = true }
+                                        )
+                                    )
                                 }
-                            }
-                            if (canDelete) {
-                                IconButton(onClick = { onDeleteRecord(rec) }) {
-                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete QA Record", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                if (canDelete) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "delete_qa_p4_${rec.id}",
+                                            label = "Delete QA Record",
+                                            shortLabel = "Delete",
+                                            icon = GvplIcons.TrashDelete,
+                                            group = RowActionGroup.DELETE,
+                                            tone = RowActionTone.DANGER,
+                                            iconOnlyInline = true,
+                                            testTag = "delete_qa_p4_${rec.id}",
+                                            onClick = { onDeleteRecord(rec) }
+                                        )
+                                    )
                                 }
-                            }
-                        }
+                            },
+                            menuTag = "qa_p4_actions_${rec.id}"
+                        )
                     }
 
                     when (mode) {

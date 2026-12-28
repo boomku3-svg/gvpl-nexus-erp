@@ -66,6 +66,7 @@ import com.example.viewmodel.ErpViewModel
 fun TeamChatScreen(viewModel: ErpViewModel) {
     val t = LocalGvplTheme.current
     val members by viewModel.members.collectAsStateWithLifecycle()
+    val onlineUsers by viewModel.onlineUsers.collectAsStateWithLifecycle()
     val messages by viewModel.teamMessages.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val unreadByThread by viewModel.unreadByThread.collectAsStateWithLifecycle()
@@ -77,11 +78,15 @@ fun TeamChatScreen(viewModel: ErpViewModel) {
     val isAdmin = session.isAdmin
     val chatSyncError = syncErrors["team_messages"]
 
-    val activeMembers = remember(members) {
+    val onlineByUid = remember(onlineUsers) { onlineUsers.associateBy { it.uid } }
+    val activeMembers = remember(members, onlineByUid) {
         members.filter { it.active && it.role != "pending" }
-            .sortedWith(compareByDescending<WorkspaceMember> { it.online }.thenBy { it.displayName.lowercase() })
+            .sortedWith(
+                compareByDescending<WorkspaceMember> { it.uid in onlineByUid }
+                    .thenBy { it.displayName.lowercase() }
+            )
     }
-    val onlineCount = remember(activeMembers) { activeMembers.count { it.online } }
+    val onlineCount = onlineUsers.size
     val otherStaffDms = remember(messages, myUid, isAdmin) {
         TeamChatEngine.listOtherStaffDmThreads(messages, myUid, isAdmin)
     }
@@ -194,6 +199,8 @@ fun TeamChatScreen(viewModel: ErpViewModel) {
                 ) {
                     activeMembers.forEach { member ->
                         val isMe = member.uid == myUid
+                        val livePresence = onlineByUid[member.uid]
+                        val isMemberOnline = livePresence != null
                         val isSelectedDm = oversightPair == null && directTarget?.uid == member.uid
                         val unread = if (isMe) 0 else (unreadByThread["DM:${member.uid}"] ?: 0)
                         Surface(
@@ -217,7 +224,7 @@ fun TeamChatScreen(viewModel: ErpViewModel) {
                                 when {
                                     isSelectedDm -> t.accentPrimary
                                     unread > 0 -> t.successInk
-                                    member.online -> t.successInk.copy(alpha = 0.5f)
+                                    isMemberOnline -> t.successInk.copy(alpha = 0.5f)
                                     else -> t.border
                                 }
                             )
@@ -231,7 +238,7 @@ fun TeamChatScreen(viewModel: ErpViewModel) {
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(if (member.online) t.successInk else t.textMeta)
+                                        .background(if (isMemberOnline) t.successInk else t.textMeta)
                                 )
                                 Text(
                                     text = buildString {
@@ -242,9 +249,24 @@ fun TeamChatScreen(viewModel: ErpViewModel) {
                                     color = if (isSelectedDm) Color.White else t.textPrimary,
                                     maxLines = 1
                                 )
+                                if (livePresence != null) {
+                                    livePresence.platforms.forEach { plat ->
+                                        val platIcon = when (plat) {
+                                            "desktop" -> GvplIcons.DesktopPc
+                                            "web" -> GvplIcons.GlobeWorld
+                                            else -> GvplIcons.MobilePhone
+                                        }
+                                        Icon(
+                                            imageVector = platIcon,
+                                            contentDescription = "${com.example.data.PresenceEngine.formatPlatformBadgeLabel(plat)} online",
+                                            tint = if (isSelectedDm) Color.White else t.successInk,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
                                 if (unread > 0 && !isSelectedDm) {
                                     UnreadPillBadge(count = unread, bgColor = t.successInk)
-                                } else if (!member.online && member.lastSeenText.isNotBlank()) {
+                                } else if (!isMemberOnline && member.lastSeenText.isNotBlank()) {
                                     Text(
                                         text = member.lastSeenText,
                                         style = MaterialTheme.typography.labelSmall,
@@ -404,7 +426,15 @@ fun TeamChatScreen(viewModel: ErpViewModel) {
                         text = when {
                             isOversightMode -> "Read-only private staff DM oversight • ${filteredMessages.size} msg(s)"
                             directTarget != null -> {
-                                val st = if (directTarget!!.online) "Online now" else "Last seen ${directTarget!!.lastSeenText.ifBlank { "recently" }}"
+                                val dmLive = onlineByUid[directTarget!!.uid]
+                                val st = if (dmLive != null) {
+                                    val plats = dmLive.platforms.joinToString(" + ") {
+                                        com.example.data.PresenceEngine.formatPlatformBadgeLabel(it)
+                                    }
+                                    "Online ($plats)"
+                                } else {
+                                    "Last seen ${directTarget!!.lastSeenText.ifBlank { "recently" }}"
+                                }
                                 "${directTarget!!.role.uppercase()} • $st • ${filteredMessages.size} msg(s)"
                             }
                             else -> "${activeSpec.subtitle} • ${filteredMessages.size} msg(s)"

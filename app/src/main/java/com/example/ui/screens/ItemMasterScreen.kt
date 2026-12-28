@@ -61,14 +61,18 @@ import com.example.data.PurchaseDocRecord
 import com.example.data.SalesDocRecord
 import com.example.data.StoreTxnRecord
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.rememberDebouncedValue
@@ -658,24 +662,41 @@ private fun ItemInventoryCard(
                     }
                 }
             }
-            Row {
-                if (canModify) {
-                    IconButton(
-                        onClick = onEdit,
-                        modifier = Modifier.testTag("edit_item_${item.id}")
-                    ) {
-                        Icon(GvplIcons.EditPen, contentDescription = "Edit ${item.itemName}", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+            AdaptiveRowActions(
+                actions = buildList {
+                    if (canModify) {
+                        add(
+                            ErpRowAction(
+                                id = "edit_${item.id}",
+                                label = "Edit ${item.itemName}",
+                                shortLabel = "Edit",
+                                icon = GvplIcons.EditPen,
+                                group = RowActionGroup.SAFE,
+                                tone = RowActionTone.PRIMARY,
+                                iconOnlyInline = true,
+                                testTag = "edit_item_${item.id}",
+                                onClick = onEdit
+                            )
+                        )
                     }
-                }
-                if (canDelete) {
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.testTag("delete_item_${item.id}")
-                    ) {
-                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete ${item.itemName}", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                    if (canDelete) {
+                        add(
+                            ErpRowAction(
+                                id = "delete_${item.id}",
+                                label = "Delete ${item.itemName}",
+                                shortLabel = "Delete",
+                                icon = GvplIcons.TrashDelete,
+                                group = RowActionGroup.DELETE,
+                                tone = RowActionTone.DANGER,
+                                iconOnlyInline = true,
+                                testTag = "delete_item_${item.id}",
+                                onClick = onDelete
+                            )
+                        )
                     }
-                }
-            }
+                },
+                menuTag = "item_actions_${item.id}"
+            )
         }
 
         if (section == ItemMasterSection.PRODUCT_GROUP) {
@@ -995,24 +1016,41 @@ private fun ItemConfigMasterCard(
                     color = t.textPrimary
                 )
             }
-            Row {
-                if (canModify) {
-                    IconButton(
-                        onClick = onEdit,
-                        modifier = Modifier.testTag("edit_cfg_${record.id}")
-                    ) {
-                        Icon(GvplIcons.EditPen, contentDescription = "Edit ${record.name}", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+            AdaptiveRowActions(
+                actions = buildList {
+                    if (canModify) {
+                        add(
+                            ErpRowAction(
+                                id = "edit_cfg_${record.id}",
+                                label = "Edit ${record.name}",
+                                shortLabel = "Edit",
+                                icon = GvplIcons.EditPen,
+                                group = RowActionGroup.SAFE,
+                                tone = RowActionTone.PRIMARY,
+                                iconOnlyInline = true,
+                                testTag = "edit_cfg_${record.id}",
+                                onClick = onEdit
+                            )
+                        )
                     }
-                }
-                if (canDelete) {
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.testTag("delete_cfg_${record.id}")
-                    ) {
-                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete ${record.name}", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                    if (canDelete) {
+                        add(
+                            ErpRowAction(
+                                id = "delete_cfg_${record.id}",
+                                label = "Delete ${record.name}",
+                                shortLabel = "Delete",
+                                icon = GvplIcons.TrashDelete,
+                                group = RowActionGroup.DELETE,
+                                tone = RowActionTone.DANGER,
+                                iconOnlyInline = true,
+                                testTag = "delete_cfg_${record.id}",
+                                onClick = onDelete
+                            )
+                        )
                     }
-                }
-            }
+                },
+                menuTag = "cfg_actions_${record.id}"
+            )
         }
 
         Spacer(Modifier.height(6.dp))

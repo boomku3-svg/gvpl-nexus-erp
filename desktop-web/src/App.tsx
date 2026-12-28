@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   BarChart3,
   Bell,
@@ -77,6 +78,7 @@ const PackingDispatchView = lazy(() => import('./views/PackingDispatchView').the
 const AccountsBillingView = lazy(() => import('./views/AccountsBillingView').then((m) => ({ default: m.AccountsBillingView })));
 const NpdView = lazy(() => import('./views/NpdView').then((m) => ({ default: m.NpdView })));
 const ReportHubView = lazy(() => import('./views/ReportHubView').then((m) => ({ default: m.ReportHubView })));
+const CompletedArchiveView = lazy(() => import('./views/CompletedArchiveView').then((m) => ({ default: m.CompletedArchiveView })));
 const AppSettingsView = lazy(() => import('./views/OperationsToolsAndSettingsViews').then((m) => ({ default: m.AppSettingsView })));
 const EngineeringToolsView = lazy(() => import('./views/OperationsToolsAndSettingsViews').then((m) => ({ default: m.EngineeringToolsView })));
 const OperationsLogView = lazy(() => import('./views/OperationsToolsAndSettingsViews').then((m) => ({ default: m.OperationsLogView })));
@@ -125,6 +127,7 @@ function navIcon(id: ErpDestination) {
     case 'NPD': return <Sparkles className={cls} />;
     case 'PACKING_DISPATCH': return <Truck className={cls} />;
     case 'REPORTS': return <BarChart3 className={cls} />;
+    case 'COMPLETED_ARCHIVE': return <Archive className={cls} />;
     case 'OPERATIONS_LOG': return <Package className={cls} />;
     case 'ENGINEERING_TOOLS': return <Calculator className={cls} />;
     case 'AI_SETTINGS': return <KeyRound className={cls} />;
@@ -172,6 +175,7 @@ const ErpWorkspaceShell: React.FC = () => {
     signOutUser,
     smartAlerts,
     members,
+    onlineUsers,
     notify,
     syncStatus,
     syncErrors,
@@ -352,7 +356,7 @@ const ErpWorkspaceShell: React.FC = () => {
   const visibleNavItems = NAV_ITEMS.filter((n) => canAccessModule(n.id));
   const groups = Array.from(new Set(visibleNavItems.map((n) => n.group)));
   const currentNav = NAV_ITEMS.find((n) => n.id === destination);
-  const onlineCount = members.filter((m) => m.active && m.online).length;
+  const onlineCount = onlineUsers.length;
   const pendingApprovalCount = isAdmin ? members.filter((m) => !m.active || m.role === 'pending').length : 0;
 
   return (
@@ -1111,6 +1115,7 @@ const ErpWorkspaceShell: React.FC = () => {
                 {destination === 'NPD' && <NpdView />}
                 {destination === 'PACKING_DISPATCH' && <PackingDispatchView />}
                 {destination === 'REPORTS' && <ReportHubView />}
+                {destination === 'COMPLETED_ARCHIVE' && <CompletedArchiveView />}
                 {destination === 'OPERATIONS_LOG' && <OperationsLogView />}
                 {destination === 'ENGINEERING_TOOLS' && <EngineeringToolsView />}
                 {destination === 'AI_SETTINGS' && <AiSettingsPanel />}
@@ -1158,10 +1163,11 @@ const ErpWorkspaceShell: React.FC = () => {
       {/* Referential Integrity Delete Blocker & AI Auto-Fix Modals */}
       <LinkedRecordsBlockerModal
         open={deleteBlocker.open}
+        mode={deleteBlocker.mode || 'DELETE'}
         targetLabel={deleteBlocker.targetLabel}
         links={deleteBlocker.links}
         isAdmin={isAdmin}
-        onForceDelete={isAdmin ? () => void forceDeleteBlockedRecord() : undefined}
+        onForceDelete={isAdmin && deleteBlocker.mode !== 'REVERSE' ? () => void forceDeleteBlockedRecord() : undefined}
         onClose={closeDeleteBlocker}
         onJumpToLink={(dest, sub) => {
           setDestination(dest);

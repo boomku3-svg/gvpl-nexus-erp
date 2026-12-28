@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, ExternalLink, Link2, ShieldAlert, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Link2, RotateCcw, ShieldAlert, Trash2, X } from 'lucide-react';
 import type { ErpDestination, LinkedRecordRef } from '../types/erp';
 
 interface Props {
   open: boolean;
+  mode?: 'DELETE' | 'REVERSE';
   targetLabel: string;
   links: LinkedRecordRef[];
   isAdmin?: boolean;
@@ -14,6 +15,7 @@ interface Props {
 
 export const LinkedRecordsBlockerModal: React.FC<Props> = ({
   open,
+  mode = 'DELETE',
   targetLabel,
   links,
   isAdmin = false,
@@ -22,36 +24,63 @@ export const LinkedRecordsBlockerModal: React.FC<Props> = ({
   onJumpToLink,
 }) => {
   const [confirmForce, setConfirmForce] = useState(false);
+  const isReverseMode = mode === 'REVERSE';
 
   useEffect(() => {
     setConfirmForce(false);
-  }, [open, targetLabel]);
+  }, [open, targetLabel, mode]);
 
   if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-rose-200 bg-white shadow-2xl dark:border-rose-900/50 dark:bg-slate-900">
-        <div className="flex items-start justify-between gap-3 border-b border-rose-100 bg-rose-50/90 px-5 py-4 dark:border-rose-900/40 dark:bg-rose-950/30">
+      <div
+        className={`w-full max-w-2xl overflow-hidden rounded-2xl border bg-white shadow-2xl dark:bg-slate-900 ${
+          isReverseMode ? 'border-amber-300 dark:border-amber-900/50' : 'border-rose-200 dark:border-rose-900/50'
+        }`}
+      >
+        <div
+          className={`flex items-start justify-between gap-3 border-b px-5 py-4 ${
+            isReverseMode
+              ? 'border-amber-200 bg-amber-50/90 dark:border-amber-900/40 dark:bg-amber-950/30'
+              : 'border-rose-100 bg-rose-50/90 dark:border-rose-900/40 dark:bg-rose-950/30'
+          }`}
+        >
           <div className="flex items-start gap-3">
-            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-600 text-white shadow-sm">
-              <ShieldAlert className="h-5 w-5" />
+            <div
+              className={`mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm ${
+                isReverseMode ? 'bg-amber-600' : 'bg-rose-600'
+              }`}
+            >
+              {isReverseMode ? <RotateCcw className="h-5 w-5" /> : <ShieldAlert className="h-5 w-5" />}
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Delete Blocked — Record In Active Use
+                {isReverseMode
+                  ? 'Reverse Blocked — Linked Downstream Entries'
+                  : 'Delete Blocked — Record In Active Use'}
               </h3>
               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                <span className="font-semibold text-rose-700 dark:text-rose-300">{targetLabel}</span> is currently referenced by{' '}
-                <span className="font-bold">{links.length}</span> linked record{links.length === 1 ? '' : 's'}. Remove or update those links before deleting.
+                {isReverseMode ? (
+                  <>
+                    <span className="font-semibold text-amber-800 dark:text-amber-300">{targetLabel}</span> has{' '}
+                    <span className="font-bold">{links.length}</span> downstream entry
+                    {links.length === 1 ? '' : ' entries'} linked to it. Reverse those downstream stages first to preserve ledger integrity.
+                  </>
+                ) : (
+                  <>
+                    <span className="font-semibold text-rose-700 dark:text-rose-300">{targetLabel}</span> is currently referenced by{' '}
+                    <span className="font-bold">{links.length}</span> linked record{links.length === 1 ? '' : 's'}. Remove or update those links before deleting.
+                  </>
+                )}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close delete guard dialog"
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-100 dark:text-slate-400 dark:hover:bg-slate-800"
+            aria-label={isReverseMode ? 'Close reverse guard dialog' : 'Close delete guard dialog'}
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
           >
             <X className="h-4 w-4" />
           </button>
@@ -61,7 +90,9 @@ export const LinkedRecordsBlockerModal: React.FC<Props> = ({
           <div className="mb-2 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
             <span>
-              Referential integrity protection prevents broken BOMs, missing grades, and orphaned transactions.
+              {isReverseMode
+                ? 'Sequential stage rollback guarantees stock quantities, GST balances, and customer serials stay 100% balanced across PC & Android.'
+                : 'Referential integrity protection prevents broken BOMs, missing grades, and orphaned transactions.'}
             </span>
           </div>
 
@@ -95,7 +126,7 @@ export const LinkedRecordsBlockerModal: React.FC<Props> = ({
           ))}
         </div>
 
-        {confirmForce && isAdmin && onForceDelete && (
+        {!isReverseMode && confirmForce && isAdmin && onForceDelete && (
           <div className="border-t border-rose-200 bg-rose-50/90 px-5 py-3 dark:border-rose-900/50 dark:bg-rose-950/30">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-rose-800 dark:text-rose-200">
@@ -127,7 +158,7 @@ export const LinkedRecordsBlockerModal: React.FC<Props> = ({
 
         <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3 dark:border-slate-800 dark:bg-slate-900/60">
           <div>
-            {isAdmin && onForceDelete && !confirmForce && (
+            {!isReverseMode && isAdmin && onForceDelete && !confirmForce && (
               <button
                 type="button"
                 onClick={() => setConfirmForce(true)}

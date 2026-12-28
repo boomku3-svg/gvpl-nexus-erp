@@ -575,6 +575,25 @@ object GvplIcons {
         }
     }
 
+    val MoreVertical: ImageVector by lazy {
+        geometricIcon("MoreVertical") {
+            moveTo(12f, 5.5f); arcToRelative(1.2f, 1.2f, 0f, true, true, 0f, 0.1f); close()
+            moveTo(12f, 12f); arcToRelative(1.2f, 1.2f, 0f, true, true, 0f, 0.1f); close()
+            moveTo(12f, 18.5f); arcToRelative(1.2f, 1.2f, 0f, true, true, 0f, 0.1f); close()
+        }
+    }
+
+    val RotateBack: ImageVector by lazy {
+        geometricIcon("RotateBack") {
+            moveTo(4f, 6f); lineTo(4f, 11f); lineTo(9f, 11f)
+            moveTo(5.2f, 9.8f)
+            curveTo(6.6f, 6.6f, 9.8f, 4.8f, 13.3f, 5.3f)
+            curveTo(17.1f, 5.9f, 19.8f, 9.3f, 19.4f, 13.1f)
+            curveTo(19.0f, 16.9f, 15.8f, 19.6f, 12.0f, 19.5f)
+            curveTo(9.4f, 19.4f, 7.1f, 18.1f, 5.8f, 16.0f)
+        }
+    }
+
     val PlusAdd: ImageVector get() = Plus
     val Download: ImageVector get() = ExportCsv
     val DescriptionDoc: ImageVector get() = AuditHistory

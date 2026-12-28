@@ -3559,6 +3559,369 @@ test("Hyper-scale erp_rollups counters allow active writers, block viewers/outsi
   await assertSucceeds(rollupRef(adminDb).delete());
 });
 
+test("presence_sessions enforces session ownership, platform enum, int heartbeat, and member isolation", async () => {
+  await seedMembers();
+  const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const adminDb = adminContext().firestore();
+  const now = new Date(Date.now() - 1500);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID];
+
+  const staffSessionRef = (db) =>
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("presence_sessions").doc(`${STAFF_UID}_dev1_sess1`);
+
+  // Staff creates own web session
+  await assertSucceeds(
+    staffSessionRef(staffDb).set({
+      uid: STAFF_UID,
+      deviceId: "dev1",
+      sessionId: "sess1",
+      platform: "web",
+      status: "online",
+      displayName: "Jaydip QC",
+      role: "qc",
+      appVersion: "3.0.96",
+      lastSeen: now,
+      clientHeartbeatMs: 1735300000000,
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Staff updates heartbeat and then marks offline
+  await assertSucceeds(
+    staffSessionRef(staffDb).update({
+      status: "offline",
+      lastSeen: new Date(Date.now() - 500),
+      clientHeartbeatMs: 1735300020000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Viewer (active member) can read presence sessions
+  await assertSucceeds(
+    viewerDb.collection("workspaces").doc(WORKSPACE_ID).collection("presence_sessions").get()
+  );
+
+  // Viewer cannot hijack/update staff's presence session
+  await assertFails(
+    staffSessionRef(viewerDb).update({
+      status: "offline",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Staff cannot spoof another user's uid
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("presence_sessions").doc("spoof_sess").set({
+      uid: ADMIN_UID,
+      deviceId: "dev1",
+      sessionId: "sess_spoof",
+      platform: "android",
+      status: "online",
+      displayName: "Fake Admin",
+      role: "admin",
+      lastSeen: now,
+      clientHeartbeatMs: 1735300000000,
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Invalid platform or negative clientHeartbeatMs is rejected
+  await assertFails(
+    staffDb.collection("workspaces").doc(WORKSPACE_ID).collection("presence_sessions").doc("bad_plat").set({
+      uid: STAFF_UID,
+      deviceId: "dev1",
+      sessionId: "sess_bad",
+      platform: "ios",
+      status: "online",
+      displayName: "Jaydip QC",
+      role: "qc",
+      lastSeen: now,
+      clientHeartbeatMs: 1735300000000,
+      memberUids: members,
+      createdBy: STAFF_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    staffSessionRef(staffDb).update({
+      clientHeartbeatMs: -10,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Outsider denied read/write
+  await assertFails(
+    outsiderDb.collection("workspaces").doc(WORKSPACE_ID).collection("presence_sessions").get()
+  );
+
+  // Admin can clean up stale session
+  await assertSucceeds(staffSessionRef(adminDb).delete());
+});
+
+test("system_counters enforces atomic valve serial monotonic allocation and admin-only format overrides", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const viewerDb = testEnv.authenticatedContext(VIEWER_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const prodUid = "prod_counter_uid";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(prodUid).set({
+      uid: prodUid,
+      empCode: "GVPL2001",
+      displayName: "Prod Engineer",
+      email: "prod_counter@gevalves.in",
+      role: "staff",
+      department: "Production",
+      designation: "Engineer",
+      active: true,
+      permissions: { _granular: "1", _mode: "CUSTOM", "Production": "RWM" },
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID, prodUid],
+      createdAt: new Date(Date.now() - 5000),
+      updatedAt: new Date(Date.now() - 5000),
+    });
+  });
+  const prodDb = testEnv.authenticatedContext(prodUid).firestore();
+  const now = new Date(Date.now() - 1500);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID, prodUid];
+
+  const counterRef = (db) =>
+    db.collection("workspaces").doc(WORKSPACE_ID).collection("system_counters").doc("valve_serial");
+
+  // Admin creates initial counter with custom prefix G26 and padLength 4
+  await assertSucceeds(
+    counterRef(adminDb).set({
+      counterType: "VALVE_SERIAL",
+      prefix: "G26",
+      padLength: 4,
+      lastSeq: 10,
+      updatedByName: "Admin",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Production writer can atomically increment lastSeq while keeping prefix/padLength identical
+  await assertSucceeds(
+    counterRef(prodDb).update({
+      lastSeq: 15,
+      lastReservedRange: "G260011..G260015",
+      updatedByName: "Prod Engineer",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Non-admin Production writer cannot decrement lastSeq or change prefix
+  await assertFails(
+    counterRef(prodDb).update({
+      lastSeq: 12,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    counterRef(prodDb).update({
+      prefix: "H99",
+      lastSeq: 16,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Admin can update prefix/padLength and override lastSeq with audit reason
+  await assertSucceeds(
+    counterRef(adminDb).update({
+      prefix: "G27",
+      padLength: 5,
+      lastSeq: 0,
+      overrideAuditReason: "New fiscal year serial series",
+      updatedByName: "Admin",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Viewer & outsider cannot write system_counters
+  await assertFails(
+    counterRef(viewerDb).update({
+      lastSeq: 99,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(counterRef(outsiderDb).get());
+});
+
+test("360 tracking, V2V outsource transfer, valve serial allocation, and COMPLETED PO reverse updates succeed", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const purchUid = "purch_rev_uid";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(purchUid).set({
+      uid: purchUid,
+      empCode: "GVPL3001",
+      displayName: "Purchase Lead",
+      email: "purch_rev@gevalves.in",
+      role: "manager",
+      department: "Purchase",
+      designation: "Manager",
+      active: true,
+      permissions: { _granular: "1", _mode: "CUSTOM", "Purchase": "RWM" },
+      memberUids: [ADMIN_UID, STAFF_UID, VIEWER_UID, purchUid],
+      createdAt: new Date(Date.now() - 5000),
+      updatedAt: new Date(Date.now() - 5000),
+    });
+  });
+  const purchDb = testEnv.authenticatedContext(purchUid).firestore();
+  const now = new Date(Date.now() - 1500);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID, purchUid];
+  const ws = (db) => db.collection("workspaces").doc(WORKSPACE_ID);
+
+  // Sales Order with serialMode & serialSummary
+  await assertSucceeds(
+    ws(adminDb).collection("sales_docs").doc("so_360_1").set({
+      docType: "SALES_ORDER",
+      docNo: "SO/26-27/101",
+      docDate: "2026-12-28",
+      customerName: "Reliance Industries",
+      status: "APPROVED",
+      serialMode: "AUTO",
+      serialSummary: "G260001..G260005",
+      itemsJson: JSON.stringify([{ itemName: "25MM GATE VALVE", qty: 5, serialMode: "AUTO", serials: ["G260001", "G260002", "G260003", "G260004", "G260005"] }]),
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // PRC with allocationTarget, soLineKey & allocatedSerials
+  await assertSucceeds(
+    ws(adminDb).collection("prcs").doc("prc_360_1").set({
+      prcNo: "PRC/26-27/101",
+      prcDate: "2026-12-28",
+      targetDate: "2027-01-05",
+      customerName: "Reliance Industries",
+      soNo: "SO/26-27/101",
+      productName: "25MM GATE VALVE",
+      valveCategory: "FORGED",
+      currentStage: "Machining",
+      status: "IN_PROGRESS",
+      allocationTarget: "SALES_ORDER",
+      soLineKey: "SO/26-27/101#0",
+      allocatedSerials: "G260001, G260002, G260003",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Store RM Issue allocated to SO & serials
+  await assertSucceeds(
+    ws(adminDb).collection("store_transactions").doc("rm_360_1").set({
+      txnType: "RM_ISSUE",
+      docNo: "RMI/26-27/101",
+      txnDate: "2026-12-28",
+      itemName: "SS316 BAR",
+      prcNo: "PRC/26-27/101",
+      qty: 12,
+      allocationTarget: "SALES_ORDER",
+      soNo: "SO/26-27/101",
+      soLineKey: "SO/26-27/101#0",
+      allocatedSerials: "G260001, G260002, G260003",
+      status: "ISSUED",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Outsource Challan with V2V_TRANSFER tracking & SLA expectedReturnDate
+  await assertSucceeds(
+    ws(adminDb).collection("outsource_challans").doc("oc_v2v_2").set({
+      challanNo: "VC/26-27/902",
+      challanDate: "2026-12-28",
+      expectedReturnDate: "2027-01-03",
+      vendorName: "Precision Heat Treaters",
+      prcNo: "PRC/26-27/101",
+      productName: "25MM GATE VALVE",
+      processName: "Heat Treatment",
+      challanQty: 3,
+      pendingQty: 3,
+      status: "PENDING",
+      allocationTarget: "SALES_ORDER",
+      soNo: "SO/26-27/101",
+      soLineKey: "SO/26-27/101#0",
+      allocatedSerials: "G260001, G260002, G260003",
+      transferType: "V2V_TRANSFER",
+      sourceChallanId: "oc_v2v_1",
+      sourceChallanNo: "VC/26-27/901",
+      fromVendorName: "Shree Turning Works",
+      carriedMaterialValue: 18500,
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valve serial record with serialMode and soLineKey
+  await assertSucceeds(
+    ws(adminDb).collection("valve_serials").doc("vs_g260001").set({
+      serialNo: "G260001",
+      prcNo: "PRC/26-27/101",
+      soNo: "SO/26-27/101",
+      customerName: "Reliance Industries",
+      productName: "25MM GATE VALVE",
+      bodyHeatNo: "HT-8812",
+      bonnetHeatNo: "HT-8813",
+      trimHeatNo: "HT-8814",
+      hydroResult: "PASS",
+      finalResult: "PASS",
+      serialMode: "AUTO",
+      soLineKey: "SO/26-27/101#0",
+      memberUids: members,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Purchase Manager (M without D) can Reverse a COMPLETED Indent back to APPROVED with remark
+  await assertSucceeds(
+    ws(purchDb).collection("purchase_orders").doc("ind_comp_1").set({
+      docType: "INDENT",
+      docNo: "IND/26-27/501",
+      docDate: "2026-12-28",
+      itemName: "SS316 BAR",
+      status: "COMPLETED",
+      memberUids: members,
+      createdBy: purchUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ws(purchDb).collection("purchase_orders").doc("ind_comp_1").update({
+      status: "APPROVED",
+      remark: "Reversed stage to Approved",
+      updatedByName: "Purchase Lead",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+
+
 
 
 

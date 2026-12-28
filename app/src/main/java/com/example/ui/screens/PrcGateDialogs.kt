@@ -292,76 +292,118 @@ fun PrcSetProcessesDialog(
         }
     ) {
         Text(
-            "Select the Initial Stage where manufacturing begins and mark any outsourced steps.",
+            "All route steps start enabled. Uncheck to skip, reorder, toggle Job/Vendor mode, and set preferred vendor & SLA days.",
             style = MaterialTheme.typography.labelMedium,
             color = t.textSecondary
         )
         steps.forEachIndexed { idx, step ->
+            val isEnabled = step.enabled
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = if (step.isInitial) t.accentPrimary.copy(alpha = 0.08f) else t.headerSurface,
-                border = BorderStroke(1.dp, if (step.isInitial) t.accentPrimary else t.border),
+                color = when {
+                    !isEnabled -> t.headerSurface.copy(alpha = 0.55f)
+                    step.isInitial -> t.accentPrimary.copy(alpha = 0.08f)
+                    else -> t.headerSurface
+                },
+                border = BorderStroke(1.dp, if (step.isInitial && isEnabled) t.accentPrimary else t.border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = step.isInitial,
-                        onClick = {
-                            steps = steps.mapIndexed { i, s -> s.copy(isInitial = i == idx) }
-                        },
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("prc_route_initial_$idx")
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "${idx + 1}. ${step.processName}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (step.isInitial) FontWeight.Bold else FontWeight.Medium
-                        )
-                        Text(
-                            buildString {
-                                append(if (step.isInitial) "Initial Stage" else "Sequence Step")
-                                if (step.isOutsource) append(" • Outsource")
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (step.isInitial) t.accentPrimary else t.textSecondary
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Checkbox(
-                            checked = step.isOutsource,
+                            checked = isEnabled,
                             onCheckedChange = { chk ->
-                                steps = steps.mapIndexed { i, s -> if (i == idx) s.copy(isOutsource = chk) else s }
+                                steps = steps.mapIndexed { i, s -> if (i == idx) s.copy(enabled = chk, isInitial = if (chk) s.isInitial else false) else s }
                             },
                             modifier = Modifier.minimumInteractiveComponentSize()
                         )
-                        Text("Job", style = MaterialTheme.typography.labelSmall)
+                        RadioButton(
+                            selected = step.isInitial && isEnabled,
+                            enabled = isEnabled,
+                            onClick = {
+                                steps = steps.mapIndexed { i, s -> s.copy(isInitial = i == idx) }
+                            },
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("prc_route_initial_$idx")
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${idx + 1}. ${step.processName}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (step.isInitial && isEnabled) FontWeight.Bold else FontWeight.Medium
+                            )
+                            Text(
+                                buildString {
+                                    if (!isEnabled) append("Skipped")
+                                    else append(if (step.isInitial) "Initial Stage" else "Sequence Step")
+                                    append(if (step.isOutsource) " • VENDOR" else " • IN-HOUSE")
+                                    if (step.isOutsource && step.slaDays > 0) append(" • ${step.slaDays}d SLA")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (step.isInitial && isEnabled) t.accentPrimary else t.textSecondary
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (idx > 0) {
+                                    val mutable = steps.toMutableList()
+                                    val item = mutable.removeAt(idx)
+                                    mutable.add(idx - 1, item)
+                                    steps = mutable
+                                }
+                            },
+                            enabled = idx > 0
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up ${step.processName}")
+                        }
+                        IconButton(
+                            onClick = {
+                                if (steps.size > 1) {
+                                    val remaining = steps.filterIndexed { i, _ -> i != idx }
+                                    steps = if (remaining.any { it.isInitial }) remaining else remaining.mapIndexed { i, s -> s.copy(isInitial = i == 0) }
+                                }
+                            },
+                            enabled = steps.size > 1
+                        ) {
+                            Icon(GvplIcons.TrashDelete, contentDescription = "Remove ${step.processName}", tint = MutedCrimson)
+                        }
                     }
-                    IconButton(
-                        onClick = {
-                            if (idx > 0) {
-                                val mutable = steps.toMutableList()
-                                val item = mutable.removeAt(idx)
-                                mutable.add(idx - 1, item)
-                                steps = mutable
-                            }
-                        },
-                        enabled = idx > 0
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up ${step.processName}")
-                    }
-                    IconButton(
-                        onClick = {
-                            if (steps.size > 1) {
-                                val remaining = steps.filterIndexed { i, _ -> i != idx }
-                                steps = if (remaining.any { it.isInitial }) remaining else remaining.mapIndexed { i, s -> s.copy(isInitial = i == 0) }
-                            }
-                        },
-                        enabled = steps.size > 1
-                    ) {
-                        Icon(GvplIcons.TrashDelete, contentDescription = "Remove ${step.processName}", tint = MutedCrimson)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = step.isOutsource,
+                                onCheckedChange = { chk ->
+                                    steps = steps.mapIndexed { i, s -> if (i == idx) s.copy(isOutsource = chk) else s }
+                                },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            )
+                            Text("Vendor", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (step.isOutsource && isEnabled) {
+                            ErpTextField(
+                                value = step.preferredVendor,
+                                onValueChange = { v ->
+                                    steps = steps.mapIndexed { i, s -> if (i == idx) s.copy(preferredVendor = v) else s }
+                                },
+                                label = "Vendor",
+                                modifier = Modifier.weight(1.4f)
+                            )
+                            ErpTextField(
+                                value = if (step.slaDays > 0) step.slaDays.toString() else "",
+                                onValueChange = { v ->
+                                    val d = v.filter { it.isDigit() }.toIntOrNull() ?: 0
+                                    steps = steps.mapIndexed { i, s -> if (i == idx) s.copy(slaDays = d) else s }
+                                },
+                                label = "SLA d",
+                                modifier = Modifier.weight(0.7f)
+                            )
+                        }
                     }
                 }
             }

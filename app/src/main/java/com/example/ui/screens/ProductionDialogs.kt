@@ -34,6 +34,7 @@ import com.example.data.PartyRecord
 import com.example.data.PrcRecord
 import com.example.data.ProductionCatalog
 import com.example.data.ProductionValidation
+import com.example.data.V2vTransferEngine
 import com.example.data.VendorRateRecord
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -65,6 +66,11 @@ fun PrcEditorDialog(
     var targetDate by remember { mutableStateOf(initial?.targetDate?.ifBlank { today } ?: today) }
     var customerName by remember { mutableStateOf(initial?.customerName?.ifBlank { "SELF" } ?: "SELF") }
     var soNo by remember { mutableStateOf(initial?.soNo ?: "") }
+    var allocationTarget by remember {
+        mutableStateOf(initial?.allocationTarget?.ifBlank { if (!initial.soNo.isNullOrBlank()) "SALES_ORDER" else "GENERAL_STOCK" } ?: "GENERAL_STOCK")
+    }
+    var soLineKey by remember { mutableStateOf(initial?.soLineKey ?: "") }
+    var allocatedSerials by remember { mutableStateOf(initial?.allocatedSerials ?: "") }
     var soDate by remember { mutableStateOf(initial?.soDate ?: "") }
     var custPoNo by remember { mutableStateOf(initial?.custPoNo ?: "") }
     var productName by remember { mutableStateOf(initial?.productName ?: "") }
@@ -163,7 +169,10 @@ fun PrcEditorDialog(
                     revisionNo = revisionNo.trim().ifBlank { "R0" },
                     instruction = instruction.trim(),
                     remark = remark.trim(),
-                    orderValue = if ((initial?.orderValue ?: 0.0) > 0.0) initial!!.orderValue else (matchedItem?.price ?: 0.0) * qVal
+                    orderValue = if ((initial?.orderValue ?: 0.0) > 0.0) initial!!.orderValue else (matchedItem?.price ?: 0.0) * qVal,
+                    allocationTarget = allocationTarget.ifBlank { if (soNo.isNotBlank()) "SALES_ORDER" else "GENERAL_STOCK" },
+                    soLineKey = soLineKey.trim(),
+                    allocatedSerials = allocatedSerials.trim()
                 )
             )
         }
@@ -210,6 +219,11 @@ fun PrcEditorDialog(
             ErpTextField(soNo, { soNo = it }, "SO No.", modifier = Modifier.weight(1f))
             ErpTextField(custPoNo, { custPoNo = it }, "Cust. PO", modifier = Modifier.weight(1f))
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ErpDropdownField("Allocation", allocationTarget, listOf("SALES_ORDER", "GENERAL_STOCK"), { allocationTarget = it }, modifier = Modifier.weight(1f))
+            ErpTextField(soLineKey, { soLineKey = it }, "SO Line Key", placeholder = "SO/...#L1", modifier = Modifier.weight(1f))
+        }
+        ErpTextField(allocatedSerials, { allocatedSerials = it }, "Allocated Valve Serials", placeholder = "G260001, G260002")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpTextField(batchNo, { batchNo = it }, "Batch No.", modifier = Modifier.weight(1f))
             ErpTextField(heatNo, { heatNo = it }, "Heat No.", modifier = Modifier.weight(1f))
@@ -640,6 +654,7 @@ fun ReceiveJobworkDialog(
     challan: OutsourceChallanRecord,
     today: String,
     stageOptions: List<String>,
+    parties: List<PartyRecord> = emptyList(),
     onNavigateToCreator: (label: String, dest: ErpDestination, sub: String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onConfirm: (
@@ -653,23 +668,46 @@ fun ReceiveJobworkDialog(
         processLost: Double,
         netWtAfter: Double,
         remark: String
-    ) -> Unit
+    ) -> Unit,
+    onConfirmV2v: ((
+        transferDate: String,
+        transferQty: Double,
+        rejQty: Double,
+        wpReturnQty: Double,
+        toVendorName: String,
+        nextProcess: String,
+        expectedReturnDate: String,
+        nextRate: Double,
+        netWtBefore: Double,
+        scrapWt: Double,
+        processLost: Double,
+        netWtAfter: Double,
+        remark: String
+    ) -> Unit)? = null
 ) {
     val suggestedNext = remember(challan, stageOptions) {
         val idx = ProductionCatalog.STAGE_ORDER.indexOfFirst { it.equals(challan.processName, ignoreCase = true) }
         if (idx >= 0 && idx < ProductionCatalog.STAGE_ORDER.lastIndex) ProductionCatalog.STAGE_ORDER[idx + 1] else "Final Inspection"
     }
-    var inwardDate by remember { mutableStateOf(today.ifBlank { java.text.SimpleDateFormat("dd-MM-yyyy", java.util.Locale.US).format(java.util.Date()) }) }
+    var isV2vMode by remember(challan.id) { mutableStateOf(false) }
+    var inwardDate by remember { mutableStateOf(today.ifBlank { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) }) }
     var okQty by remember { mutableStateOf(challan.pendingQty.coerceAtLeast(0.0).toString()) }
     var rejQty by remember { mutableStateOf("0") }
     var wpReturn by remember { mutableStateOf("0") }
     var nextProcess by remember { mutableStateOf(challan.nextProcess.ifBlank { suggestedNext }) }
+    var v2vVendorName by remember(challan.id) { mutableStateOf("") }
+    var v2vExpectedReturn by remember(challan.id) { mutableStateOf(challan.expectedReturnDate.ifBlank { challan.deliveryDate }) }
+    var v2vNextRate by remember(challan.id) { mutableStateOf("0") }
     val initWt = if (challan.netWeightBefore > 0.0) challan.netWeightBefore else challan.challanQty * challan.materialWeight
     var netWtBefore by remember { mutableStateOf(String.format(java.util.Locale.US, "%.2f", initWt)) }
     var scrapWt by remember { mutableStateOf(challan.scrapWeight.toString()) }
     var netWtAfter by remember { mutableStateOf(String.format(java.util.Locale.US, "%.2f", initWt)) }
     var remark by remember { mutableStateOf("") }
     var errorText by remember(challan.id) { mutableStateOf<String?>(null) }
+
+    val vendorOptions = remember(parties) {
+        parties.filter { it.companyName.isNotBlank() }.map { SearchableOption(it.companyName, it.companyName) }
+    }
 
     val wtBeforeRaw = if (netWtBefore.isBlank()) 0.0 else netWtBefore.toDoubleOrNull() ?: -1.0
     val wtAfterRaw = if (netWtAfter.isBlank()) 0.0 else netWtAfter.toDoubleOrNull() ?: -1.0
@@ -686,10 +724,13 @@ fun ReceiveJobworkDialog(
     val rejNum = rejVal.coerceAtLeast(0.0)
     val yieldPct = if ((okNum + rejNum) > 0.0) (okNum / (okNum + rejNum)) * 100.0 else 100.0
     val highLossAlert = wtBeforeNum > 0.0 && lossPct > 5.0
+    val v2vCalc = remember(challan, okNum) {
+        V2vTransferEngine.computeCarriedMaterialValue(challan, okNum)
+    }
 
     ErpFormDialog(
-        title = "Receive Jobwork — ${challan.challanNo}",
-        confirmLabel = "Record Inward & Queue QC",
+        title = if (isV2vMode) "Direct V2V Transfer — ${challan.challanNo}" else "Receive Jobwork — ${challan.challanNo}",
+        confirmLabel = if (isV2vMode) "Create V2V Challan" else "Record Inward & Queue QC",
         onDismiss = onDismiss,
         confirmEnabled = true,
         onConfirm = {
@@ -707,19 +748,51 @@ fun ReceiveJobworkDialog(
                 errorText = err
                 return@ErpFormDialog
             }
-            errorText = null
-            onConfirm(
-                inwardDate.trim(),
-                okVal,
-                rejVal,
-                wpVal,
-                nextProcess,
-                wtBeforeNum,
-                bhukkiNum,
-                kotlin.math.round(computedLossKg * 1000.0) / 1000.0,
-                wtAfterNum,
-                remark.trim()
-            )
+            if (isV2vMode) {
+                if (v2vVendorName.trim().isBlank()) {
+                    errorText = "Select target Vendor B for direct V2V transfer."
+                    return@ErpFormDialog
+                }
+                if (v2vVendorName.trim().equals(challan.vendorName.trim(), ignoreCase = true)) {
+                    errorText = "Target Vendor B must be different from current Vendor A."
+                    return@ErpFormDialog
+                }
+                if (okVal <= 0.0) {
+                    errorText = "Transfer OK Qty must be greater than 0."
+                    return@ErpFormDialog
+                }
+                errorText = null
+                val nextRateNum = v2vNextRate.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                onConfirmV2v?.invoke(
+                    inwardDate.trim(),
+                    okVal,
+                    rejVal,
+                    wpVal,
+                    v2vVendorName.trim(),
+                    nextProcess,
+                    v2vExpectedReturn.trim(),
+                    nextRateNum,
+                    wtBeforeNum,
+                    bhukkiNum,
+                    kotlin.math.round(computedLossKg * 1000.0) / 1000.0,
+                    wtAfterNum,
+                    remark.trim()
+                )
+            } else {
+                errorText = null
+                onConfirm(
+                    inwardDate.trim(),
+                    okVal,
+                    rejVal,
+                    wpVal,
+                    nextProcess,
+                    wtBeforeNum,
+                    bhukkiNum,
+                    kotlin.math.round(computedLossKg * 1000.0) / 1000.0,
+                    wtAfterNum,
+                    remark.trim()
+                )
+            }
         }
     ) {
         val t = LocalGvplTheme.current
@@ -728,11 +801,79 @@ fun ReceiveJobworkDialog(
             "${challan.vendorName} • ${challan.prcNo} (${challan.processName}) • Pending: ${challan.pendingQty.toInt()}",
             style = MaterialTheme.typography.labelMedium
         )
-        ErpTextField(inwardDate, { inwardDate = it; errorText = null }, "Inward Date *")
+        if (onConfirmV2v != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (!isV2vMode) t.accentPrimary else t.headerSurface,
+                    border = BorderStroke(1.dp, if (!isV2vMode) t.accentPrimary else t.border),
+                    onClick = { isV2vMode = false; errorText = null },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        "Receive In-House",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (!isV2vMode) t.cardSurface else t.textSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isV2vMode) t.accentPrimary else t.headerSurface,
+                    border = BorderStroke(1.dp, if (isV2vMode) t.accentPrimary else t.border),
+                    onClick = { isV2vMode = true; errorText = null },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        "Direct V2V Transfer",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (isV2vMode) t.cardSurface else t.textSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        }
+        ErpTextField(inwardDate, { inwardDate = it; errorText = null }, if (isV2vMode) "Transfer Date *" else "Inward Date *")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            ErpTextField(okQty, { okQty = it; errorText = null }, "OK Qty *", modifier = Modifier.weight(1f))
+            ErpTextField(okQty, { okQty = it; errorText = null }, if (isV2vMode) "Transfer Qty *" else "OK Qty *", modifier = Modifier.weight(1f))
             ErpTextField(rejQty, { rejQty = it; errorText = null }, "Rej Qty", modifier = Modifier.weight(1f))
             ErpTextField(wpReturn, { wpReturn = it; errorText = null }, "W.P. Ret", modifier = Modifier.weight(1f))
+        }
+        if (isV2vMode) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = t.accentContainer,
+                border = BorderStroke(1.dp, t.accentPrimary.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Vendor A (${challan.vendorName}) to Vendor B — Linked Child Challan",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = t.accentPrimary
+                    )
+                    ErpSearchableDropdownField(
+                        label = "Target Vendor B *",
+                        selectedValue = v2vVendorName,
+                        options = vendorOptions,
+                        onSelect = { v2vVendorName = it; errorText = null },
+                        allowCustom = true,
+                        testTag = "v2v_target_vendor_picker"
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        ErpTextField(v2vExpectedReturn, { v2vExpectedReturn = it }, "Expected Return (YYYY-MM-DD)", modifier = Modifier.weight(1f))
+                        ErpTextField(v2vNextRate, { v2vNextRate = it }, "Next JW Rate (INR)", modifier = Modifier.weight(1f))
+                    }
+                    Text(
+                        "Carried Value: INR ${String.format(java.util.Locale.US, "%.2f", v2vCalc.carriedMaterialValue)} (Base ${String.format(java.util.Locale.US, "%.2f", v2vCalc.incomingMaterialValue)} + Vendor A JW ${String.format(java.util.Locale.US, "%.2f", v2vCalc.jobWorkCost)})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = t.textPrimary
+                    )
+                }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ErpTextField(netWtBefore, { netWtBefore = it; errorText = null }, "Issued Wt Before (Kg)", modifier = Modifier.weight(1f))
@@ -765,7 +906,8 @@ fun ReceiveJobworkDialog(
                     )
                 }
                 Text(
-                    "Strict QC Gate: Received OK qty will automatically open a Vendor Inspection QC ticket.",
+                    if (isV2vMode) "Creates a linked V2V_TRANSFER child challan with carried GST valuation and updates parent challan."
+                    else "Strict QC Gate: Received OK qty will automatically open a Vendor Inspection QC ticket.",
                     style = MaterialTheme.typography.labelSmall,
                     color = t.textMeta
                 )
@@ -773,7 +915,7 @@ fun ReceiveJobworkDialog(
         }
 
         ErpSearchableDropdownField(
-            label = "Move PRC To Next Process",
+            label = if (isV2vMode) "Next Process at Vendor B" else "Move PRC To Next Process",
             selectedValue = nextProcess,
             options = remember(stageOptions) { stageOptions.map { SearchableOption(it, it) } },
             onSelect = { nextProcess = it },
@@ -782,7 +924,7 @@ fun ReceiveJobworkDialog(
             onAddNew = { onNavigateToCreator("Receive Jobwork", ErpDestination.PRODUCTION, "PROCESS") },
             testTag = "receive_next_process_picker"
         )
-        ErpTextField(remark, { remark = it }, "Inward Remark")
+        ErpTextField(remark, { remark = it }, if (isV2vMode) "V2V Transfer Remark" else "Inward Remark")
     }
 }
 

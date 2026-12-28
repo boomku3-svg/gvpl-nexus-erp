@@ -64,6 +64,7 @@ data class AppSettingsState(
     val showCurrencyDecimals: Boolean = true,
     val showTopBarQuickModeToggle: Boolean = true,
     val enableAnimations: Boolean = true,
+    val compactActionMenu: Boolean = false,
 
     // 2. GitHub Releases Auto-Updater
     val githubRepoOwner: String = "boomku3-svg",
@@ -161,6 +162,7 @@ class AppSettingsRepository(private val context: Context) {
         private val K_CURRENCY_DECIMALS = booleanPreferencesKey("show_currency_decimals")
         private val K_TOPBAR_MODE_TOGGLE = booleanPreferencesKey("topbar_mode_toggle")
         private val K_ANIMATIONS = booleanPreferencesKey("enable_animations")
+        private val K_COMPACT_ACTION_MENU = booleanPreferencesKey("compact_action_menu")
 
         private val K_GH_OWNER = stringPreferencesKey("github_repo_owner")
         private val K_GH_REPO = stringPreferencesKey("github_repo_name")
@@ -256,6 +258,7 @@ class AppSettingsRepository(private val context: Context) {
             showCurrencyDecimals = p[K_CURRENCY_DECIMALS] ?: true,
             showTopBarQuickModeToggle = p[K_TOPBAR_MODE_TOGGLE] ?: true,
             enableAnimations = p[K_ANIMATIONS] ?: true,
+            compactActionMenu = p[K_COMPACT_ACTION_MENU] ?: false,
 
             githubRepoOwner = (p[K_GH_OWNER] ?: "boomku3-svg").ifBlank { "boomku3-svg" },
             githubRepoName = (p[K_GH_REPO] ?: "gvpl-nexus-erp").ifBlank { "gvpl-nexus-erp" },
@@ -348,6 +351,7 @@ class AppSettingsRepository(private val context: Context) {
             p[K_CURRENCY_DECIMALS] = updated.showCurrencyDecimals
             p[K_TOPBAR_MODE_TOGGLE] = updated.showTopBarQuickModeToggle
             p[K_ANIMATIONS] = updated.enableAnimations
+            p[K_COMPACT_ACTION_MENU] = updated.compactActionMenu
 
             p[K_GH_OWNER] = updated.githubRepoOwner.trim()
             p[K_GH_REPO] = updated.githubRepoName.trim()

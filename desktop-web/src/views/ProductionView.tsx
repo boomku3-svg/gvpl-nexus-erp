@@ -17,6 +17,7 @@ import {
   Plus,
   Printer,
   QrCode,
+  RotateCcw,
   Search,
   ShoppingCart,
   Trash2,
@@ -31,12 +32,14 @@ import { mergeProcessLogMeta, parseOutsourceScoMeta, parseProcessLogMeta, stripP
 import { printReturnableSubcontractDc } from '../lib/enterprisePrintDossiers';
 import { useErp } from '../context/ErpContext';
 import {
+  AdaptiveRowActions,
   DataGrid,
   Field,
   Modal,
   SaveActionButton,
   StatusBadge,
   type ColumnDef,
+  type RowActionItem,
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
@@ -58,6 +61,7 @@ import {
 } from '../lib/productionValidation';
 import { openOfficialOutsourceChallanPrint, openOfficialPrcPrint } from '../lib/gvplPrintBrand';
 import { isPrcIbr, matchIbrForOrderLine } from '../lib/ibrEngine';
+import { daysOverdueForChallan } from '../lib/v2vTransferEngine';
 import {
   computeMrpRows,
   computeOrderDemandRows,
@@ -136,6 +140,7 @@ export const ProductionView: React.FC = () => {
     canDeleteModule,
     saveRecord,
     deleteRecord,
+    reverseWorkflowRecord,
     createBulkPurchaseFromMrp,
     syncItemOperationalCounters,
     seedProductionDefaults,
@@ -892,12 +897,32 @@ export const ProductionView: React.FC = () => {
       accessor: (r) => r.challanNo,
       render: (r) => {
         const sco = parseOutsourceScoMeta(r);
+        const overdueDays = daysOverdueForChallan(r, todayIsoDate());
         return (
           <div>
-            <div className="font-mono font-bold text-[var(--gvpl-text)]">{r.challanNo}</div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-mono font-bold text-[var(--gvpl-text)]">{r.challanNo}</span>
+              {r.transferType === 'V2V_TRANSFER' && (
+                <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[9px] font-bold">
+                  V2V
+                </span>
+              )}
+              {overdueDays > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[9px] font-bold">
+                  SLA +{overdueDays}d
+                </span>
+              )}
+            </div>
             {(sco.dcNo || sco.grnScNo) && (
               <div className="text-[10px] font-mono text-[var(--gvpl-text-meta)]">
                 {sco.dcNo ? `DC:${sco.dcNo}` : ''} {sco.grnScNo ? `GRN-SC:${sco.grnScNo}` : ''}
+              </div>
+            )}
+            {(r.sourceChallanNo || r.nextChallanNo) && (
+              <div className="text-[10px] font-mono text-indigo-600 dark:text-indigo-300">
+                {r.sourceChallanNo ? `From ${r.sourceChallanNo}` : ''}
+                {r.sourceChallanNo && r.nextChallanNo ? ' -> ' : ''}
+                {r.nextChallanNo ? `To ${r.nextChallanNo}` : ''}
               </div>
             )}
           </div>
@@ -1225,114 +1250,109 @@ export const ProductionView: React.FC = () => {
                 f.map((r) => sopCols.map((c) => c.accessor(r)))
               )
             }
-            renderActions={(row) => (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  title={`Open SOP Split-View Process Matrix & MIV Card (${row.prcNo})`}
-                  onClick={() => setSopSplitPrc((cur) => (cur?.id === row.id ? null : row))}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700"
-                >
-                  <Layers className="w-3 h-3" /> SOP Split
-                </button>
-                {prodRbac.canWriteProduction && (row.status === 'PLANNING' || row.status === 'IN_PROGRESS' || row.status === 'ON_HOLD') && (
-                  <>
-                    <button
-                      type="button"
-                      title={`Required Materials (${row.prcNo})`}
-                      onClick={() => setReqMaterialPrc(row)}
-                      className="p-1.5 rounded-full bg-violet-500/15 text-violet-600 hover:bg-violet-500/25"
-                    >
-                      <Package className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      title={`Set Process Route (${row.prcNo})`}
-                      onClick={() => setRoutePrc(row)}
-                      className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
-                    >
-                      <Layers className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                )}
-                {prodRbac.canWriteProduction && row.status === 'PLANNING' && (
-                  <button
-                    type="button"
-                    title="Start PRC Gate (Verify BOM & Initial Stage)"
-                    onClick={() => setStartGatePrc(row)}
-                    className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
-                  >
-                    <PlayCircle className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {prodRbac.canWriteProduction && row.status === 'IN_PROGRESS' && (
-                  <button
-                    type="button"
-                    title="Open in QR Log Workbench"
-                    onClick={() => {
-                      handleSelectQrPrc(row);
-                      setProductionSubSection('PRODUCTION_LOG_QR');
-                    }}
-                    className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
-                  >
-                    <QrCode className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {prodRbac.canModifyProduction && row.status === 'IN_PROGRESS' && (
-                  <>
-                    <button
-                      type="button"
-                      title="Put On Hold"
-                      onClick={() => void handlePrcLifecycle(row, 'ON_HOLD')}
-                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                    >
-                      <PauseCircle className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Mark Completed"
-                      onClick={() => void handlePrcLifecycle(row, 'COMPLETED')}
-                      className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                )}
-                {prodRbac.canModifyProduction && row.status === 'ON_HOLD' && (
-                  <button
-                    type="button"
-                    title="Resume PRC"
-                    onClick={() => void handlePrcLifecycle(row, 'IN_PROGRESS')}
-                    className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
-                  >
-                    <PlayCircle className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {prodRbac.canModifyProduction && row.status !== 'SHORT_CLOSED' && row.status !== 'COMPLETED' && (
-                  <button
-                    type="button"
-                    title="Short Close PRC"
-                    onClick={() => {
-                      void (async () => {
-                        const ok = await confirmAction({
-                          title: 'Short Close PRC?',
-                          message: `Are you sure you want to short close ${row.prcNo}?`,
-                          confirmLabel: 'Yes, Short Close',
-                          cancelLabel: 'No, Cancel',
-                          tone: 'danger',
-                        });
-                        if (ok) void handlePrcLifecycle(row, 'SHORT_CLOSED');
-                      })();
-                    }}
-                    className="p-1.5 rounded-full bg-slate-500/15 text-slate-600 hover:bg-slate-500/25"
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  title={`Print PRC Thermal Traveler Sticker (${row.prcNo})`}
-                  onClick={() =>
+            renderActions={(row) => {
+              const actions: RowActionItem[] = [
+                {
+                  id: 'sop-split',
+                  label: `SOP Split (${row.prcNo})`,
+                  shortLabel: 'SOP Split',
+                  icon: <Layers className="w-3 h-3" />,
+                  inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-600 text-white hover:bg-sky-700',
+                  onClick: () => setSopSplitPrc((cur) => (cur?.id === row.id ? null : row)),
+                },
+                {
+                  id: 'req-mat',
+                  label: `Required Materials (${row.prcNo})`,
+                  icon: <Package className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-violet-500/15 text-violet-600 hover:bg-violet-500/25',
+                  hidden: !(prodRbac.canWriteProduction && (row.status === 'PLANNING' || row.status === 'IN_PROGRESS' || row.status === 'ON_HOLD')),
+                  onClick: () => setReqMaterialPrc(row),
+                },
+                {
+                  id: 'set-route',
+                  label: `Set Process Route (${row.prcNo})`,
+                  icon: <Layers className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25',
+                  hidden: !(prodRbac.canWriteProduction && (row.status === 'PLANNING' || row.status === 'IN_PROGRESS' || row.status === 'ON_HOLD')),
+                  onClick: () => setRoutePrc(row),
+                },
+                {
+                  id: 'start-gate',
+                  label: 'Start PRC Gate (Verify BOM & Initial Stage)',
+                  icon: <PlayCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25',
+                  hidden: !(prodRbac.canWriteProduction && row.status === 'PLANNING'),
+                  onClick: () => setStartGatePrc(row),
+                },
+                {
+                  id: 'qr-workbench',
+                  label: 'Open in QR Log Workbench',
+                  icon: <QrCode className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25',
+                  hidden: !(prodRbac.canWriteProduction && row.status === 'IN_PROGRESS'),
+                  onClick: () => {
+                    handleSelectQrPrc(row);
+                    setProductionSubSection('PRODUCTION_LOG_QR');
+                  },
+                },
+                {
+                  id: 'hold-prc',
+                  label: 'Put On Hold',
+                  icon: <PauseCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                  hidden: !(prodRbac.canModifyProduction && row.status === 'IN_PROGRESS'),
+                  onClick: () => void handlePrcLifecycle(row, 'ON_HOLD'),
+                },
+                {
+                  id: 'complete-prc',
+                  label: 'Mark Completed',
+                  icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25',
+                  hidden: !(prodRbac.canModifyProduction && row.status === 'IN_PROGRESS'),
+                  onClick: () => void handlePrcLifecycle(row, 'COMPLETED'),
+                },
+                {
+                  id: 'resume-prc',
+                  label: 'Resume PRC',
+                  icon: <PlayCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25',
+                  hidden: !(prodRbac.canModifyProduction && row.status === 'ON_HOLD'),
+                  onClick: () => void handlePrcLifecycle(row, 'IN_PROGRESS'),
+                },
+                {
+                  id: 'short-close-prc',
+                  label: 'Short Close PRC',
+                  icon: <XCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-slate-500/15 text-slate-600 hover:bg-slate-500/25',
+                  hidden: !(prodRbac.canModifyProduction && row.status !== 'SHORT_CLOSED' && row.status !== 'COMPLETED'),
+                  onClick: () => {
+                    void (async () => {
+                      const ok = await confirmAction({
+                        title: 'Short Close PRC?',
+                        message: `Are you sure you want to short close ${row.prcNo}?`,
+                        confirmLabel: 'Yes, Short Close',
+                        cancelLabel: 'No, Cancel',
+                        tone: 'danger',
+                      });
+                      if (ok) void handlePrcLifecycle(row, 'SHORT_CLOSED');
+                    })();
+                  },
+                },
+                {
+                  id: 'thermal-tag',
+                  label: `Print PRC Thermal Traveler Sticker (${row.prcNo})`,
+                  icon: <QrCode className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25',
+                  onClick: () =>
                     setThermalLabels([
                       {
                         title: row.productName,
@@ -1343,69 +1363,73 @@ export const ProductionView: React.FC = () => {
                         dateText: row.prcDate,
                         footerNote: 'GVPL PRC SHOP-FLOOR TRAVELER',
                       },
-                    ])
-                  }
-                  className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
-                >
-                  <QrCode className="w-3.5 h-3.5" />
-                </button>
-                {isPrcIbr(row, items, allSalesDocs, ibrLogs) && (
-                  <button
-                    type="button"
-                    title={`Consume IBR Forging Stock for ${row.prcNo}`}
-                    onClick={() =>
-                      navigateToIbr({
-                        targetTab: 'STOCK_LEDGER',
-                        clientName: row.customerName || 'GHANSHYAM VALVES',
-                        orderNo: row.soNo || row.prcNo,
-                        poNo: row.custPoNo || '',
-                        prcNo: row.prcNo,
-                        description: row.productName,
-                        qty: Math.max(1, Number(row.qty || 0) - Number(row.completedQty || 0)),
-                        sourceModule: 'PRODUCTION_PRC',
-                      })
-                    }
-                    className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
-                  >
-                    <Flame className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  title={`Print Branded PRC Sheet (${row.prcNo})`}
-                  onClick={() => openOfficialPrcPrint(row, companyInfo)}
-                  className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                </button>
-                {prodRbac.canModifyProduction && (
-                  <button
-                    type="button"
-                    title={`Edit ${row.prcNo}`}
-                    onClick={() => {
-                      setEditingPrc(row);
-                      setPrcPrefill(null);
-                      setPrcModalOpen(true);
-                    }}
-                    className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {prodRbac.canDeleteProduction && (
-                  <button
-                    type="button"
-                    title={`Delete ${row.prcNo}`}
-                    onClick={() =>
-                      void deleteRecord(FIRESTORE_COLLECTIONS.PRCS, row.id, 'Production', row.prcNo)
-                    }
-                    className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
+                    ]),
+                },
+                {
+                  id: 'ibr-consume',
+                  label: `Consume IBR Forging Stock for ${row.prcNo}`,
+                  icon: <Flame className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25',
+                  hidden: !isPrcIbr(row, items, allSalesDocs, ibrLogs),
+                  onClick: () =>
+                    navigateToIbr({
+                      targetTab: 'STOCK_LEDGER',
+                      clientName: row.customerName || 'GHANSHYAM VALVES',
+                      orderNo: row.soNo || row.prcNo,
+                      poNo: row.custPoNo || '',
+                      prcNo: row.prcNo,
+                      description: row.productName,
+                      qty: Math.max(1, Number(row.qty || 0) - Number(row.completedQty || 0)),
+                      sourceModule: 'PRODUCTION_PRC',
+                    }),
+                },
+                {
+                  id: 'print-prc',
+                  label: `Print Branded PRC Sheet (${row.prcNo})`,
+                  icon: <Printer className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25',
+                  onClick: () => openOfficialPrcPrint(row, companyInfo),
+                },
+                {
+                  id: 'edit-prc',
+                  label: `Edit ${row.prcNo}`,
+                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                  hidden: !prodRbac.canModifyProduction,
+                  onClick: () => {
+                    setEditingPrc(row);
+                    setPrcPrefill(null);
+                    setPrcModalOpen(true);
+                  },
+                },
+                {
+                  id: 'reverse-prc',
+                  label: `Reverse Stage (${row.prcNo})`,
+                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                  group: 'reverse',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                  hidden: !(prodRbac.canModifyProduction && row.status !== 'PLANNING'),
+                  onClick: () =>
+                    void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.PRCS, row.id, 'Production', row.prcNo),
+                },
+                {
+                  id: 'delete-prc',
+                  label: `Delete ${row.prcNo}`,
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  group: 'delete',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25',
+                  hidden: !prodRbac.canDeleteProduction,
+                  onClick: () =>
+                    void deleteRecord(FIRESTORE_COLLECTIONS.PRCS, row.id, 'Production', row.prcNo),
+                },
+              ];
+              return <AdaptiveRowActions actions={actions} />;
+            }}
           />
         </div>
       )}
@@ -1892,46 +1916,51 @@ export const ProductionView: React.FC = () => {
                           </td>
                           {prodRbac.canDeleteProduction && (
                             <td className="px-3 py-2 text-right">
-                              <button
-                                type="button"
-                                title="Delete Process Log"
-                                onClick={() =>
-                                  void deleteRecord(
-                                    FIRESTORE_COLLECTIONS.PROCESS_LOGS,
-                                    log.id,
-                                    'Process Log',
-                                    `${log.prcNo} (${log.stageName})`,
-                                    {
-                                      onCommit: async () => {
-                                        const linkedPrc = allPrcOrders.find(
-                                          (p) => p.id === log.prcId || safeLower(p.prcNo) === safeLower(log.prcNo)
-                                        );
-                                        if (!linkedPrc) return;
-                                        const reversal = computeQrLogDeletionReversal(linkedPrc, log);
-                                        const patchedPrc: Omit<PrcRecord, 'id'> = {
-                                          ...linkedPrc,
-                                          ...reversal,
-                                        };
-                                        await saveRecord(
-                                          FIRESTORE_COLLECTIONS.PRCS,
-                                          linkedPrc.id,
-                                          patchedPrc,
-                                          'Production',
-                                          linkedPrc.prcNo
-                                        );
-                                        await syncItemOperationalCounters({
-                                          prcOrders: allPrcOrders.map((p) =>
-                                            p.id === linkedPrc.id ? { ...p, ...patchedPrc } : p
-                                          ),
-                                        });
-                                      },
-                                    }
-                                  )
-                                }
-                                className="p-1.5 rounded text-rose-600 hover:bg-rose-500/10"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <AdaptiveRowActions
+                                align="right"
+                                actions={[
+                                  {
+                                    id: 'delete-log',
+                                    label: 'Delete Process Log',
+                                    icon: <Trash2 className="w-3.5 h-3.5" />,
+                                    group: 'delete',
+                                    iconOnlyInline: true,
+                                    inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-500/10',
+                                    onClick: () =>
+                                      void deleteRecord(
+                                        FIRESTORE_COLLECTIONS.PROCESS_LOGS,
+                                        log.id,
+                                        'Process Log',
+                                        `${log.prcNo} (${log.stageName})`,
+                                        {
+                                          onCommit: async () => {
+                                            const linkedPrc = allPrcOrders.find(
+                                              (p) => p.id === log.prcId || safeLower(p.prcNo) === safeLower(log.prcNo)
+                                            );
+                                            if (!linkedPrc) return;
+                                            const reversal = computeQrLogDeletionReversal(linkedPrc, log);
+                                            const patchedPrc: Omit<PrcRecord, 'id'> = {
+                                              ...linkedPrc,
+                                              ...reversal,
+                                            };
+                                            await saveRecord(
+                                              FIRESTORE_COLLECTIONS.PRCS,
+                                              linkedPrc.id,
+                                              patchedPrc,
+                                              'Production',
+                                              linkedPrc.prcNo
+                                            );
+                                            await syncItemOperationalCounters({
+                                              prcOrders: allPrcOrders.map((p) =>
+                                                p.id === linkedPrc.id ? { ...p, ...patchedPrc } : p
+                                              ),
+                                            });
+                                          },
+                                        }
+                                      ),
+                                  },
+                                ]}
+                              />
                             </td>
                           )}
                         </tr>
@@ -2074,32 +2103,34 @@ export const ProductionView: React.FC = () => {
               )
             }
             renderActions={(row) => (
-              <div className="flex items-center gap-1">
-                {prodRbac.canWriteProduction && row.status !== 'COMPLETED' && (
-                  <button
-                    type="button"
-                    title={`Receive / Inward ${row.challanNo}`}
-                    onClick={() => setReceiveChallan(row)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                  >
-                    <ClipboardCheck className="w-3 h-3" /> Inward
-                  </button>
-                )}
-                {prodRbac.canWriteProduction && row.status !== 'COMPLETED' && (
-                  <button
-                    type="button"
-                    title={`Post 4-Bucket GRN-SC Offset for ${row.challanNo}`}
-                    onClick={() => setGrnScChallan(row)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white hover:bg-amber-700"
-                  >
-                    <Layers className="w-3 h-3" /> GRN-SC
-                  </button>
-                )}
-                {prodRbac.canWriteProduction && (
-                  <button
-                    type="button"
-                    title={`Generate Job-Work Purchase Bill for ${row.challanNo}`}
-                    onClick={async () => {
+              <AdaptiveRowActions
+                actions={[
+                  {
+                    id: 'inward-oc',
+                    label: `Receive / Inward ${row.challanNo}`,
+                    shortLabel: 'Inward',
+                    icon: <ClipboardCheck className="w-3 h-3" />,
+                    inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700',
+                    hidden: !(prodRbac.canWriteProduction && row.status !== 'COMPLETED'),
+                    onClick: () => setReceiveChallan(row),
+                  },
+                  {
+                    id: 'grn-sc',
+                    label: `Post 4-Bucket GRN-SC Offset for ${row.challanNo}`,
+                    shortLabel: 'GRN-SC',
+                    icon: <Layers className="w-3 h-3" />,
+                    inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white hover:bg-amber-700',
+                    hidden: !(prodRbac.canWriteProduction && row.status !== 'COMPLETED'),
+                    onClick: () => setGrnScChallan(row),
+                  },
+                  {
+                    id: 'bill-oc',
+                    label: `Generate Job-Work Purchase Bill for ${row.challanNo}`,
+                    shortLabel: 'Bill',
+                    icon: <FileSpreadsheet className="w-3 h-3" />,
+                    inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700',
+                    hidden: !prodRbac.canWriteProduction,
+                    onClick: async () => {
                       const billCheck = validateJobWorkBillEligibility({
                         challan: row,
                         existingVouchers: allFinanceVouchers,
@@ -2180,63 +2211,69 @@ export const ProductionView: React.FC = () => {
                         billNo
                       );
                       notify(`Job-Work Bill ${billNo} created in Accounts (INR ${total.toFixed(2)})`, 'success');
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700"
-                  >
-                    <FileSpreadsheet className="w-3 h-3" /> Bill
-                  </button>
-                )}
-                <button
-                  type="button"
-                  title={`Print Returnable Subcontract DC (${row.challanNo})`}
-                  onClick={() => printReturnableSubcontractDc(row, companyInfo)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]"
-                >
-                  <Printer className="w-3 h-3" /> DC
-                </button>
-                <button
-                  type="button"
-                  title={`Print 2-Page GST Sec 143 Challan (${row.challanNo})`}
-                  onClick={() => {
-                    const matchedVendor = parties.find(
-                      (p) => safeLower(p.companyName) === safeLower(row.vendorName)
-                    );
-                    const matchedItem = items.find(
-                      (i) => safeLower(i.itemName) === safeLower(row.productName)
-                    );
-                    openOfficialOutsourceChallanPrint(row, companyInfo, matchedVendor, matchedItem);
-                  }}
-                  className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                </button>
-                {prodRbac.canModifyProduction && (
-                  <button
-                    type="button"
-                    title={`Edit ${row.challanNo}`}
-                    onClick={() => {
+                    },
+                  },
+                  {
+                    id: 'print-dc',
+                    label: `Print Returnable Subcontract DC (${row.challanNo})`,
+                    shortLabel: 'DC',
+                    icon: <Printer className="w-3 h-3" />,
+                    inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)]',
+                    onClick: () => printReturnableSubcontractDc(row, companyInfo),
+                  },
+                  {
+                    id: 'print-sec143',
+                    label: `Print 2-Page GST Sec 143 Challan (${row.challanNo})`,
+                    icon: <Printer className="w-3.5 h-3.5" />,
+                    iconOnlyInline: true,
+                    inlineClassName: 'p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25',
+                    onClick: () => {
+                      const matchedVendor = parties.find(
+                        (p) => safeLower(p.companyName) === safeLower(row.vendorName)
+                      );
+                      const matchedItem = items.find(
+                        (i) => safeLower(i.itemName) === safeLower(row.productName)
+                      );
+                      openOfficialOutsourceChallanPrint(row, companyInfo, matchedVendor, matchedItem);
+                    },
+                  },
+                  {
+                    id: 'edit-oc',
+                    label: `Edit ${row.challanNo}`,
+                    icon: <Edit2 className="w-3.5 h-3.5" />,
+                    iconOnlyInline: true,
+                    inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                    hidden: !prodRbac.canModifyProduction,
+                    onClick: () => {
                       setEditingChallan(row);
                       setChallanPrefillPrc(null);
                       setChallanModalOpen(true);
-                    }}
-                    className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {prodRbac.canDeleteProduction && (
-                  <button
-                    type="button"
-                    title={`Delete ${row.challanNo}`}
-                    onClick={() =>
-                      void deleteRecord(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, row.id, 'Outsource', row.challanNo)
-                    }
-                    className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+                    },
+                  },
+                  {
+                    id: 'reverse-oc',
+                    label: `Reverse Stage (${row.challanNo})`,
+                    icon: <RotateCcw className="w-3.5 h-3.5" />,
+                    group: 'reverse',
+                    iconOnlyInline: true,
+                    inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                    hidden: !(prodRbac.canModifyProduction && row.status === 'COMPLETED'),
+                    onClick: () =>
+                      void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, row.id, 'Outsource', row.challanNo),
+                  },
+                  {
+                    id: 'delete-oc',
+                    label: `Delete ${row.challanNo}`,
+                    icon: <Trash2 className="w-3.5 h-3.5" />,
+                    group: 'delete',
+                    iconOnlyInline: true,
+                    inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25',
+                    hidden: !prodRbac.canDeleteProduction,
+                    onClick: () =>
+                      void deleteRecord(FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS, row.id, 'Outsource', row.challanNo),
+                  },
+                ]}
+              />
             )}
           />
         </div>
@@ -2264,31 +2301,33 @@ export const ProductionView: React.FC = () => {
             )
           }
           renderActions={(row) => (
-            <div className="flex gap-1">
-              {prodRbac.canModifyProduction && (
-                <button
-                  type="button"
-                  onClick={() => {
+            <AdaptiveRowActions
+              actions={[
+                {
+                  id: 'edit-process',
+                  label: `Edit ${row.name}`,
+                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600',
+                  hidden: !prodRbac.canModifyProduction,
+                  onClick: () => {
                     setEditingProcess(row);
                     setProcessModalOpen(true);
-                  }}
-                  className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {prodRbac.canDeleteProduction && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Process Master', row.name)
-                  }
-                  className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+                  },
+                },
+                {
+                  id: 'delete-process',
+                  label: `Delete ${row.name}`,
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  group: 'delete',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600',
+                  hidden: !prodRbac.canDeleteProduction,
+                  onClick: () =>
+                    void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Process Master', row.name),
+                },
+              ]}
+            />
           )}
         />
       )}
@@ -2343,31 +2382,33 @@ export const ProductionView: React.FC = () => {
               )
             }
             renderActions={(row) => (
-              <div className="flex gap-1">
-                {prodRbac.canModifyProduction && (
-                  <button
-                    type="button"
-                    onClick={() => {
+              <AdaptiveRowActions
+                actions={[
+                  {
+                    id: 'edit-reason',
+                    label: `Edit ${row.name}`,
+                    icon: <Edit2 className="w-3.5 h-3.5" />,
+                    iconOnlyInline: true,
+                    inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600',
+                    hidden: !prodRbac.canModifyProduction,
+                    onClick: () => {
                       setEditingReason(row);
                       setReasonModalOpen(true);
-                    }}
-                    className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {prodRbac.canDeleteProduction && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Reason Master', row.name)
-                    }
-                    className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
+                    },
+                  },
+                  {
+                    id: 'delete-reason',
+                    label: `Delete ${row.name}`,
+                    icon: <Trash2 className="w-3.5 h-3.5" />,
+                    group: 'delete',
+                    iconOnlyInline: true,
+                    inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600',
+                    hidden: !prodRbac.canDeleteProduction,
+                    onClick: () =>
+                      void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Reason Master', row.name),
+                  },
+                ]}
+              />
             )}
           />
         </div>

@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('gvplDesktop', {
     }
     return ipcRenderer.invoke('gvpl:fetch-json', url);
   },
+  setPresenceOfflineTarget: (target) => {
+    ipcRenderer.send('gvpl:presence-offline-target', target && typeof target === 'object' ? target : null);
+  },
   download: {
     start: (params, handlers) => {
       const downloadId = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;

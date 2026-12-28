@@ -160,7 +160,8 @@ export function computeExpectedItemCounters(input: ItemCountersInput): Map<strin
   // 4. Open Sales Order Demand minus Delivery Challans -> demandQty
   const dispatchedBySoItem = new Map<string, number>();
   for (const dc of input.dispatchRecords) {
-    if (dc.recordType !== 'DELIVERY_CHALLAN' || !dc.soNo || dc.status === 'CANCELLED') continue;
+    const dcSt = String(dc.status || '').toUpperCase();
+    if (dc.recordType !== 'DELIVERY_CHALLAN' || !dc.soNo || dcSt === 'CANCELLED' || dcSt === 'PACKING') continue;
     const soKey = norm(dc.soNo);
     const lines = parseSalesLines(dc.itemsJson);
     if (lines.length > 0) {
@@ -293,7 +294,10 @@ export function computeExpectedStockByItem(
                 add(ln.itemName, eff);
               }
             } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'OUT_CHALLAN') {
-              add(ln.itemName, -Math.max(0, q - retHere));
+              const stUp = String(txn.status || '').toUpperCase();
+              if (stUp !== 'PENDING' && stUp !== 'PENDING_APPROVAL' && stUp !== 'REJECTED' && stUp !== 'CANCELLED' && stUp !== 'REVERSED') {
+                add(ln.itemName, -Math.max(0, q - retHere));
+              }
             } else if (txn.txnType === 'MANUAL_REJECTION') {
               add(ln.itemName, -q);
             } else if (txn.txnType === 'STOCK_VERIFICATION') {
@@ -322,7 +326,10 @@ export function computeExpectedStockByItem(
           add(txn.itemName, isGrnInspectionSplit ? Number(txn.acceptedQty || 0) : q);
         }
       } else if (txn.txnType === 'RM_ISSUE' || txn.txnType === 'TOOL_ISSUE' || txn.txnType === 'OUT_CHALLAN') {
-        add(txn.itemName, -Math.max(0, q - ret));
+        const stUp = String(txn.status || '').toUpperCase();
+        if (stUp !== 'PENDING' && stUp !== 'PENDING_APPROVAL' && stUp !== 'REJECTED' && stUp !== 'CANCELLED' && stUp !== 'REVERSED') {
+          add(txn.itemName, -Math.max(0, q - ret));
+        }
       } else if (txn.txnType === 'MANUAL_REJECTION') {
         add(txn.itemName, -q);
       } else if (txn.txnType === 'STOCK_VERIFICATION') {
@@ -348,7 +355,8 @@ export function computeExpectedStockByItem(
   }
 
   for (const dc of dispatchRecords) {
-    if (dc.recordType !== 'DELIVERY_CHALLAN' || (dc.status || '').toUpperCase() === 'CANCELLED') continue;
+    const dcSt = String(dc.status || '').toUpperCase();
+    if (dc.recordType !== 'DELIVERY_CHALLAN' || dcSt === 'CANCELLED' || dcSt === 'PACKING') continue;
     const lines = parseSalesLines(dc.itemsJson);
     if (lines.length > 0) {
       for (const ln of lines) {
@@ -378,7 +386,8 @@ export function evaluateSalesOrderCompletionUpdates(
   const dispatchedTotalBySo = new Map<string, number>();
 
   for (const dc of dispatchRecords) {
-    if (dc.recordType !== 'DELIVERY_CHALLAN' || !dc.soNo || dc.status === 'CANCELLED') continue;
+    const dcSt = String(dc.status || '').toUpperCase();
+    if (dc.recordType !== 'DELIVERY_CHALLAN' || !dc.soNo || dcSt === 'CANCELLED' || dcSt === 'PACKING') continue;
     const soKey = norm(dc.soNo);
     const lines = parseSalesLines(dc.itemsJson);
     if (lines.length > 0) {

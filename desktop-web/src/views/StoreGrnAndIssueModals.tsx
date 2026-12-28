@@ -1184,6 +1184,8 @@ export const StoreIssueFormModal: React.FC<{
           returnable,
           finalStore: false,
           issuedTo: issuedTo.trim(),
+          allocationTarget: ((salesOrderRef.trim() || selectedPrc?.soNo) ? 'SALES_ORDER' : 'GENERAL_STOCK') as 'SALES_ORDER' | 'GENERAL_STOCK',
+          soNo: (salesOrderRef.trim() || selectedPrc?.soNo || '').slice(0, 60),
           lineItemsText: whMetaLine,
           status: isMaterialRequest ? 'PENDING' : returnable ? 'PENDING_RETURN' : 'ISSUED',
           remark: remark.trim(),

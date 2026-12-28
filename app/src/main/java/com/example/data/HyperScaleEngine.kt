@@ -33,7 +33,9 @@ object HyperScaleLimits {
         "members",
         "ai_learning_memory",
         "ai_config",
-        "storage_config"
+        "storage_config",
+        "presence_sessions",
+        "system_counters"
     )
 
     private val CATALOG_MASTER_COLLECTIONS = setOf(

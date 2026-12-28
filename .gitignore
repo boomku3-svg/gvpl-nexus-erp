@@ -21,5 +21,7 @@ debug.keystore
 desktop-web/node_modules/
 desktop-web/dist/
 desktop-web/release/
+desktop-web/build/
 desktop-web/.env
 desktop-web/.env.local
+.build-outputs/

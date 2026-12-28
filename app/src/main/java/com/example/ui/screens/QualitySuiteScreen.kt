@@ -49,13 +49,17 @@ import com.example.data.QualitySection
 import com.example.data.QualityValidation
 import com.example.data.StoreTxnRecord
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -394,29 +398,67 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                         Text(rec.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                         Text("Agency: ${rec.partyName} | Test: ${d.testType.ifBlank { rec.testMethod }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                                     }
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${rec.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, rec)) }) {
-                                                            Icon(GvplIcons.PrintDoc, contentDescription = "Print T.P. QC", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                                        }
-                                                        if (rbac.canModifyQuality) {
-                                                            IconButton(onClick = { editingTpQc = rec; showAddTpQc = true }) {
-                                                                Icon(GvplIcons.EditPen, contentDescription = "Edit T.P. QC", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
-                                                            }
-                                                            if (rec.subStatus != "COMPLETED") {
-                                                                OutlinedButton(
-                                                                    onClick = { viewModel.saveQcRecord(rec.copy(subStatus = "COMPLETED", result = "PASS", acceptedQty = rec.samplingQty, rejectedQty = 0.0)) },
-                                                                    modifier = Modifier.heightIn(min = 48.dp)
-                                                                ) {
-                                                                    Text("Pass")
+                                                    AdaptiveRowActions(
+                                                        menuTag = "tp_qc_actions_${rec.reportNo}",
+                                                        actions = buildList {
+                                                            add(
+                                                                ErpRowAction(
+                                                                    id = "print_${rec.id}",
+                                                                    label = "Print T.P. QC",
+                                                                    icon = GvplIcons.PrintDoc,
+                                                                    iconOnlyInline = true,
+                                                                    onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${rec.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, rec)) }
+                                                                )
+                                                            )
+                                                            if (rbac.canModifyQuality) {
+                                                                if (rec.subStatus != "COMPLETED") {
+                                                                    add(
+                                                                        ErpRowAction(
+                                                                            id = "pass_${rec.id}",
+                                                                            label = "Mark Pass",
+                                                                            shortLabel = "Pass",
+                                                                            tone = RowActionTone.SUCCESS,
+                                                                            onClick = { viewModel.saveQcRecord(rec.copy(subStatus = "COMPLETED", result = "PASS", acceptedQty = rec.samplingQty, rejectedQty = 0.0)) }
+                                                                        )
+                                                                    )
+                                                                }
+                                                                add(
+                                                                    ErpRowAction(
+                                                                        id = "edit_${rec.id}",
+                                                                        label = "Edit T.P. QC",
+                                                                        icon = GvplIcons.EditPen,
+                                                                        tone = RowActionTone.PRIMARY,
+                                                                        iconOnlyInline = true,
+                                                                        onClick = { editingTpQc = rec; showAddTpQc = true }
+                                                                    )
+                                                                )
+                                                                if (rec.subStatus == "COMPLETED" || rec.result != "PENDING") {
+                                                                    add(
+                                                                        ErpRowAction(
+                                                                            id = "reverse_${rec.id}",
+                                                                            label = "Reverse Stage",
+                                                                            icon = GvplIcons.RotateBack,
+                                                                            group = RowActionGroup.REVERSE,
+                                                                            iconOnlyInline = true,
+                                                                            onClick = { viewModel.reverseWorkflowRecord("qc_records", rec.id, rec.reportNo) }
+                                                                        )
+                                                                    )
                                                                 }
                                                             }
-                                                        }
-                                                        if (rbac.canDeleteQuality) {
-                                                            IconButton(onClick = { viewModel.deleteRecord("qc_records", rec.id, rec.reportNo) }) {
-                                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete T.P. QC", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                                            if (rbac.canDeleteQuality) {
+                                                                add(
+                                                                    ErpRowAction(
+                                                                        id = "delete_${rec.id}",
+                                                                        label = "Delete T.P. QC",
+                                                                        icon = GvplIcons.TrashDelete,
+                                                                        group = RowActionGroup.DELETE,
+                                                                        iconOnlyInline = true,
+                                                                        onClick = { viewModel.deleteRecord("qc_records", rec.id, rec.reportNo) }
+                                                                    )
+                                                                )
                                                             }
                                                         }
-                                                    }
+                                                    )
                                                 }
                                                 KeyValueLine("Sample Qty / Batch", "${ErpFormatters.qty(rec.samplingQty)} | Batch: ${rec.batchNo.ifBlank { "-" }}")
                                             }
@@ -444,56 +486,88 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                         Text(grn.itemName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                         Text("${grn.partyName} • Date: ${grn.txnDate} • Loc: ${grn.rack.ifBlank { grn.location }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                                     }
-                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                        IconButton(onClick = {
-                                                            if (linkedIqc != null && inwardTab == "DONE") {
-                                                                PrintAndExportService.printHtmlDocument(context, "GVPL_${linkedIqc.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, linkedIqc))
-                                                            } else {
-                                                                val party = parties.firstOrNull { it.companyName.equals(grn.partyName, true) }
-                                                                PrintAndExportService.printHtmlDocument(context, "GVPL_${grn.docNo}", PrintAndExportService.buildOfficialGrnHtml(company, grn, party))
+                                                    AdaptiveRowActions(
+                                                        menuTag = "inward_qc_actions_${grn.docNo}",
+                                                        actions = buildList {
+                                                            add(
+                                                                ErpRowAction(
+                                                                    id = "print_${grn.id}",
+                                                                    label = if (linkedIqc != null && inwardTab == "DONE") "Print IIR Certificate" else "Print Gate Receipt Note",
+                                                                    icon = GvplIcons.PrintDoc,
+                                                                    iconOnlyInline = true,
+                                                                    onClick = {
+                                                                        if (linkedIqc != null && inwardTab == "DONE") {
+                                                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${linkedIqc.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, linkedIqc))
+                                                                        } else {
+                                                                            val party = parties.firstOrNull { it.companyName.equals(grn.partyName, true) }
+                                                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${grn.docNo}", PrintAndExportService.buildOfficialGrnHtml(company, grn, party))
+                                                                        }
+                                                                    }
+                                                                )
+                                                            )
+                                                            if (viewModel.canCurrentUserAccessIbrWrite() && IbrEngine.isStoreOrQcIbr(grn.itemName, grn.remark, itemsList, grn.poNo)) {
+                                                                add(
+                                                                    ErpRowAction(
+                                                                        id = "ibr_${grn.id}",
+                                                                        label = "Log IBR",
+                                                                        tone = RowActionTone.INFO,
+                                                                        onClick = {
+                                                                            val qtyVal = grn.acceptedQty.takeIf { it > 0.0 } ?: grn.qty
+                                                                            viewModel.navigateToIbr(
+                                                                                IbrPrefillDraft(
+                                                                                    subTab = IbrSubTab.INTAKE,
+                                                                                    sourceModule = "INWARD_QC",
+                                                                                    heatNo = grn.heatBatchNo,
+                                                                                    invoiceNo = grn.challanInvNo.ifBlank { grn.docNo },
+                                                                                    qty = IbrEngine.fmtQty(qtyVal),
+                                                                                    description = grn.itemName
+                                                                                )
+                                                                            )
+                                                                        }
+                                                                    )
+                                                                )
                                                             }
-                                                        }) {
-                                                            Icon(GvplIcons.PrintDoc, contentDescription = if (linkedIqc != null && inwardTab == "DONE") "Print IIR Certificate" else "Print Gate Receipt Note", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                                        }
-                                                        if (viewModel.canCurrentUserAccessIbrWrite() && IbrEngine.isStoreOrQcIbr(grn.itemName, grn.remark, itemsList, grn.poNo)) {
-                                                            OutlinedButton(
-                                                                onClick = {
-                                                                    val qtyVal = grn.acceptedQty.takeIf { it > 0.0 } ?: grn.qty
-                                                                    viewModel.navigateToIbr(
-                                                                        IbrPrefillDraft(
-                                                                            subTab = IbrSubTab.INTAKE,
-                                                                            sourceModule = "INWARD_QC",
-                                                                            heatNo = grn.heatBatchNo,
-                                                                            invoiceNo = grn.challanInvNo.ifBlank { grn.docNo },
-                                                                            qty = IbrEngine.fmtQty(qtyVal),
-                                                                            description = grn.itemName
+                                                            if (rbac.canWriteQuality && inwardTab == "PENDING") {
+                                                                add(
+                                                                    ErpRowAction(
+                                                                        id = "inspect_${grn.id}",
+                                                                        label = "Inspect",
+                                                                        tone = RowActionTone.PRIMARY,
+                                                                        onClick = { inspectingGrn = grn }
+                                                                    )
+                                                                )
+                                                            } else if (inwardTab == "DONE") {
+                                                                if (rbac.canOverrideCompletedQc) {
+                                                                    add(
+                                                                        ErpRowAction(
+                                                                            id = "override_${grn.id}",
+                                                                            label = "Override",
+                                                                            tone = RowActionTone.WARNING,
+                                                                            onClick = { inspectingGrn = grn }
                                                                         )
                                                                     )
-                                                                },
-                                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                                                modifier = Modifier.heightIn(min = 48.dp)
-                                                            ) {
-                                                                Text("Log IBR", style = MaterialTheme.typography.labelSmall)
+                                                                }
+                                                                if (rbac.canModifyQuality) {
+                                                                    add(
+                                                                        ErpRowAction(
+                                                                            id = "reverse_${grn.id}",
+                                                                            label = "Reverse Stage",
+                                                                            icon = GvplIcons.RotateBack,
+                                                                            group = RowActionGroup.REVERSE,
+                                                                            iconOnlyInline = true,
+                                                                            onClick = {
+                                                                                if (linkedIqc != null) {
+                                                                                    viewModel.reverseWorkflowRecord("qc_records", linkedIqc.id, linkedIqc.reportNo)
+                                                                                } else {
+                                                                                    viewModel.reverseWorkflowRecord("store_transactions", grn.id, grn.docNo)
+                                                                                }
+                                                                            }
+                                                                        )
+                                                                    )
+                                                                }
                                                             }
                                                         }
-                                                        if (rbac.canWriteQuality && inwardTab == "PENDING") {
-                                                            Button(
-                                                                onClick = { inspectingGrn = grn },
-                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                                modifier = Modifier.heightIn(min = 48.dp)
-                                                            ) {
-                                                                Text("Inspect")
-                                                            }
-                                                        } else if (rbac.canOverrideCompletedQc && inwardTab == "DONE") {
-                                                            OutlinedButton(
-                                                                onClick = { inspectingGrn = grn },
-                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                                modifier = Modifier.heightIn(min = 48.dp)
-                                                            ) {
-                                                                Text("Override")
-                                                            }
-                                                        }
-                                                    }
+                                                    )
                                                 }
                                         Spacer(Modifier.height(6.dp))
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -660,60 +734,89 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                 Text("Date: ${r.inspectionDate} | Belongs To: ${det.rejBelongsTo} | Qty: ${ErpFormatters.qty(r.inspectedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                val currentUid = session.member?.uid.orEmpty()
-                                                val canRetryOwn = canWrite && currentUid.isNotBlank() && r.createdBy == currentUid
-                                                if ((canModify || canRetryOwn) && !r.consequenceApplied) {
-                                                    Button(
-                                                        onClick = { viewModel.retryRejectionReviewConsequence(r) },
-                                                        modifier = Modifier.heightIn(min = 48.dp),
-                                                        colors = ButtonDefaults.buttonColors(containerColor = t.warningInk)
-                                                    ) {
-                                                        Text("Retry Action")
-                                                    }
-                                                }
-                                                if (rbac.canOverrideCompletedQc) {
-                                                    IconButton(
-                                                        onClick = {
-                                                            val origQty = if (det.sourceDocId.isNotBlank()) {
-                                                                when (det.sourceType.uppercase()) {
-                                                                    "MANUFACTURING" -> processLogs.firstOrNull { it.id == det.sourceDocId }?.rejectedQty ?: 0.0
-                                                                    "GRN" -> storeTxns.firstOrNull { it.id == det.sourceDocId }?.rejectedQty ?: 0.0
-                                                                    "MANUAL" -> storeTxns.firstOrNull { it.id == det.sourceDocId }?.qty ?: 0.0
-                                                                    else -> 0.0
-                                                                }
-                                                            } else 0.0
-                                                            val otherReviewed = if (origQty > 0.0) {
-                                                                QualityValidation.computeReviewedQtyForSource(
-                                                                    sourceDocId = det.sourceDocId,
-                                                                    sourceType = det.sourceType,
-                                                                    refDocNo = r.refDocNo,
-                                                                    reviewedRecords = allQc,
-                                                                    excludeReviewId = r.id
-                                                                )
-                                                            } else 0.0
-                                                            val maxPend = if (origQty > 0.0) (origQty - otherReviewed).coerceAtLeast(r.inspectedQty) else 0.0
-                                                            reviewingRej = RejReviewTarget(
-                                                                sourceType = det.sourceType.ifBlank { r.testMethod.ifBlank { "MANUAL" } },
-                                                                sourceDocId = det.sourceDocId,
-                                                                refNo = r.refDocNo.ifBlank { r.reportNo },
-                                                                productName = r.productName,
-                                                                processName = r.processName,
-                                                                pendingQty = maxPend,
-                                                                partyName = r.partyName,
-                                                                existingQc = r
+                                            val currentUid = session.member?.uid.orEmpty()
+                                            val canRetryOwn = canWrite && currentUid.isNotBlank() && r.createdBy == currentUid
+                                            AdaptiveRowActions(
+                                                menuTag = "rej_actions_${r.id}",
+                                                actions = buildList {
+                                                    if ((canModify || canRetryOwn) && !r.consequenceApplied) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "retry_${r.id}",
+                                                                label = "Retry Action",
+                                                                tone = RowActionTone.WARNING,
+                                                                onClick = { viewModel.retryRejectionReviewConsequence(r) }
                                                             )
-                                                        }
-                                                    ) {
-                                                        Icon(GvplIcons.EditPen, contentDescription = "Admin Override Review", tint = t.warningInk, modifier = Modifier.size(18.dp))
+                                                        )
+                                                    }
+                                                    if (rbac.canOverrideCompletedQc) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "override_${r.id}",
+                                                                label = "Admin Override Review",
+                                                                shortLabel = "Edit",
+                                                                icon = GvplIcons.EditPen,
+                                                                tone = RowActionTone.WARNING,
+                                                                iconOnlyInline = true,
+                                                                onClick = {
+                                                                    val origQty = if (det.sourceDocId.isNotBlank()) {
+                                                                        when (det.sourceType.uppercase()) {
+                                                                            "MANUFACTURING" -> processLogs.firstOrNull { it.id == det.sourceDocId }?.rejectedQty ?: 0.0
+                                                                            "GRN" -> storeTxns.firstOrNull { it.id == det.sourceDocId }?.rejectedQty ?: 0.0
+                                                                            "MANUAL" -> storeTxns.firstOrNull { it.id == det.sourceDocId }?.qty ?: 0.0
+                                                                            else -> 0.0
+                                                                        }
+                                                                    } else 0.0
+                                                                    val otherReviewed = if (origQty > 0.0) {
+                                                                        QualityValidation.computeReviewedQtyForSource(
+                                                                            sourceDocId = det.sourceDocId,
+                                                                            sourceType = det.sourceType,
+                                                                            refDocNo = r.refDocNo,
+                                                                            reviewedRecords = allQc,
+                                                                            excludeReviewId = r.id
+                                                                        )
+                                                                    } else 0.0
+                                                                    val maxPend = if (origQty > 0.0) (origQty - otherReviewed).coerceAtLeast(r.inspectedQty) else 0.0
+                                                                    reviewingRej = RejReviewTarget(
+                                                                        sourceType = det.sourceType.ifBlank { r.testMethod.ifBlank { "MANUAL" } },
+                                                                        sourceDocId = det.sourceDocId,
+                                                                        refNo = r.refDocNo.ifBlank { r.reportNo },
+                                                                        productName = r.productName,
+                                                                        processName = r.processName,
+                                                                        pendingQty = maxPend,
+                                                                        partyName = r.partyName,
+                                                                        existingQc = r
+                                                                    )
+                                                                }
+                                                            )
+                                                        )
+                                                    }
+                                                    if (canModify) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "reverse_${r.id}",
+                                                                label = "Reverse Stage",
+                                                                icon = GvplIcons.RotateBack,
+                                                                group = RowActionGroup.REVERSE,
+                                                                iconOnlyInline = true,
+                                                                onClick = { viewModel.reverseWorkflowRecord("qc_records", r.id, r.reportNo) }
+                                                            )
+                                                        )
+                                                    }
+                                                    if (canDelete) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "delete_${r.id}",
+                                                                label = "Delete",
+                                                                icon = GvplIcons.TrashDelete,
+                                                                group = RowActionGroup.DELETE,
+                                                                iconOnlyInline = true,
+                                                                onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }
+                                                            )
+                                                        )
                                                     }
                                                 }
-                                                if (canDelete) {
-                                                    IconButton(onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }) {
-                                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                                    }
-                                                }
-                                            }
+                                            )
                                         }
                                         if (r.remarks.isNotBlank()) KeyValueLine("Note", r.remarks)
                                     }
@@ -792,21 +895,56 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                 Text("PRC: ${r.prcNo} | ${r.inspectionDate} ${r.inspectionTime} | Op: ${r.operatorName.ifBlank { "-" }} | M/C: ${r.machineName.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
-                                            Row {
-                                                IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${r.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, r)) }) {
-                                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print Report", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                                }
-                                                if (rbac.canModifyQuality) {
-                                                    IconButton(onClick = { editingSarIpr = r }) {
-                                                        Icon(GvplIcons.EditPen, contentDescription = "Edit SAR/IPR", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                            AdaptiveRowActions(
+                                                menuTag = "sar_ipr_actions_${r.reportNo}",
+                                                actions = buildList {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "print_${r.id}",
+                                                            label = "Print Report",
+                                                            icon = GvplIcons.PrintDoc,
+                                                            iconOnlyInline = true,
+                                                            onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${r.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, r)) }
+                                                        )
+                                                    )
+                                                    if (rbac.canModifyQuality) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "edit_${r.id}",
+                                                                label = "Edit SAR/IPR",
+                                                                icon = GvplIcons.EditPen,
+                                                                tone = RowActionTone.PRIMARY,
+                                                                iconOnlyInline = true,
+                                                                onClick = { editingSarIpr = r }
+                                                            )
+                                                        )
+                                                        if (r.result != "PENDING" || r.subStatus == "COMPLETED") {
+                                                            add(
+                                                                ErpRowAction(
+                                                                    id = "reverse_${r.id}",
+                                                                    label = "Reverse Stage",
+                                                                    icon = GvplIcons.RotateBack,
+                                                                    group = RowActionGroup.REVERSE,
+                                                                    iconOnlyInline = true,
+                                                                    onClick = { viewModel.reverseWorkflowRecord("qc_records", r.id, r.reportNo) }
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                    if (rbac.canDeleteQuality) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "delete_${r.id}",
+                                                                label = "Delete",
+                                                                icon = GvplIcons.TrashDelete,
+                                                                group = RowActionGroup.DELETE,
+                                                                iconOnlyInline = true,
+                                                                onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }
+                                                            )
+                                                        )
                                                     }
                                                 }
-                                                if (rbac.canDeleteQuality) {
-                                                    IconButton(onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }) {
-                                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                                    }
-                                                }
-                                            }
+                                            )
                                         }
                                     }
                                 }
@@ -869,21 +1007,56 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                 Text("Vendor: ${r.partyName} | Acc: ${ErpFormatters.qty(r.acceptedQty)} | Rej: ${ErpFormatters.qty(r.rejectedQty)} | Sample: ${ErpFormatters.qty(r.samplingQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
-                                            Row {
-                                                IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${r.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, r)) }) {
-                                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print Vendor QC", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                                }
-                                                if (rbac.canModifyQuality) {
-                                                    IconButton(onClick = { editingVendorQc = r }) {
-                                                        Icon(GvplIcons.EditPen, contentDescription = "Edit Vendor QC", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                            AdaptiveRowActions(
+                                                menuTag = "vendor_qc_actions_${r.reportNo}",
+                                                actions = buildList {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "print_${r.id}",
+                                                            label = "Print Vendor QC",
+                                                            icon = GvplIcons.PrintDoc,
+                                                            iconOnlyInline = true,
+                                                            onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${r.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, r)) }
+                                                        )
+                                                    )
+                                                    if (rbac.canModifyQuality) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "edit_${r.id}",
+                                                                label = "Edit Vendor QC",
+                                                                icon = GvplIcons.EditPen,
+                                                                tone = RowActionTone.PRIMARY,
+                                                                iconOnlyInline = true,
+                                                                onClick = { editingVendorQc = r }
+                                                            )
+                                                        )
+                                                        if (r.result != "PENDING" || r.subStatus == "COMPLETED") {
+                                                            add(
+                                                                ErpRowAction(
+                                                                    id = "reverse_${r.id}",
+                                                                    label = "Reverse Stage",
+                                                                    icon = GvplIcons.RotateBack,
+                                                                    group = RowActionGroup.REVERSE,
+                                                                    iconOnlyInline = true,
+                                                                    onClick = { viewModel.reverseWorkflowRecord("qc_records", r.id, r.reportNo) }
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                    if (rbac.canDeleteQuality) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "delete_${r.id}",
+                                                                label = "Delete Vendor QC",
+                                                                icon = GvplIcons.TrashDelete,
+                                                                group = RowActionGroup.DELETE,
+                                                                iconOnlyInline = true,
+                                                                onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }
+                                                            )
+                                                        )
                                                     }
                                                 }
-                                                if (rbac.canDeleteQuality) {
-                                                    IconButton(onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }) {
-                                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete Vendor QC", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                                    }
-                                                }
-                                            }
+                                            )
                                         }
                                     }
                                 }
@@ -947,21 +1120,56 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text(r.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                 Text("Customer: ${r.customerName} | Cleared: ${ErpFormatters.qty(r.acceptedQty)} | Rej: ${ErpFormatters.qty(r.rejectedQty)} | Rev: ${det.revNo}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
-                                            Row {
-                                                IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_PDI_${r.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, r)) }) {
-                                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print PDI Report", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                                }
-                                                if (rbac.canModifyQuality) {
-                                                    IconButton(onClick = { editingPdiQc = r }) {
-                                                        Icon(GvplIcons.EditPen, contentDescription = "Edit PDI Report", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                            AdaptiveRowActions(
+                                                menuTag = "pdi_actions_${r.reportNo}",
+                                                actions = buildList {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "print_${r.id}",
+                                                            label = "Print PDI Report",
+                                                            icon = GvplIcons.PrintDoc,
+                                                            iconOnlyInline = true,
+                                                            onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_PDI_${r.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, r)) }
+                                                        )
+                                                    )
+                                                    if (rbac.canModifyQuality) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "edit_${r.id}",
+                                                                label = "Edit PDI Report",
+                                                                icon = GvplIcons.EditPen,
+                                                                tone = RowActionTone.PRIMARY,
+                                                                iconOnlyInline = true,
+                                                                onClick = { editingPdiQc = r }
+                                                            )
+                                                        )
+                                                        if (r.result != "PENDING" || r.subStatus == "COMPLETED") {
+                                                            add(
+                                                                ErpRowAction(
+                                                                    id = "reverse_${r.id}",
+                                                                    label = "Reverse Stage",
+                                                                    icon = GvplIcons.RotateBack,
+                                                                    group = RowActionGroup.REVERSE,
+                                                                    iconOnlyInline = true,
+                                                                    onClick = { viewModel.reverseWorkflowRecord("qc_records", r.id, r.reportNo) }
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                    if (rbac.canDeleteQuality) {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "delete_${r.id}",
+                                                                label = "Delete PDI Report",
+                                                                icon = GvplIcons.TrashDelete,
+                                                                group = RowActionGroup.DELETE,
+                                                                iconOnlyInline = true,
+                                                                onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }
+                                                            )
+                                                        )
                                                     }
                                                 }
-                                                if (rbac.canDeleteQuality) {
-                                                    IconButton(onClick = { viewModel.deleteRecord("qc_records", r.id, r.reportNo) }) {
-                                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete PDI Report", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                                    }
-                                                }
-                                            }
+                                            )
                                         }
                                     }
                                 }
@@ -1064,31 +1272,66 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                                 Text(lot.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                                 Text("FIR Date: ${lot.inspectionDate} | Lot Qty: ${ErpFormatters.qty(lot.inspectedQty)} | Ok: ${ErpFormatters.qty(lot.acceptedQty)}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                             }
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                if (rbac.canModifyQuality && lot.subStatus == "INPROGRESS") {
-                                                    Button(
-                                                        onClick = { completingFinalLot = lot },
-                                                        enabled = finalQcGaugeGate.allowed,
-                                                        modifier = Modifier.heightIn(min = 48.dp)
-                                                    ) { Text("Complete") }
-                                                    if (rbac.canDeleteQuality) {
-                                                        IconButton(onClick = { viewModel.deleteRecord("qc_records", lot.id, lot.reportNo) }) {
-                                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete FIR Lot", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                            AdaptiveRowActions(
+                                                menuTag = "final_lot_actions_${lot.reportNo}",
+                                                actions = buildList {
+                                                    if (rbac.canModifyQuality && lot.subStatus == "INPROGRESS") {
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "complete_${lot.id}",
+                                                                label = "Complete",
+                                                                tone = RowActionTone.SUCCESS,
+                                                                enabled = finalQcGaugeGate.allowed,
+                                                                onClick = { completingFinalLot = lot }
+                                                            )
+                                                        )
+                                                        if (rbac.canDeleteQuality) {
+                                                            add(
+                                                                ErpRowAction(
+                                                                    id = "delete_${lot.id}",
+                                                                    label = "Delete FIR Lot",
+                                                                    icon = GvplIcons.TrashDelete,
+                                                                    group = RowActionGroup.DELETE,
+                                                                    iconOnlyInline = true,
+                                                                    onClick = { viewModel.deleteRecord("qc_records", lot.id, lot.reportNo) }
+                                                                )
+                                                            )
                                                         }
-                                                    }
-                                                } else {
-                                                    if (rbac.canOverrideCompletedQc && lot.subStatus.equals("COMPLETED", ignoreCase = true)) {
-                                                        OutlinedButton(
-                                                            onClick = { completingFinalLot = lot },
-                                                            modifier = Modifier.heightIn(min = 48.dp),
-                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                                        ) { Text("Override") }
-                                                    }
-                                                    IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${lot.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, lot)) }) {
-                                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print FIR", tint = t.textPrimary, modifier = Modifier.size(18.dp))
+                                                    } else {
+                                                        if (rbac.canOverrideCompletedQc && lot.subStatus.equals("COMPLETED", ignoreCase = true)) {
+                                                            add(
+                                                                ErpRowAction(
+                                                                    id = "override_${lot.id}",
+                                                                    label = "Override",
+                                                                    tone = RowActionTone.WARNING,
+                                                                    onClick = { completingFinalLot = lot }
+                                                                )
+                                                            )
+                                                        }
+                                                        if (rbac.canModifyQuality && lot.subStatus.equals("COMPLETED", ignoreCase = true)) {
+                                                            add(
+                                                                ErpRowAction(
+                                                                    id = "reverse_${lot.id}",
+                                                                    label = "Reverse Stage",
+                                                                    icon = GvplIcons.RotateBack,
+                                                                    group = RowActionGroup.REVERSE,
+                                                                    iconOnlyInline = true,
+                                                                    onClick = { viewModel.reverseWorkflowRecord("qc_records", lot.id, lot.reportNo) }
+                                                                )
+                                                            )
+                                                        }
+                                                        add(
+                                                            ErpRowAction(
+                                                                id = "print_${lot.id}",
+                                                                label = "Print FIR",
+                                                                icon = GvplIcons.PrintDoc,
+                                                                iconOnlyInline = true,
+                                                                onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${lot.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, lot)) }
+                                                            )
+                                                        )
                                                     }
                                                 }
-                                            }
+                                            )
                                         }
                                     }
                                 }
@@ -1144,27 +1387,45 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                             Text(g.productName, style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                             Text("Make: ${d.make.ifBlank { "-" }} | LC: ${d.leastCount} | Loc: ${d.location}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                         }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (rbac.canWriteQuality && (g.subStatus == "IN_STOCK" || g.subStatus == "NEW_INWARD")) {
-                                                OutlinedButton(
-                                                    onClick = { dispatchingGauge = g },
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                                    modifier = Modifier.heightIn(min = 48.dp)
-                                                ) {
-                                                    Text("Challan")
+                                        AdaptiveRowActions(
+                                            menuTag = "gauge_actions_${g.id}",
+                                            actions = buildList {
+                                                if (rbac.canWriteQuality && (g.subStatus == "IN_STOCK" || g.subStatus == "NEW_INWARD")) {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "challan_${g.id}",
+                                                            label = "Challan",
+                                                            tone = RowActionTone.INFO,
+                                                            onClick = { dispatchingGauge = g }
+                                                        )
+                                                    )
+                                                }
+                                                if (rbac.canModifyQuality) {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "edit_${g.id}",
+                                                            label = "Edit Gauge",
+                                                            icon = GvplIcons.EditPen,
+                                                            tone = RowActionTone.PRIMARY,
+                                                            iconOnlyInline = true,
+                                                            onClick = { editingGauge = g; showGaugeForm = true }
+                                                        )
+                                                    )
+                                                }
+                                                if (rbac.canDeleteQuality && g.subStatus != "IN_CALIBRATION" && g.subStatus != "ISSUED") {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "delete_${g.id}",
+                                                            label = "Delete Gauge",
+                                                            icon = GvplIcons.TrashDelete,
+                                                            group = RowActionGroup.DELETE,
+                                                            iconOnlyInline = true,
+                                                            onClick = { viewModel.deleteRecord("qc_records", g.id, d.gaugeCode.ifBlank { g.refDocNo }) }
+                                                        )
+                                                    )
                                                 }
                                             }
-                                            if (rbac.canModifyQuality) {
-                                                IconButton(onClick = { editingGauge = g; showGaugeForm = true }) {
-                                                    Icon(GvplIcons.EditPen, contentDescription = "Edit Gauge", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
-                                                }
-                                            }
-                                            if (rbac.canDeleteQuality && g.subStatus != "IN_CALIBRATION" && g.subStatus != "ISSUED") {
-                                                IconButton(onClick = { viewModel.deleteRecord("qc_records", g.id, d.gaugeCode.ifBlank { g.refDocNo }) }) {
-                                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete Gauge", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                                }
-                                            }
-                                        }
+                                        )
                                     }
                                     KeyValueLine("Cert / Cal / Due", "${d.certNo.ifBlank { "-" }} | ${d.calDate.ifBlank { "-" }} -> Due ${d.dueDate.ifBlank { "-" }}")
                                     if (g.subStatus == "REJECTED" && d.rejectReason.isNotBlank()) {
@@ -1207,25 +1468,54 @@ fun QualitySuiteScreen(viewModel: ErpViewModel) {
                                             Text("${ch.refDocNo} — ${ch.productName}", style = MaterialTheme.typography.titleSmall, color = t.textPrimary)
                                             Text("Date: ${ch.inspectionDate} | Handover: ${d.handoverTo.ifBlank { "-" }} | Issue To: ${ch.partyName}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                         }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${ch.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, ch)) }) {
-                                                Icon(GvplIcons.PrintDoc, contentDescription = "Print QC Challan", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                            }
-                                            if (rbac.canModifyQuality && ch.subStatus != "COMPLETED") {
-                                                Button(
-                                                    onClick = { completingChallan = ch },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                                    modifier = Modifier.heightIn(min = 48.dp)
-                                                ) {
-                                                    Text("Receive")
+                                        AdaptiveRowActions(
+                                            menuTag = "qc_challan_actions_${ch.reportNo}",
+                                            actions = buildList {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "print_${ch.id}",
+                                                        label = "Print QC Challan",
+                                                        icon = GvplIcons.PrintDoc,
+                                                        iconOnlyInline = true,
+                                                        onClick = { PrintAndExportService.printHtmlDocument(context, "GVPL_${ch.reportNo}", PrintAndExportService.buildQualitySuiteReportHtml(company, ch)) }
+                                                    )
+                                                )
+                                                if (rbac.canModifyQuality && ch.subStatus != "COMPLETED") {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "receive_${ch.id}",
+                                                            label = "Receive",
+                                                            tone = RowActionTone.SUCCESS,
+                                                            onClick = { completingChallan = ch }
+                                                        )
+                                                    )
+                                                }
+                                                if (rbac.canModifyQuality && ch.subStatus == "COMPLETED") {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "reverse_${ch.id}",
+                                                            label = "Reverse Stage",
+                                                            icon = GvplIcons.RotateBack,
+                                                            group = RowActionGroup.REVERSE,
+                                                            iconOnlyInline = true,
+                                                            onClick = { viewModel.reverseWorkflowRecord("qc_records", ch.id, ch.reportNo) }
+                                                        )
+                                                    )
+                                                }
+                                                if (rbac.canDeleteQuality) {
+                                                    add(
+                                                        ErpRowAction(
+                                                            id = "delete_${ch.id}",
+                                                            label = "Delete QC Challan",
+                                                            icon = GvplIcons.TrashDelete,
+                                                            group = RowActionGroup.DELETE,
+                                                            iconOnlyInline = true,
+                                                            onClick = { viewModel.deleteRecord("qc_records", ch.id, ch.reportNo) }
+                                                        )
+                                                    )
                                                 }
                                             }
-                                            if (rbac.canDeleteQuality) {
-                                                IconButton(onClick = { viewModel.deleteRecord("qc_records", ch.id, ch.reportNo) }) {
-                                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete QC Challan", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                                }
-                                            }
-                                        }
+                                        )
                                     }
                                 }
                             }

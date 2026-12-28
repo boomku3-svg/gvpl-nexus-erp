@@ -53,6 +53,8 @@ import com.example.data.NexusPlanStatus
 import com.example.data.NexusPlanStep
 import com.example.data.NexusRiskLevel
 import com.example.data.NexusStepKind
+import com.example.data.V2vTransferEngine
+import com.example.data.ValveSerialCounterEngine
 import com.example.data.NexusStepStatus
 import com.example.data.NexusTvDiagnosticReport
 import com.example.data.NexusVaultState
@@ -143,8 +145,12 @@ import com.example.data.ItemCountersSync
 import com.example.data.ItemRecord
 import com.example.data.LegacyFeatureFlags
 import com.example.data.MachineDowntimeRecord
+import com.example.BuildConfig
+import com.example.data.OnlineUserPresenceSummary
 import com.example.data.OperationsLogEngine
 import com.example.data.OutsourceChallanRecord
+import com.example.data.PresenceEngine
+import com.example.data.PresenceSessionRecord
 import com.example.data.BankingComplianceRecord
 import com.example.data.CrmServiceRecord
 import com.example.data.GateAndAuditRecord
@@ -161,6 +167,7 @@ import com.example.data.ProductionCatalog
 import com.example.data.ProductionValidation
 import com.example.data.PurchaseDocRecord
 import com.example.data.PurchaseLineItem
+import com.example.data.SystemCounterRecord
 import com.example.data.VendorRateRecord
 import com.example.data.QcRecord
 import com.example.data.ReferentialIntegrity
@@ -499,7 +506,7 @@ class ErpViewModel(
     fun triggerResumeServerSync(force: Boolean = false) {
         if (_session.value.status != AccessStatus.AUTHORIZED || isForceSyncing.value || _isDeviceOffline.value) return
         val now = System.currentTimeMillis()
-        if (!force && now - lastResumeSyncAtMs < 60_000L) return
+        if (!force && now - lastResumeSyncAtMs < 1_500L) return
         lastResumeSyncAtMs = now
         viewModelScope.launch {
             val s = _session.value
@@ -668,6 +675,8 @@ class ErpViewModel(
         "ibr_logs" -> IbrLogRecord::class.java
         "ibr_moves" -> IbrMoveRecord::class.java
         "ibr_orders" -> IbrOrderRecord::class.java
+        "presence_sessions" -> PresenceSessionRecord::class.java
+        "system_counters" -> SystemCounterRecord::class.java
         else -> null
     }
 
@@ -1099,8 +1108,25 @@ class ErpViewModel(
         )
     }
 
+    private val presenceDeviceId: String by lazy {
+        PresenceEngine.getOrCreateDeviceId(aiRepository.appContext)
+    }
+    private val presenceSessionId: String = PresenceEngine.processSessionId
+    private val _isForegroundPresence = MutableStateFlow(true)
+    private val _presenceClockMs = MutableStateFlow(System.currentTimeMillis())
+
     override fun onCleared() {
         clearPendingDeletes()
+        val s = _session.value
+        if (s.member != null) {
+            repository.launchOfflinePresenceCleanup(
+                deviceId = presenceDeviceId,
+                sessionId = presenceSessionId,
+                displayName = s.member.displayName.ifBlank { s.member.email.substringBefore("@") },
+                role = s.member.role,
+                appVersion = BuildConfig.VERSION_NAME
+            )
+        }
         storageConnectivityCallback?.let { cb ->
             runCatching { storageConnectivityManager?.unregisterNetworkCallback(cb) }
         }
@@ -1112,6 +1138,19 @@ class ErpViewModel(
     val configMasters: StateFlow<List<ConfigMasterRecord>> = repository.observeConfigMasters().safeListState().filterNotPending("config_masters") { it.id }
     val employees: StateFlow<List<EmployeeRecord>> = repository.observeEmployees().safeListState().filterNotPending("employees") { it.id }
     val members: StateFlow<List<WorkspaceMember>> = repository.observeMembers().safeListState()
+    val presenceSessions: StateFlow<List<PresenceSessionRecord>> = repository.observePresenceSessions().safeListState()
+    val systemCounters: StateFlow<List<SystemCounterRecord>> = repository.observeSystemCounters().safeListState()
+    val onlineUsers: StateFlow<List<OnlineUserPresenceSummary>> = combine(
+        presenceSessions,
+        members,
+        _presenceClockMs
+    ) { sessionsList, memberList, nowMs ->
+        PresenceEngine.aggregateOnlineUsers(
+            sessions = sessionsList,
+            members = memberList,
+            nowMs = nowMs
+        )
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     val parties: StateFlow<List<PartyRecord>> = repository.observeParties().safeListState().filterNotPending("parties") { it.id }
     val items: StateFlow<List<ItemRecord>> = repository.observeItems().safeListState().filterNotPending("items") { it.id }
 
@@ -1814,6 +1853,37 @@ class ErpViewModel(
         observeWorkspaceFyRollover()
         observeLiveMirrorWrites()
         observeAutonomousSelfHeal()
+        startPresenceEngines()
+    }
+
+    private fun startPresenceEngines() {
+        viewModelScope.launch {
+            while (true) {
+                delay(PresenceEngine.STALE_TICKER_INTERVAL_MS)
+                _presenceClockMs.value = System.currentTimeMillis()
+            }
+        }
+        viewModelScope.launch {
+            combine(_session, _isForegroundPresence) { s, fg -> s to fg }
+                .collectLatest { (s, fg) ->
+                    if (s.status != AccessStatus.AUTHORIZED || !fg) return@collectLatest
+                    val name = s.member?.displayName?.ifBlank { null }
+                        ?: s.member?.email?.substringBefore("@")
+                        ?: "GVPL Staff"
+                    val role = s.member?.role?.ifBlank { "staff" } ?: "staff"
+                    while (true) {
+                        repository.upsertPresenceSession(
+                            deviceId = presenceDeviceId,
+                            sessionId = presenceSessionId,
+                            displayName = name,
+                            role = role,
+                            appVersion = BuildConfig.VERSION_NAME,
+                            isOnline = true
+                        )
+                        delay(PresenceEngine.HEARTBEAT_INTERVAL_MS)
+                    }
+                }
+        }
     }
 
     private fun observeAutonomousSelfHeal() {
@@ -2006,9 +2076,49 @@ class ErpViewModel(
     }
 
     fun setOnlinePresence(isOnline: Boolean) {
-        viewModelScope.launch {
-            repository.updateMyOnlinePresence(isOnline)
+        _isForegroundPresence.value = isOnline
+        val s = _session.value
+        val name = s.member?.displayName?.ifBlank { null }
+            ?: s.member?.email?.substringBefore("@")
+            ?: "GVPL Staff"
+        val role = s.member?.role?.ifBlank { "staff" } ?: "staff"
+        if (!isOnline) {
+            repository.launchOfflinePresenceCleanup(
+                deviceId = presenceDeviceId,
+                sessionId = presenceSessionId,
+                displayName = name,
+                role = role,
+                appVersion = BuildConfig.VERSION_NAME
+            )
+            return
         }
+        viewModelScope.launch {
+            repository.upsertPresenceSession(
+                deviceId = presenceDeviceId,
+                sessionId = presenceSessionId,
+                displayName = name,
+                role = role,
+                appVersion = BuildConfig.VERSION_NAME,
+                isOnline = true
+            )
+        }
+    }
+
+    suspend fun flushOfflinePresenceForSignOut() {
+        _isForegroundPresence.value = false
+        val s = _session.value
+        val name = s.member?.displayName?.ifBlank { null }
+            ?: s.member?.email?.substringBefore("@")
+            ?: "GVPL Staff"
+        val role = s.member?.role?.ifBlank { "staff" } ?: "staff"
+        repository.upsertPresenceSession(
+            deviceId = presenceDeviceId,
+            sessionId = presenceSessionId,
+            displayName = name,
+            role = role,
+            appVersion = BuildConfig.VERSION_NAME,
+            isOnline = false
+        )
     }
 
     fun refreshSession() {
@@ -2494,6 +2604,59 @@ class ErpViewModel(
     }
 
     // --- CRUD OPERATIONS ---
+
+    fun saveValveSerialCounterConfig(
+        prefix: String,
+        padLength: Int,
+        lastSeq: Long,
+        overrideAuditReason: String
+    ) {
+        val sess = _session.value
+        if (!sess.isAdmin && !canCurrentUserWrite("Configuration") && !canCurrentUserModify("Configuration")) {
+            showMessage("Access Denied: Only Admins or Configuration managers can modify Valve Serial numbering.")
+            return
+        }
+        val cleanPrefix = ValveSerialCounterEngine.sanitizePrefix(prefix)
+        val cleanPad = ValveSerialCounterEngine.clampPadLength(padLength)
+        val cleanSeq = lastSeq.coerceAtLeast(0L)
+        val cleanReason = overrideAuditReason.trim().take(300)
+        val actorLabel = sess.member?.displayName?.ifBlank { sess.member?.email.orEmpty() }.orEmpty().ifBlank { "Admin" }
+        val activeMembers = members.value.filter { it.active }.map { it.uid }
+            .ifEmpty { listOfNotNull(sess.member?.uid).filter { it.isNotBlank() } }
+        viewModelScope.launch {
+            val res = repository.saveValveSerialCounterConfig(
+                prefix = cleanPrefix,
+                padLength = cleanPad,
+                lastSeq = cleanSeq,
+                overrideAuditReason = cleanReason,
+                actorName = actorLabel,
+                members = activeMembers
+            )
+            res.onSuccess {
+                repository.recordAuditLog(
+                    module = "Configuration",
+                    action = "UPDATE",
+                    docRef = "VALVE_SERIAL",
+                    summary = "Set $cleanPrefix pad=$cleanPad lastSeq=$cleanSeq${if (cleanReason.isNotBlank()) " ($cleanReason)" else ""}"
+                )
+                showMessage("Valve serial counter updated ($cleanPrefix, last #$cleanSeq).")
+            }.onFailure { err ->
+                showMessage(repository.formatCloudError(err, "save Valve Serial counter"))
+            }
+        }
+    }
+
+    suspend fun reserveValveSerialSequenceSuspended(count: Int): Result<List<String>> {
+        val sess = _session.value
+        val actorLabel = sess.member?.displayName?.ifBlank { sess.member?.email.orEmpty() }.orEmpty().ifBlank { "Staff" }
+        val activeMembers = members.value.filter { it.active }.map { it.uid }
+            .ifEmpty { listOfNotNull(sess.member?.uid).filter { it.isNotBlank() } }
+        return repository.reserveValveSerialSequence(
+            count = count,
+            actorName = actorLabel,
+            members = activeMembers
+        )
+    }
 
     fun saveCompanyInfo(info: CompanyInfo) {
         if (!_session.value.isAdmin) {
@@ -5463,6 +5626,116 @@ class ErpViewModel(
         }
     }
 
+    fun transferOutsourceJobworkV2v(
+        vc: OutsourceChallanRecord,
+        transferQty: Double,
+        rejQty: Double,
+        wpReturnQty: Double,
+        toVendorName: String,
+        nextProcess: String,
+        expectedReturnDate: String,
+        nextRate: Double,
+        netWeightBefore: Double,
+        scrapWeight: Double,
+        processLost: Double,
+        netWeightAfter: Double,
+        remark: String,
+        transferDate: String = todayStr()
+    ) {
+        if (!requireModuleAction("Production", 'W')) return
+        val destVendor = toVendorName.trim()
+        if (destVendor.isBlank()) {
+            showMessage("Select target Vendor B for direct V2V transfer.")
+            return
+        }
+        if (destVendor.equals(vc.vendorName.trim(), ignoreCase = true)) {
+            showMessage("Target Vendor B must be different from current Vendor A.")
+            return
+        }
+        if (transferQty <= 0.0) {
+            showMessage("Transfer OK Qty must be greater than 0.")
+            return
+        }
+        val effectiveDate = transferDate.ifBlank { todayStr() }
+        val pendingCap = if (vc.pendingQty > 0.0) vc.pendingQty else (vc.challanQty - vc.okQty - vc.rejQty - vc.wpReturnQty).coerceAtLeast(0.0)
+        val err = ProductionValidation.validateReceiveJobworkInput(
+            inwardDate = effectiveDate,
+            okQty = transferQty,
+            rejQty = rejQty,
+            wpReturnQty = wpReturnQty,
+            pendingCap = pendingCap,
+            netWeightBefore = netWeightBefore,
+            netWeightAfter = netWeightAfter,
+            scrapWeight = scrapWeight
+        )
+        if (err != null) {
+            showMessage(err)
+            return
+        }
+        val fy = selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+        val newChallanNo = ProductionCatalog.nextOutsourceChallanNumber(allOutsourceChallans.value, fy)
+        val child = V2vTransferEngine.buildChildChallan(
+            parentChallan = vc,
+            newChallanNo = newChallanNo,
+            transferDate = effectiveDate,
+            toVendorName = destVendor,
+            nextProcessName = nextProcess.ifBlank { vc.processName },
+            transferQty = transferQty,
+            expectedReturnDate = expectedReturnDate,
+            nextRate = nextRate,
+            remark = remark.ifBlank { "Direct V2V transfer from ${vc.vendorName} (${vc.challanNo})" }
+        )
+        val calc = V2vTransferEngine.computeCarriedMaterialValue(vc, transferQty)
+        val totalOk = vc.okQty + transferQty
+        val totalRej = vc.rejQty + rejQty
+        val totalWp = vc.wpReturnQty + wpReturnQty
+        val nextPending = (vc.challanQty - totalOk - totalRej - totalWp).coerceAtLeast(0.0)
+        val nextStatus = if (nextPending <= 0.0) "COMPLETED" else "PENDING"
+
+        viewModelScope.launch {
+            repository.saveDocument("outsource_challans", null, { u, m -> child.toCreateMap(u, m) })
+                .onSuccess { createdId ->
+                    val updatedParent = vc.copy(
+                        okQty = totalOk,
+                        rejQty = totalRej,
+                        wpReturnQty = totalWp,
+                        pendingQty = nextPending,
+                        nextProcess = nextProcess.ifBlank { vc.nextProcess },
+                        nextProcessQty = totalOk,
+                        netWeightBefore = netWeightBefore,
+                        scrapWeight = scrapWeight,
+                        processLost = processLost,
+                        netWeightAfter = netWeightAfter,
+                        nextChallanId = createdId,
+                        nextChallanNo = newChallanNo,
+                        carriedMaterialValue = calc.carriedMaterialValue,
+                        status = nextStatus,
+                        remark = remark.ifBlank { vc.remark }
+                    )
+                    saveOutsourceChallan(updatedParent)
+                    val linkedPrc = allPrcs.value.firstOrNull { it.prcNo.equals(vc.prcNo, ignoreCase = true) }
+                    if (linkedPrc != null) {
+                        recordStageLogAndAdvance(
+                            prc = linkedPrc,
+                            actionType = "MOVEMENT",
+                            acceptedQty = transferQty,
+                            rejectedQty = rejQty,
+                            nextStage = nextProcess.ifBlank { linkedPrc.currentStage },
+                            operatorName = "$destVendor (V2V)",
+                            machineName = "Outsource V2V",
+                            remark = "V2V transfer ${vc.challanNo} -> $newChallanNo (${vc.vendorName} -> $destVendor)",
+                            stageNameOverride = vc.processName,
+                            logDate = effectiveDate
+                        )
+                    }
+                    showMessage("Direct V2V transfer created: $newChallanNo ($destVendor)")
+                }
+                .onFailure {
+                    showMessage("V2V transfer failed: ${it.localizedMessage}")
+                }
+        }
+    }
+
     fun saveQcRecord(qc: QcRecord) {
         val mod = GvplQualityCatalog.effectiveModule(qc)
         val qcAction = if (qc.id.isBlank()) 'W' else 'M'
@@ -6685,19 +6958,136 @@ class ErpViewModel(
                 "approvedDate" to normalized.approvedDate,
                 "createdByName" to normalized.createdByName,
                 "updatedByName" to normalized.updatedByName,
+                "serialMode" to normalized.serialMode,
+                "serialSummary" to normalized.serialSummary,
                 "remark" to normalized.remark
             )
-            repository.saveDocument("sales_docs", normalized.id.ifBlank { null }, { u, m -> normalized.toCreateMap(u, m) }, updates)
+            var finalNormalized = normalized
+            val serialDocsToCreate = mutableListOf<ValveSerialRecord>()
+            if (isCreate && normalized.docType.equals("SALES_ORDER", ignoreCase = true) && parsedLines.isNotEmpty()) {
+                val existingSerialSet = allValveSerials.value
+                    .map { it.serialNo.trim().uppercase() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                val seenCustomInOrder = mutableSetOf<String>()
+                var totalAutoQty = 0
+                val customByLine = mutableListOf<List<String>>()
+                parsedLines.forEach { line ->
+                    val mode = ValveSerialCounterEngine.normalizeSerialMode(line.serialMode)
+                    val lineQty = kotlin.math.ceil(line.qty.coerceAtLeast(0.0)).toInt()
+                    if (mode == "AUTO" && lineQty > 0) {
+                        totalAutoQty += lineQty
+                        customByLine.add(emptyList())
+                    } else if (mode == "CUSTOM") {
+                        val customList = ValveSerialCounterEngine.parseSerialListText(line.customSerials)
+                        val dup = customList.firstOrNull { it in existingSerialSet || it in seenCustomInOrder }
+                        if (dup != null) {
+                            showMessage("Duplicate custom valve serial number \"$dup\". Please provide unique serial numbers.")
+                            return@launch
+                        }
+                        seenCustomInOrder.addAll(customList)
+                        customByLine.add(customList)
+                    } else {
+                        customByLine.add(emptyList())
+                    }
+                }
+                val memberUidsList = members.value.filter { it.active }.map { it.uid }
+                    .ifEmpty { listOfNotNull(s.member?.uid).filter { it.isNotBlank() } }
+                val actorName = s.member?.displayName?.ifBlank { actor } ?: actor
+                val autoBlock = if (totalAutoQty > 0) {
+                    val res = repository.reserveValveSerialSequence(totalAutoQty, actorName, memberUidsList)
+                    if (res.isFailure) {
+                        val errMsg = res.exceptionOrNull()?.message ?: "Unable to reserve AUTO valve serials (check connection)."
+                        showMessage(errMsg)
+                        return@launch
+                    }
+                    res.getOrNull().orEmpty()
+                } else {
+                    emptyList()
+                }
+                var autoCursor = 0
+                val allReserved = mutableListOf<String>()
+                var primaryMode = "NONE"
+                parsedLines.forEachIndexed { idx, line ->
+                    val mode = ValveSerialCounterEngine.normalizeSerialMode(line.serialMode)
+                    val lineQty = kotlin.math.ceil(line.qty.coerceAtLeast(0.0)).toInt()
+                    val lineKey = ValveSerialCounterEngine.makeSoLineKey(normalized.docNo, idx)
+                    if (mode == "AUTO" && lineQty > 0) {
+                        val seqSerials = autoBlock.subList(
+                            autoCursor.coerceAtMost(autoBlock.size),
+                            (autoCursor + lineQty).coerceAtMost(autoBlock.size)
+                        )
+                        autoCursor += lineQty
+                        if (seqSerials.isNotEmpty()) {
+                            primaryMode = "AUTO"
+                            allReserved.addAll(seqSerials)
+                            seqSerials.forEach { sn ->
+                                serialDocsToCreate.add(
+                                    ValveSerialCounterEngine.buildReservedSerialRecord(
+                                        serialNo = sn,
+                                        soNo = normalized.docNo,
+                                        soLineKey = lineKey,
+                                        serialMode = "AUTO",
+                                        customerName = normalized.customerName,
+                                        productName = line.itemName,
+                                        materialGrade = line.materialGrade,
+                                        prcNo = normalized.docNo
+                                    )
+                                )
+                            }
+                        }
+                    } else if (mode == "CUSTOM") {
+                        val customList = customByLine.getOrNull(idx).orEmpty()
+                        if (customList.isNotEmpty()) {
+                            if (primaryMode == "NONE") primaryMode = "CUSTOM"
+                            allReserved.addAll(customList)
+                            customList.forEach { sn ->
+                                serialDocsToCreate.add(
+                                    ValveSerialCounterEngine.buildReservedSerialRecord(
+                                        serialNo = sn,
+                                        soNo = normalized.docNo,
+                                        soLineKey = lineKey,
+                                        serialMode = "CUSTOM",
+                                        customerName = normalized.customerName,
+                                        productName = line.itemName,
+                                        materialGrade = line.materialGrade,
+                                        prcNo = normalized.docNo
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                val summary = ValveSerialCounterEngine.formatSerialRangeSummary(allReserved).take(120)
+                finalNormalized = normalized.copy(
+                    serialMode = primaryMode,
+                    serialSummary = summary
+                )
+            }
+            val finalUpdates = updates + mapOf(
+                "serialMode" to finalNormalized.serialMode,
+                "serialSummary" to finalNormalized.serialSummary
+            )
+            repository.saveDocument("sales_docs", finalNormalized.id.ifBlank { null }, { u, m -> finalNormalized.toCreateMap(u, m) }, finalUpdates)
                 .fold(
                     onSuccess = { savedId ->
-                        showMessage("Saved ${normalized.docType.replace('_', ' ')} ${normalized.docNo}")
+                        serialDocsToCreate.forEach { vs ->
+                            repository.saveDocument(
+                                "valve_serials",
+                                null,
+                                { u, m -> vs.toCreateMap(u, m) },
+                                emptyMap()
+                            )
+                        }
+                        val serialMsg = if (serialDocsToCreate.isNotEmpty()) " • ${serialDocsToCreate.size} serial(s) reserved" else ""
+                        showMessage("Saved ${finalNormalized.docType.replace('_', ' ')} ${finalNormalized.docNo}$serialMsg")
                         repository.recordAuditLog(
                             module = "Sales",
                             action = if (isCreate) "CREATE" else "UPDATE",
-                            docRef = normalized.docNo,
-                            summary = "${normalized.docType} ${normalized.docNo} (${normalized.customerName}) -> ${normalized.status}"
+                            docRef = finalNormalized.docNo,
+                            summary = "${finalNormalized.docType} ${finalNormalized.docNo} (${finalNormalized.customerName}) -> ${finalNormalized.status}$serialMsg"
                         )
-                        var nextSalesDocs = upsertOptimistic(allSalesDocs.value, savedId, normalized.copy(id = savedId)) { it.id }
+                        var nextSalesDocs = upsertOptimistic(allSalesDocs.value, savedId, finalNormalized.copy(id = savedId)) { it.id }
                         // Update source Enquiry/Quotation status to COMPLETED if converted
                         if (!markSourceCompletedId.isNullOrBlank()) {
                             val src = allSalesDocs.value.firstOrNull { it.id == markSourceCompletedId }
@@ -7373,6 +7763,10 @@ class ErpViewModel(
 
     fun forceDeleteBlockedRecord() {
         val blocker = _deleteBlockerState.value ?: return
+        if (blocker.mode.equals("REVERSE", ignoreCase = true)) {
+            showMessage("Reverse cannot bypass linked downstream entries. Reverse those entries first.")
+            return
+        }
         if (!_session.value.isAdmin) {
             showMessage("Only GVPL Admin can force-delete linked records.")
             return
@@ -7380,6 +7774,186 @@ class ErpViewModel(
         _deleteBlockerState.value = null
         val label = blocker.docRefLabel.ifBlank { blocker.targetLabel }
         executeDeleteRecord(blocker.collectionName, blocker.recordId, label, isAdminForceOverride = true)
+    }
+
+    fun reverseWorkflowRecord(
+        collectionName: String,
+        docId: String,
+        label: String,
+        reason: String = ""
+    ) {
+        if (docId.isBlank()) return
+        val moduleKey = GvplUserCatalog.collectionToModuleKey(collectionName)
+        val allowed = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, moduleKey, 'W') ||
+            GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, moduleKey, 'D')
+        if (!allowed) {
+            showMessage("Access Denied: Modify or Delete permission required to reverse entries in $moduleKey.")
+            return
+        }
+
+        val snapshot = com.example.data.ReverseWorkflowSnapshot(
+            salesDocs = allSalesDocs.value,
+            purchaseDocs = allPurchaseDocs.value,
+            storeTxns = allStoreTxns.value,
+            prcOrders = allPrcs.value,
+            processLogs = allProcessLogs.value,
+            outsourceChallans = allOutsourceChallans.value,
+            qcRecords = allQcRecords.value,
+            dispatchRecords = allDispatches.value,
+            financeVouchers = allFinanceVouchers.value,
+            gateAndAuditRecords = gateAndAuditRecords.value,
+            items = items.value,
+            bomDefinitions = bomDefinitions.value,
+            machineDowntime = machineDowntime.value
+        )
+        val plan = com.example.data.ReverseWorkflowEngine.planReverseTransition(
+            collectionName = collectionName,
+            recordId = docId,
+            snapshot = snapshot,
+            isAdmin = _session.value.isAdmin,
+            reason = reason
+        )
+
+        if (!plan.allowed) {
+            if (plan.links.isNotEmpty()) {
+                _deleteBlockerState.value = DeleteBlockerState(
+                    collectionName = collectionName,
+                    recordId = docId,
+                    targetLabel = plan.targetLabel.ifBlank { label },
+                    links = plan.links,
+                    docRefLabel = label,
+                    mode = "REVERSE"
+                )
+            }
+            showMessage(plan.blockReason.ifBlank { "Cannot reverse $label." })
+            return
+        }
+
+        val displayRef = plan.docRef.ifBlank { label }
+        requestConfirm(
+            title = "Reverse $displayRef?",
+            message = "Reverse $displayRef from ${plan.fromStage} back to ${plan.toStage}? Record data will be kept (not deleted) and stock/linked totals will update automatically.",
+            confirmLabel = "Reverse to ${plan.toStage}",
+            cancelLabel = "Keep Current Stage",
+            tone = ConfirmTone.WARNING
+        ) {
+            viewModelScope.launch {
+                val res = repository.updateFields(collectionName, docId, plan.primaryPatch)
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull() ?: RuntimeException("Unknown reverse error")
+                    showMessage(
+                        repository.formatCloudError(
+                            err,
+                            "Reverse failed",
+                            role = _session.value.member?.role,
+                            collectionName = collectionName
+                        )
+                    )
+                    return@launch
+                }
+
+                for (sec in plan.secondaryPatches) {
+                    val secRes = repository.updateFields(sec.collectionName, sec.docId, sec.fields)
+                    if (secRes.isFailure) {
+                        val err = secRes.exceptionOrNull() ?: RuntimeException("Unknown reverse error")
+                        showMessage(
+                            repository.formatCloudError(
+                                err,
+                                "Secondary rollback failed for ${sec.docRef}",
+                                role = _session.value.member?.role,
+                                collectionName = sec.collectionName
+                            )
+                        )
+                        return@launch
+                    }
+                }
+
+                val patchesByKey = buildMap<Pair<String, String>, Map<String, Any>> {
+                    put(collectionName to docId, plan.primaryPatch)
+                    plan.secondaryPatches.forEach { put(it.collectionName to it.docId, it.fields) }
+                }
+
+                val nextPurchases = allPurchaseDocs.value.map { po ->
+                    val p = patchesByKey["purchase_orders" to po.id] ?: return@map po
+                    po.copy(
+                        status = (p["status"] as? String) ?: po.status,
+                        remark = (p["remark"] as? String) ?: po.remark
+                    )
+                }
+                val nextTxns = allStoreTxns.value.map { txn ->
+                    val p = patchesByKey["store_transactions" to txn.id] ?: return@map txn
+                    txn.copy(
+                        status = (p["status"] as? String) ?: txn.status,
+                        acceptedQty = (p["acceptedQty"] as? Number)?.toDouble() ?: txn.acceptedQty,
+                        rejectedQty = (p["rejectedQty"] as? Number)?.toDouble() ?: txn.rejectedQty,
+                        missedQty = (p["missedQty"] as? Number)?.toDouble() ?: txn.missedQty,
+                        scrapQty = (p["scrapQty"] as? Number)?.toDouble() ?: txn.scrapQty,
+                        remark = (p["remark"] as? String) ?: txn.remark
+                    )
+                }
+                val nextPrcs = allPrcs.value.map { prc ->
+                    val p = patchesByKey["prcs" to prc.id] ?: return@map prc
+                    prc.copy(
+                        status = (p["status"] as? String) ?: prc.status,
+                        completedQty = (p["completedQty"] as? Number)?.toDouble() ?: prc.completedQty,
+                        rejectedQty = (p["rejectedQty"] as? Number)?.toDouble() ?: prc.rejectedQty,
+                        pendingQcQty = (p["pendingQcQty"] as? Number)?.toDouble() ?: prc.pendingQcQty,
+                        issuedQty = (p["issuedQty"] as? Number)?.toDouble() ?: prc.issuedQty,
+                        requiredMaterialsJson = (p["requiredMaterialsJson"] as? String) ?: prc.requiredMaterialsJson,
+                        remark = (p["remark"] as? String) ?: prc.remark
+                    )
+                }
+                val nextQcs = allQcRecords.value.map { qc ->
+                    val p = patchesByKey["qc_records" to qc.id] ?: return@map qc
+                    qc.copy(
+                        result = (p["result"] as? String) ?: qc.result,
+                        subStatus = (p["subStatus"] as? String) ?: qc.subStatus,
+                        acceptedQty = (p["acceptedQty"] as? Number)?.toDouble() ?: qc.acceptedQty,
+                        rejectedQty = (p["rejectedQty"] as? Number)?.toDouble() ?: qc.rejectedQty,
+                        consequenceApplied = (p["consequenceApplied"] as? Boolean) ?: qc.consequenceApplied,
+                        remarks = (p["remarks"] as? String) ?: qc.remarks
+                    )
+                }
+                val nextSales = allSalesDocs.value.map { sd ->
+                    val p = patchesByKey["sales_docs" to sd.id] ?: return@map sd
+                    sd.copy(
+                        status = (p["status"] as? String) ?: sd.status,
+                        remark = (p["remark"] as? String) ?: sd.remark
+                    )
+                }
+                val nextDispatches = allDispatches.value.map { dp ->
+                    val p = patchesByKey["dispatches" to dp.id] ?: return@map dp
+                    dp.copy(
+                        status = (p["status"] as? String) ?: dp.status,
+                        remark = (p["remark"] as? String) ?: dp.remark
+                    )
+                }
+
+                for (poNo in plan.recomputePoNos) {
+                    applyGrnToPurchaseOrder(poNo, emptyList(), storeTxnsOverride = nextTxns)
+                }
+
+                if (plan.recalculateCounters || plan.affectedItemNames.isNotEmpty()) {
+                    syncItemOperationalCounters(
+                        purchaseDocsOverride = nextPurchases,
+                        prcsOverride = nextPrcs,
+                        qcRecordsOverride = nextQcs,
+                        salesDocsOverride = nextSales,
+                        dispatchesOverride = nextDispatches,
+                        storeTxnsOverride = nextTxns,
+                        reconcileStockItemNames = plan.affectedItemNames.toSet()
+                    )
+                }
+
+                repository.recordAuditLog(
+                    collectionName,
+                    "REVERSE",
+                    displayRef,
+                    plan.auditSummary.ifBlank { "Reversed $displayRef from ${plan.fromStage} back to ${plan.toStage}" }
+                )
+                showMessage("$displayRef reversed from ${plan.fromStage} back to ${plan.toStage}.")
+            }
+        }
     }
 
     private fun executeDeleteRecord(

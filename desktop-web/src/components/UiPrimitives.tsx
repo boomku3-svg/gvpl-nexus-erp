@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Database,
@@ -11,6 +13,7 @@ import {
   FolderOpen,
   Globe,
   Loader2,
+  MoreVertical,
   Play,
   Plus,
   RefreshCw,
@@ -1057,3 +1060,224 @@ export const EmptyStatePanel: React.FC<{
     )}
   </div>
 );
+
+export const CompactActionMenuContext = React.createContext<boolean>(false);
+
+export interface RowActionItem {
+  id: string;
+  label: string;
+  shortLabel?: string;
+  icon?: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  hidden?: boolean;
+  title?: string;
+  group?: 'safe' | 'reverse' | 'delete';
+  tone?: 'default' | 'primary' | 'success' | 'warning' | 'danger' | 'indigo' | 'teal';
+  iconOnlyInline?: boolean;
+  inlineClassName?: string;
+}
+
+function inlineToneClasses(tone: RowActionItem['tone']): string {
+  switch (tone) {
+    case 'primary':
+      return 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300';
+    case 'success':
+      return 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300';
+    case 'warning':
+      return 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300';
+    case 'danger':
+      return 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300';
+    case 'indigo':
+      return 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300';
+    case 'teal':
+      return 'border-teal-300 bg-teal-50 text-teal-700 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300';
+    default:
+      return 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)]';
+  }
+}
+
+function menuToneClasses(tone: RowActionItem['tone'], group: RowActionItem['group']): string {
+  if (group === 'delete' || tone === 'danger') {
+    return 'text-rose-700 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40';
+  }
+  if (group === 'reverse' || tone === 'warning') {
+    return 'text-amber-800 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40';
+  }
+  if (tone === 'primary' || tone === 'indigo') {
+    return 'text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent-soft)]';
+  }
+  if (tone === 'success' || tone === 'teal') {
+    return 'text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/40';
+  }
+  return 'text-[var(--gvpl-text)] hover:bg-[var(--gvpl-header)]';
+}
+
+export const AdaptiveRowActions: React.FC<{
+  actions: RowActionItem[];
+  compact?: boolean;
+  align?: 'left' | 'right';
+  inlineLeading?: React.ReactNode;
+}> = ({ actions, compact, align = 'left', inlineLeading }) => {
+  const ctxCompact = useContext(CompactActionMenuContext);
+  const isCompact = compact ?? ctxCompact;
+  const visibleActions = useMemo(() => actions.filter((a) => !a.hidden), [actions]);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const repositionMenu = useCallback(() => {
+    const btn = triggerRef.current;
+    if (!btn || typeof window === 'undefined') return;
+    const rect = btn.getBoundingClientRect();
+    const menuWidth = 224;
+    const estHeight = Math.min(340, Math.max(88, visibleActions.length * 34 + 20));
+    let left = align === 'right' ? rect.right - menuWidth : rect.left;
+    if (left + menuWidth > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - menuWidth - 8);
+    }
+    if (left < 8) left = 8;
+    let top = rect.bottom + 4;
+    if (top + estHeight > window.innerHeight - 8 && rect.top - estHeight - 4 >= 8) {
+      top = rect.top - estHeight - 4;
+    }
+    setMenuPos({ top, left });
+  }, [align, visibleActions.length]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    repositionMenu();
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    const onViewportChange = () => setMenuOpen(false);
+    document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+    };
+  }, [menuOpen, repositionMenu]);
+
+  if (visibleActions.length === 0 && !inlineLeading) return null;
+
+  if (!isCompact) {
+    return (
+      <div className="flex flex-wrap items-center gap-1">
+        {inlineLeading}
+        {visibleActions.map((act) => (
+          <button
+            key={act.id}
+            type="button"
+            disabled={act.disabled}
+            onClick={act.onClick}
+            title={act.title || act.label}
+            aria-label={act.label}
+            className={
+              act.inlineClassName ||
+              `inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${inlineToneClasses(
+                act.tone
+              )}`
+            }
+          >
+            {act.icon}
+            {!act.iconOnlyInline && <span>{act.shortLabel || act.label}</span>}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
+  const safeGroup = visibleActions.filter((a) => (a.group || 'safe') === 'safe');
+  const reverseGroup = visibleActions.filter((a) => a.group === 'reverse');
+  const deleteGroup = visibleActions.filter((a) => a.group === 'delete');
+
+  return (
+    <div className="inline-flex items-center gap-1">
+      {inlineLeading}
+      {visibleActions.length > 0 && (
+        <>
+          <button
+            ref={triggerRef}
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => {
+              if (!menuOpen) repositionMenu();
+              setMenuOpen((prev) => !prev);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[11px] font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)] transition-colors"
+          >
+            <MoreVertical className="w-3.5 h-3.5" />
+            <span>Actions</span>
+            <ChevronDown className="w-3 h-3 opacity-70" />
+          </button>
+          {menuOpen &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={menuRef}
+                role="menu"
+                style={{ top: menuPos.top, left: menuPos.left }}
+                className="fixed z-[9999] w-56 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl py-1 overflow-hidden"
+              >
+                {safeGroup.map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    role="menuitem"
+                    disabled={act.disabled}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      act.onClick();
+                    }}
+                    className={`w-full px-3 py-2 text-left text-xs font-medium flex items-center gap-2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${menuToneClasses(
+                      act.tone,
+                      act.group
+                    )}`}
+                  >
+                    {act.icon && <span className="shrink-0">{act.icon}</span>}
+                    <span className="truncate">{act.label}</span>
+                  </button>
+                ))}
+                {safeGroup.length > 0 && (reverseGroup.length > 0 || deleteGroup.length > 0) && (
+                  <div className="my-1 border-t border-[var(--gvpl-border)]" />
+                )}
+                {[...reverseGroup, ...deleteGroup].map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    role="menuitem"
+                    disabled={act.disabled}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      act.onClick();
+                    }}
+                    className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${menuToneClasses(
+                      act.tone,
+                      act.group
+                    )}`}
+                  >
+                    {act.icon && <span className="shrink-0">{act.icon}</span>}
+                    <span className="truncate">{act.label}</span>
+                  </button>
+                ))}
+              </div>,
+              document.body
+            )}
+        </>
+      )}
+    </div>
+  );
+};

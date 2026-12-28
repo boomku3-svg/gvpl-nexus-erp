@@ -69,7 +69,11 @@ fun LinkedRecordsBlockerDialog(
     onDismiss: () -> Unit
 ) {
     val t = LocalGvplTheme.current
-    var showForceConfirm by remember(state.recordId) { mutableStateOf(false) }
+    val isReverseMode = state.mode.equals("REVERSE", ignoreCase = true)
+    val accentInk = if (isReverseMode) t.warningInk else t.dangerInk
+    val accentBg = if (isReverseMode) t.warningBg else t.dangerBg
+    val accentBorder = if (isReverseMode) t.warningBorder else t.dangerBorder
+    var showForceConfirm by remember(state.recordId, state.mode) { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -88,13 +92,13 @@ fun LinkedRecordsBlockerDialog(
                     .heightIn(max = 620.dp),
                 shape = RoundedCornerShape(10.dp),
                 color = t.cardSurface,
-                border = BorderStroke(1.5.dp, t.dangerBorder)
+                border = BorderStroke(1.5.dp, accentBorder)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(t.dangerBg)
+                            .background(accentBg)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -105,16 +109,16 @@ fun LinkedRecordsBlockerDialog(
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
-                                imageVector = GvplIcons.AlertTriangle,
-                                contentDescription = "Deletion blocked warning",
-                                tint = t.dangerInk,
+                                imageVector = if (isReverseMode) GvplIcons.RotateBack else GvplIcons.AlertTriangle,
+                                contentDescription = if (isReverseMode) "Reverse blocked warning" else "Deletion blocked warning",
+                                tint = accentInk,
                                 modifier = Modifier.size(22.dp)
                             )
                             Column {
                                 Text(
-                                    text = "Delete Blocked — Record In Use",
+                                    text = if (isReverseMode) "Reverse Blocked — Downstream Linked" else "Delete Blocked — Record In Use",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = t.dangerInk
+                                    color = accentInk
                                 )
                                 Text(
                                     text = state.targetLabel,
@@ -143,7 +147,11 @@ fun LinkedRecordsBlockerDialog(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "This record is actively referenced in ${state.links.size} linked ERP record(s). Remove or unlink these references first so manufacturing, GST, and inventory history never break.",
+                            text = if (isReverseMode) {
+                                "This entry has ${state.links.size} linked downstream record(s). Reverse those downstream stages first so stock, GST balances, and valve serials remain 100% consistent."
+                            } else {
+                                "This record is actively referenced in ${state.links.size} linked ERP record(s). Remove or unlink these references first so manufacturing, GST, and inventory history never break."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = t.textSecondary
                         )
@@ -225,10 +233,10 @@ fun LinkedRecordsBlockerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = if (isAdmin && onForceDelete != null) Arrangement.SpaceBetween else Arrangement.End,
+                        horizontalArrangement = if (!isReverseMode && isAdmin && onForceDelete != null) Arrangement.SpaceBetween else Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isAdmin && onForceDelete != null) {
+                        if (!isReverseMode && isAdmin && onForceDelete != null) {
                             OutlinedButton(
                                 onClick = { showForceConfirm = true },
                                 modifier = Modifier
@@ -256,7 +264,7 @@ fun LinkedRecordsBlockerDialog(
             }
         }
     }
-    if (showForceConfirm && isAdmin && onForceDelete != null) {
+    if (!isReverseMode && showForceConfirm && isAdmin && onForceDelete != null) {
         AlertDialog(
             onDismissRequest = { showForceConfirm = false },
             title = {

@@ -54,13 +54,17 @@ import com.example.data.ConfigurationValidation
 import com.example.data.GvplConfigCatalog
 import com.example.data.Phase3Engines
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
@@ -172,7 +176,7 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
             item {
                 FilterChipStrip(
                     options = listOf(
-                        "CONFIG" to "Configuration (10)",
+                        "CONFIG" to "Configuration (11)",
                         "PLANT" to "Plant Masters (10)"
                     ),
                     selectedKey = sectionGroup,
@@ -248,6 +252,12 @@ fun ConfigurationModuleScreen(viewModel: ErpViewModel) {
                             },
                             onRefresh = { viewModel.showMessage("Currency Master synced (${cloudCurrencies.size} cloud rates loaded).") }
                         )
+                    }
+                }
+
+                "VALVE_SERIAL" -> {
+                    item {
+                        ValveSerialConfigSection(viewModel = viewModel)
                     }
                 }
 
@@ -435,28 +445,41 @@ private fun ConfigMasterMobileCard(
                     }
                 }
             }
-            Row {
-                if (canEdit) {
-                    IconButton(
-                        onClick = onEdit,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("card_edit_${record.id}")
-                    ) {
-                        Icon(GvplIcons.EditPen, contentDescription = "Edit record", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+            AdaptiveRowActions(
+                actions = buildList {
+                    if (canEdit) {
+                        add(
+                            ErpRowAction(
+                                id = "card_edit_${record.id}",
+                                label = "Edit ${record.name.ifBlank { record.code }}",
+                                shortLabel = "Edit",
+                                icon = GvplIcons.EditPen,
+                                group = RowActionGroup.SAFE,
+                                tone = RowActionTone.PRIMARY,
+                                iconOnlyInline = true,
+                                testTag = "card_edit_${record.id}",
+                                onClick = onEdit
+                            )
+                        )
                     }
-                }
-                if (canDelete) {
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("card_delete_${record.id}")
-                    ) {
-                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete record", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                    if (canDelete) {
+                        add(
+                            ErpRowAction(
+                                id = "card_delete_${record.id}",
+                                label = "Delete ${record.name.ifBlank { record.code }}",
+                                shortLabel = "Delete",
+                                icon = GvplIcons.TrashDelete,
+                                group = RowActionGroup.DELETE,
+                                tone = RowActionTone.DANGER,
+                                iconOnlyInline = true,
+                                testTag = "card_delete_${record.id}",
+                                onClick = onDelete
+                            )
+                        )
                     }
-                }
-            }
+                },
+                menuTag = "cfg_card_actions_${record.id}"
+            )
         }
         if (restCols.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))

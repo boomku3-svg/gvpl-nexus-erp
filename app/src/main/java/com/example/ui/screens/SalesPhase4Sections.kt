@@ -45,16 +45,20 @@ import com.example.data.Phase4Engines
 import com.example.data.SalesDocRecord
 import com.example.data.SalesValidation
 import com.example.data.ValveSerialRecord
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.KpiTile
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -226,18 +230,41 @@ fun SalesCrmAndWarrantySection(
                                 Text(rec.productName, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                             }
                         }
-                        Row {
-                            if (canEditRec) {
-                                IconButton(onClick = { editing = rec; showDialog = true }) {
-                                    Icon(GvplIcons.EditPen, contentDescription = "Edit Record", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                        AdaptiveRowActions(
+                            actions = buildList {
+                                if (canEditRec) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "edit_sales_p4_${rec.id}",
+                                            label = "Edit Record",
+                                            shortLabel = "Edit",
+                                            icon = GvplIcons.EditPen,
+                                            group = RowActionGroup.SAFE,
+                                            tone = RowActionTone.PRIMARY,
+                                            iconOnlyInline = true,
+                                            testTag = "edit_sales_p4_${rec.id}",
+                                            onClick = { editing = rec; showDialog = true }
+                                        )
+                                    )
                                 }
-                            }
-                            if (canDelRec) {
-                                IconButton(onClick = { onDeleteRecord(rec) }) {
-                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete Record", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                if (canDelRec) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "delete_sales_p4_${rec.id}",
+                                            label = "Delete Record",
+                                            shortLabel = "Delete",
+                                            icon = GvplIcons.TrashDelete,
+                                            group = RowActionGroup.DELETE,
+                                            tone = RowActionTone.DANGER,
+                                            iconOnlyInline = true,
+                                            testTag = "delete_sales_p4_${rec.id}",
+                                            onClick = { onDeleteRecord(rec) }
+                                        )
+                                    )
                                 }
-                            }
-                        }
+                            },
+                            menuTag = "sales_p4_actions_${rec.id}"
+                        )
                     }
 
                     if (mode == "CRM_FOLLOWUP") {

@@ -313,6 +313,10 @@
         "returnable": { "type": "boolean" },
         "finalStore": { "type": "boolean" },
         "issuedTo": { "type": "string" },
+        "allocationTarget": { "type": "string", "enum": ["", "SALES_ORDER", "GENERAL_STOCK"] },
+        "soNo": { "type": "string" },
+        "soLineKey": { "type": "string" },
+        "allocatedSerials": { "type": "string" },
         "lineItemsText": { "type": "string" },
         "status": { "type": "string", "enum": ["PENDING", "ISSUED", "COMPLETED", "PENDING_RETURN", "VERIFIED", "REJECTED", "ACTIVE"] },
         "remark": { "type": "string" },
@@ -352,6 +356,9 @@
         "requiredMaterialsJson": { "type": "string" },
         "processRouteJson": { "type": "string" },
         "issuedQty": { "type": "number" },
+        "allocationTarget": { "type": "string", "enum": ["", "SALES_ORDER", "GENERAL_STOCK"] },
+        "soLineKey": { "type": "string" },
+        "allocatedSerials": { "type": "string" },
         "memberUids": { "type": "array" },
         "createdBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -413,6 +420,18 @@
         "vehicleNo": { "type": "string" },
         "status": { "type": "string", "enum": ["PENDING", "COMPLETED"] },
         "remark": { "type": "string" },
+        "allocationTarget": { "type": "string", "enum": ["", "SALES_ORDER", "GENERAL_STOCK"] },
+        "soNo": { "type": "string" },
+        "soLineKey": { "type": "string" },
+        "allocatedSerials": { "type": "string" },
+        "transferType": { "type": "string", "enum": ["", "GVPL_OUT", "V2V_TRANSFER"] },
+        "sourceChallanId": { "type": "string" },
+        "sourceChallanNo": { "type": "string" },
+        "fromVendorName": { "type": "string" },
+        "nextChallanId": { "type": "string" },
+        "nextChallanNo": { "type": "string" },
+        "expectedReturnDate": { "type": "string" },
+        "carriedMaterialValue": { "type": "number" },
         "memberUids": { "type": "array" },
         "createdBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -1008,6 +1027,47 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["rollupScope", "memberUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PresenceSessionRecord": {
+      "title": "PresenceSessionRecord",
+      "description": "Live multi-device staff presence session keyed by uid + deviceId + sessionId with 45s TTL enforcement",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "platform": { "type": "string", "enum": ["web", "android", "desktop"] },
+        "status": { "type": "string", "enum": ["online", "offline"] },
+        "displayName": { "type": "string" },
+        "role": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "clientHeartbeatMs": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "deviceId", "sessionId", "platform", "status", "displayName", "role", "lastSeen", "clientHeartbeatMs", "memberUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SystemCounterRecord": {
+      "title": "SystemCounterRecord",
+      "description": "Atomic sequential counter configuration (prefix, zero-padding, lastSeq) for valve serial numbers and document numbering",
+      "type": "object",
+      "properties": {
+        "counterType": { "type": "string", "enum": ["VALVE_SERIAL", "DOC_SEQUENCE"] },
+        "prefix": { "type": "string" },
+        "padLength": { "type": "integer" },
+        "lastSeq": { "type": "integer" },
+        "updatedByName": { "type": "string" },
+        "overrideAuditReason": { "type": "string" },
+        "lastReservedRange": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["counterType", "prefix", "padLength", "lastSeq", "memberUids", "createdBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1138,6 +1198,14 @@
     "/workspaces/{workspaceId}/erp_rollups/{docId}": {
       "schema": { "$ref": "#/entities/ErpRollupRecord" },
       "description": "O(1) incremental collection counters and summary KPI rollups"
+    },
+    "/workspaces/{workspaceId}/presence_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/PresenceSessionRecord" },
+      "description": "Per-device real-time staff presence sessions (PC Web, Desktop Electron, Android) with 45s stale TTL filtering"
+    },
+    "/workspaces/{workspaceId}/system_counters/{counterId}": {
+      "schema": { "$ref": "#/entities/SystemCounterRecord" },
+      "description": "Atomic Firestore transactional sequence counters (including valve_serial prefix, padding, and monotonic sequence)"
     }
   }
 }

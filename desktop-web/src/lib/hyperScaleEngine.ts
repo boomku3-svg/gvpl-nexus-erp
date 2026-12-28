@@ -21,6 +21,8 @@ const MASTER_AND_CONFIG_COLLECTIONS = new Set([
   'company_info',
   'config_masters',
   'members',
+  'presence_sessions',
+  'system_counters',
   'ai_learning_memory',
   'ai_config',
   'storage_config',

@@ -281,6 +281,10 @@ const STRING_COLLECTIONS_SCHEMA: Record<string, CollectionSchema> = {
     returnable: ['bool', false],
     finalStore: ['bool', false],
     issuedTo: ['str', ''],
+    allocationTarget: ['str', ''],
+    soNo: ['str', ''],
+    soLineKey: ['str', ''],
+    allocatedSerials: ['str', ''],
     lineItemsText: ['str', ''],
     status: ['str', 'COMPLETED'],
     remark: ['str', ''],
@@ -314,6 +318,9 @@ const STRING_COLLECTIONS_SCHEMA: Record<string, CollectionSchema> = {
     requiredMaterialsJson: ['str', ''],
     processRouteJson: ['str', ''],
     issuedQty: ['num', 0],
+    allocationTarget: ['str', ''],
+    soLineKey: ['str', ''],
+    allocatedSerials: ['str', ''],
     createdBy: ['str', ''],
   },
   [FIRESTORE_COLLECTIONS.PROCESS_LOGS]: {
@@ -364,6 +371,18 @@ const STRING_COLLECTIONS_SCHEMA: Record<string, CollectionSchema> = {
     vehicleNo: ['str', ''],
     status: ['str', 'PENDING'],
     remark: ['str', ''],
+    allocationTarget: ['str', ''],
+    soNo: ['str', ''],
+    soLineKey: ['str', ''],
+    allocatedSerials: ['str', ''],
+    transferType: ['str', ''],
+    sourceChallanId: ['str', ''],
+    sourceChallanNo: ['str', ''],
+    fromVendorName: ['str', ''],
+    nextChallanId: ['str', ''],
+    nextChallanNo: ['str', ''],
+    expectedReturnDate: ['str', ''],
+    carriedMaterialValue: ['num', 0],
     createdBy: ['str', ''],
   },
   [FIRESTORE_COLLECTIONS.QC_RECORDS]: {
@@ -430,6 +449,8 @@ const STRING_COLLECTIONS_SCHEMA: Record<string, CollectionSchema> = {
     approvedDate: ['str', ''],
     createdByName: ['str', ''],
     updatedByName: ['str', ''],
+    serialMode: ['str', ''],
+    serialSummary: ['str', ''],
     remark: ['str', ''],
     createdBy: ['str', ''],
   },
@@ -558,6 +579,28 @@ const STRING_COLLECTIONS_SCHEMA: Record<string, CollectionSchema> = {
     status: ['str', 'Open'],
     createdBy: ['str', ''],
   },
+  [FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS]: {
+    uid: ['str', ''],
+    deviceId: ['str', ''],
+    sessionId: ['str', ''],
+    platform: ['str', 'web'],
+    status: ['str', 'offline'],
+    displayName: ['str', ''],
+    role: ['str', 'staff'],
+    appVersion: ['str', ''],
+    clientHeartbeatMs: ['int', 0],
+    createdBy: ['str', ''],
+  },
+  [FIRESTORE_COLLECTIONS.SYSTEM_COUNTERS]: {
+    counterType: ['str', 'VALVE_SERIAL'],
+    prefix: ['str', 'G26'],
+    padLength: ['int', 4],
+    lastSeq: ['int', 0],
+    updatedByName: ['str', ''],
+    overrideAuditReason: ['str', ''],
+    lastReservedRange: ['str', ''],
+    createdBy: ['str', ''],
+  },
 };
 
 const CORE_REQUIRED_STRINGS: Record<string, string[]> = {
@@ -646,6 +689,10 @@ export function sanitizeFirestoreDoc<T extends { id: string }>(
   if (raw.updatedAt !== undefined) {
     const uMs = safeTimestampMillis(raw.updatedAt);
     if (uMs !== undefined) out.updatedAtMillis = uMs;
+  }
+  if (raw.lastSeen !== undefined) {
+    const lsMs = safeTimestampMillis(raw.lastSeen);
+    if (lsMs !== undefined) out.lastSeenMillis = lsMs;
   }
 
   return { doc: out as T, hadFixes };

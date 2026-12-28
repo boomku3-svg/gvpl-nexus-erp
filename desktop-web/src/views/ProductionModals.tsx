@@ -52,6 +52,7 @@ import {
   stripOutsourceScoMeta,
 } from '../lib/enterpriseUpgradeEngine';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
+import { buildV2vChildChallanPayload, computeV2vCarriedMaterialValue } from '../lib/v2vTransferEngine';
 
 // ---------------- 1. NEW / EDIT PRC MODAL ----------------
 export interface PrcModalPrefill {
@@ -98,6 +99,9 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
   const [customerName, setCustomerName] = useState('SELF');
   const [soNo, setSoNo] = useState('');
   const [soDate, setSoDate] = useState('');
+  const [allocationTarget, setAllocationTarget] = useState<'' | 'SALES_ORDER' | 'GENERAL_STOCK'>('');
+  const [soLineKey, setSoLineKey] = useState('');
+  const [allocatedSerials, setAllocatedSerials] = useState('');
   const [custPoNo, setCustPoNo] = useState('');
   const [productName, setProductName] = useState('');
   const [valveCategory, setValveCategory] = useState('FORGED');
@@ -170,6 +174,9 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
           customerName: editing.customerName || 'SELF',
           soNo: editing.soNo || '',
           soDate: editing.soDate || '',
+          allocationTarget: (editing.allocationTarget || (editing.soNo ? 'SALES_ORDER' : 'GENERAL_STOCK')) as '' | 'SALES_ORDER' | 'GENERAL_STOCK',
+          soLineKey: editing.soLineKey || '',
+          allocatedSerials: editing.allocatedSerials || '',
           custPoNo: editing.custPoNo || '',
           productName: editing.productName || '',
           valveCategory: editing.valveCategory || 'FORGED',
@@ -193,6 +200,9 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
           customerName: prefill?.customerName || 'SELF',
           soNo: prefill?.soNo || '',
           soDate: '',
+          allocationTarget: (prefill?.soNo ? 'SALES_ORDER' : 'GENERAL_STOCK') as '' | 'SALES_ORDER' | 'GENERAL_STOCK',
+          soLineKey: '',
+          allocatedSerials: '',
           custPoNo: '',
           productName: prefill?.productName || '',
           valveCategory: prefill?.valveCategory || (preItem?.category?.toUpperCase().includes('CAST') ? 'CAST' : 'FORGED'),
@@ -215,6 +225,9 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
     setCustomerName(init.customerName);
     setSoNo(init.soNo);
     setSoDate(init.soDate);
+    setAllocationTarget(init.allocationTarget);
+    setSoLineKey(init.soLineKey);
+    setAllocatedSerials(init.allocatedSerials);
     setCustPoNo(init.custPoNo);
     setProductName(init.productName);
     setValveCategory(init.valveCategory);
@@ -390,6 +403,9 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
           requiredMaterialsJson,
           processRouteJson,
           issuedQty: editing?.issuedQty || 0,
+          allocationTarget: allocationTarget || (soNo.trim() ? 'SALES_ORDER' : 'GENERAL_STOCK'),
+          soLineKey: soLineKey.trim(),
+          allocatedSerials: allocatedSerials.trim(),
         },
         'Production',
         prcNo.trim()
@@ -472,6 +488,20 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
         <Field label="SO Date" value={soDate} onChange={setSoDate} type="date" />
         <Field label="Customer PO No." value={custPoNo} onChange={setCustPoNo} mono />
         <Field label="Revision No." value={revisionNo} onChange={setRevisionNo} mono />
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <SelectField
+          label="Allocation Target"
+          value={allocationTarget || (soNo.trim() ? 'SALES_ORDER' : 'GENERAL_STOCK')}
+          options={[
+            { value: 'SALES_ORDER', label: 'Sales Order' },
+            { value: 'GENERAL_STOCK', label: 'General Stock' },
+          ]}
+          onChange={(v) => setAllocationTarget(v as 'SALES_ORDER' | 'GENERAL_STOCK')}
+        />
+        <Field label="SO Line Key" value={soLineKey} onChange={setSoLineKey} mono placeholder="SO/26-27/001#L1" />
+        <Field label="Allocated Valve Serials" value={allocatedSerials} onChange={setAllocatedSerials} mono placeholder="G260001, G260002" />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -1247,7 +1277,9 @@ interface ReceiveJobworkModalProps {
 export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challan, onClose }) => {
   const {
     configMasters,
+    parties,
     allPrcOrders,
+    allOutsourceChallans,
     items,
     allQcRecords,
     gateAndAuditRecords,
@@ -1260,6 +1292,7 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [inwardMode, setInwardMode] = useState<'IN_HOUSE' | 'V2V'>('IN_HOUSE');
   const [inwardDate, setInwardDate] = useState(todayIsoDate());
   const [okQty, setOkQty] = useState('0');
   const [rejQty, setRejQty] = useState('0');
@@ -1268,7 +1301,18 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
   const [scrapWeight, setScrapWeight] = useState('0');
   const [netWeightAfter, setNetWeightAfter] = useState('0');
   const [nextProcess, setNextProcess] = useState('Shot Blasting');
+  const [v2vVendorName, setV2vVendorName] = useState('');
+  const [v2vExpectedReturnDate, setV2vExpectedReturnDate] = useState('');
+  const [v2vNextRate, setV2vNextRate] = useState('0');
   const [remark, setRemark] = useState('');
+
+  const vendorOptions = useMemo(
+    () =>
+      parties
+        .filter((p) => p.companyName.trim().length > 0)
+        .map((p) => ({ value: p.companyName, label: p.companyName })),
+    [parties]
+  );
 
   const processOptions = useMemo(() => {
     const custom = configMasters
@@ -1287,6 +1331,7 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
     if (initReceiveSessionRef.current === challan.id) return;
     initReceiveSessionRef.current = challan.id;
     setFormError(null);
+    setInwardMode('IN_HOUSE');
     setInwardDate(todayIsoDate());
     const rem = Math.max(0, challan.pendingQty || challan.challanQty - challan.okQty);
     setOkQty(String(rem));
@@ -1299,6 +1344,9 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
     const idx = GVPL_STAGE_ORDER.findIndex((s) => s.toLowerCase() === challan.processName.toLowerCase());
     const suggestedNext = idx >= 0 && idx < GVPL_STAGE_ORDER.length - 1 ? GVPL_STAGE_ORDER[idx + 1] : 'Final Inspection';
     setNextProcess(challan.nextProcess || suggestedNext);
+    setV2vVendorName('');
+    setV2vExpectedReturnDate(challan.expectedReturnDate || challan.deliveryDate || '');
+    setV2vNextRate('0');
     setRemark('');
   }, [challan]);
 
@@ -1343,6 +1391,21 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
       return;
     }
 
+    if (inwardMode === 'V2V') {
+      if (!v2vVendorName.trim()) {
+        setFormError('Select target Vendor B for direct V2V transfer.');
+        return;
+      }
+      if (v2vVendorName.trim().toLowerCase() === challan.vendorName.trim().toLowerCase()) {
+        setFormError('Target Vendor B must be different from current Vendor A.');
+        return;
+      }
+      if (addOk <= 0) {
+        setFormError('Transfer OK Qty must be greater than 0 for direct V2V transfer.');
+        return;
+      }
+    }
+
     const totalOk = roundQty((challan.okQty || 0) + addOk);
     const totalRej = roundQty((challan.rejQty || 0) + addRej);
     const totalWp = roundQty((challan.wpReturnQty || 0) + addWp);
@@ -1352,6 +1415,34 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
     setFormError(null);
     setSaving(true);
     try {
+      let createdChildId = '';
+      let createdChildNo = '';
+      let carriedMaterialValue = challan.carriedMaterialValue || challan.materialValue || 0;
+
+      if (inwardMode === 'V2V') {
+        const calc = computeV2vCarriedMaterialValue({ parentChallan: challan, transferQty: addOk });
+        carriedMaterialValue = calc.carriedMaterialValue;
+        createdChildNo = nextOutsourceChallanNumber(allOutsourceChallans, financialYear);
+        const childPayload = buildV2vChildChallanPayload({
+          parentChallan: challan,
+          newChallanNo: createdChildNo,
+          transferDate: inwardDate,
+          toVendorName: v2vVendorName.trim(),
+          nextProcessName: nextProcess || challan.processName,
+          transferQty: addOk,
+          expectedReturnDate: v2vExpectedReturnDate,
+          nextRate: Math.max(0, Number(v2vNextRate) || 0),
+          remark: remark.trim() || `Direct V2V transfer from ${challan.vendorName} (${challan.challanNo})`,
+        });
+        createdChildId = await saveRecord(
+          FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
+          null,
+          childPayload,
+          'Outsource V2V Transfer',
+          createdChildNo
+        );
+      }
+
       await saveRecord(
         FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS,
         challan.id,
@@ -1367,6 +1458,9 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
           scrapWeight: bhukkiNum,
           processLost: computedProcessLost,
           netWeightAfter: wtAfterNum,
+          nextChallanId: createdChildId || challan.nextChallanId || '',
+          nextChallanNo: createdChildNo || challan.nextChallanNo || '',
+          carriedMaterialValue,
           status: nextStatus,
           remark: remark.trim() || challan.remark || '',
         },
@@ -1484,9 +1578,9 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
         );
       }
 
-      // Strict Job-Work QC Gate: auto-queue Vendor Inspection QC ticket for received OK batch
+      // Strict Job-Work QC Gate: auto-queue Vendor Inspection QC ticket for received OK batch (In-House only)
       let nextQcRecords = allQcRecords;
-      if (addOk > 0) {
+      if (inwardMode === 'IN_HOUSE' && addOk > 0) {
         const vqcNo = nextFyScopedDocNo(
           'VQC',
           financialYear,
@@ -1534,7 +1628,7 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
         ];
       }
 
-      if (linkedPrc || addOk > 0) {
+      if (linkedPrc || (inwardMode === 'IN_HOUSE' && addOk > 0)) {
         await syncItemOperationalCounters({
           prcOrders: nextPrcOrders,
           qcRecords: nextQcRecords,
@@ -1542,7 +1636,9 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
       }
 
       notify(
-        `Received ${addOk} OK / ${addRej} Rej against ${challan.challanNo}.${bhukkiNum > 0 ? ` Auto-posted +${bhukkiNum} kg Bhukki scrap to Scrap Register.` : ''} Queued for Vendor QC.`,
+        inwardMode === 'V2V'
+          ? `Direct V2V transfer created: ${addOk} pcs moved from ${challan.vendorName} (${challan.challanNo}) to ${v2vVendorName.trim()} (${createdChildNo}).`
+          : `Received ${addOk} OK / ${addRej} Rej against ${challan.challanNo}.${bhukkiNum > 0 ? ` Auto-posted +${bhukkiNum} kg Bhukki scrap to Scrap Register.` : ''} Queued for Vendor QC.`,
         'success'
       );
       onClose();
@@ -1553,11 +1649,13 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
     }
   };
 
+  const v2vCalc = computeV2vCarriedMaterialValue({ parentChallan: challan, transferQty: addOkPreview });
+
   return (
     <Modal
       open={Boolean(challan)}
       onClose={() => !saving && onClose()}
-      title={`Receive Jobwork — ${challan.challanNo}`}
+      title={inwardMode === 'V2V' ? `Direct V2V Transfer — ${challan.challanNo}` : `Receive Jobwork — ${challan.challanNo}`}
       maxWidthClass="max-w-2xl"
       footer={
         <>
@@ -1569,7 +1667,11 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
           >
             Cancel
           </button>
-          <SaveActionButton saving={saving} label="Record Inward & Queue QC" onClick={handleReceive} />
+          <SaveActionButton
+            saving={saving}
+            label={inwardMode === 'V2V' ? 'Create V2V Transfer Challan' : 'Record Inward & Queue QC'}
+            onClick={handleReceive}
+          />
         </>
       }
     >
@@ -1587,12 +1689,68 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
         </div>
       </div>
 
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setInwardMode('IN_HOUSE')}
+          className={`flex-1 min-w-[160px] py-2 px-3 rounded-lg border text-xs font-bold transition ${
+            inwardMode === 'IN_HOUSE'
+              ? 'bg-[var(--gvpl-accent)] text-white border-[var(--gvpl-accent)]'
+              : 'bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+          }`}
+        >
+          Receive In-House (Queue QC)
+        </button>
+        <button
+          type="button"
+          onClick={() => setInwardMode('V2V')}
+          className={`flex-1 min-w-[180px] py-2 px-3 rounded-lg border text-xs font-bold transition ${
+            inwardMode === 'V2V'
+              ? 'bg-indigo-600 text-white border-indigo-600'
+              : 'bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] border-[var(--gvpl-border)]'
+          }`}
+        >
+          Direct Transfer to Next Vendor (V2V)
+        </button>
+      </div>
+
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <Field label="Inward Date *" value={inwardDate} onChange={setInwardDate} type="date" />
-        <Field label="Receive OK Qty *" value={okQty} onChange={setOkQty} type="number" />
+        <Field label={inwardMode === 'V2V' ? 'Transfer Date *' : 'Inward Date *'} value={inwardDate} onChange={setInwardDate} type="date" />
+        <Field label={inwardMode === 'V2V' ? 'Transfer OK Qty *' : 'Receive OK Qty *'} value={okQty} onChange={setOkQty} type="number" />
         <Field label="Rejection Qty" value={rejQty} onChange={setRejQty} type="number" />
         <Field label="W.P. Return Qty" value={wpReturnQty} onChange={setWpReturnQty} type="number" />
       </div>
+
+      {inwardMode === 'V2V' && (
+        <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/5 p-3 space-y-3">
+          <div className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
+            Vendor A ({challan.vendorName}) to Vendor B — Seamless Linked Child Challan
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <SearchableSelect
+              label="Target Vendor B *"
+              value={v2vVendorName}
+              options={vendorOptions}
+              onChange={setV2vVendorName}
+              placeholder="Select destination vendor..."
+              allowCustom
+            />
+            <Field label="Expected Return Date (SLA)" value={v2vExpectedReturnDate} onChange={setV2vExpectedReturnDate} type="date" />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Next Process Job-Work Rate (INR/pc)" value={v2vNextRate} onChange={setV2vNextRate} type="number" />
+            <div className="rounded border border-indigo-500/20 bg-[var(--gvpl-card)] p-2 text-[11px] flex flex-col justify-center">
+              <div className="text-[var(--gvpl-text-meta)] font-semibold">Carried Material Value (Incoming + Vendor A JW)</div>
+              <div className="font-mono font-bold text-sm text-indigo-700 dark:text-indigo-300">
+                INR {v2vCalc.carriedMaterialValue.toFixed(2)}
+              </div>
+              <div className="text-[10px] text-[var(--gvpl-text-sec)]">
+                Base {v2vCalc.incomingMaterialValue.toFixed(2)} + Vendor A JW {v2vCalc.jobWorkCost.toFixed(2)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Field label="Issued Wt Before (Kg)" value={netWeightBefore} onChange={setNetWeightBefore} type="number" />
@@ -1623,13 +1781,15 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
           {bhukkiNum > 0
             ? `Auto-posting +${bhukkiNum} kg Bhukki scrap to Scrap Register. `
             : ''}
-          Strict QC Gate: Received OK quantity will automatically open a Vendor Inspection QC ticket.
+          {inwardMode === 'V2V'
+            ? 'Creates a linked V2V_TRANSFER child challan with carried GST valuation and closes/updates parent challan.'
+            : 'Strict QC Gate: Received OK quantity will automatically open a Vendor Inspection QC ticket.'}
         </div>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <SearchableSelect
-          label="Move To Next Process"
+          label={inwardMode === 'V2V' ? 'Next Process at Vendor B' : 'Move To Next Process'}
           value={nextProcess}
           options={processOptions.map((p) => ({ value: p, label: p }))}
           onChange={setNextProcess}
@@ -1641,7 +1801,7 @@ export const ReceiveJobworkModal: React.FC<ReceiveJobworkModalProps> = ({ challa
             navigateToMasterCreator('Jobwork Inward', 'PRODUCTION', 'PROCESS_MASTER');
           }}
         />
-        <Field label="Inward Remark" value={remark} onChange={setRemark} placeholder="Challan / QC remarks..." />
+        <Field label={inwardMode === 'V2V' ? 'V2V Transfer Remark' : 'Inward Remark'} value={remark} onChange={setRemark} placeholder="Challan / transport remarks..." />
       </div>
     </Modal>
   );

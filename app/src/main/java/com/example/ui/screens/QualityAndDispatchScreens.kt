@@ -42,6 +42,7 @@ import com.example.data.QualityValidation
 import com.example.data.GvplQualityCatalog
 import com.example.data.GoogleDriveService
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DriveAttachmentCardViewer
 import com.example.ui.components.DriveAttachmentPickerField
@@ -49,12 +50,15 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
 import com.example.ui.components.ErpFormDialog
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
@@ -213,30 +217,71 @@ fun HydroNdtSubScreen(viewModel: ErpViewModel) {
                             Text(qc.productName, style = MaterialTheme.typography.titleMedium, color = DeepCharcoalInk)
                             Text("PRC: ${qc.prcNo} | Batch: ${qc.batchNo} | Heat: ${qc.heatNo}", style = MaterialTheme.typography.bodySmall, color = MutedSlateInk)
                         }
-                        Row {
-                            IconButton(
-                                onClick = {
-                                    val html = PrintAndExportService.buildQcCertificateHtml(company, qc)
-                                    PrintAndExportService.printHtmlDocument(context, "GVPL_${qc.reportNo}", html)
-                                },
-                                modifier = Modifier.testTag("print_qc_${qc.id}")
-                            ) {
-                                Icon(GvplIcons.PrintDoc, contentDescription = "Print QC Test Certificate PDF", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
-                            }
-                            if (rbac.canModifyQuality) {
-                                IconButton(
-                                    onClick = { editingQc = qc },
-                                    modifier = Modifier.testTag("edit_qc_${qc.id}")
-                                ) {
-                                    Icon(GvplIcons.EditPen, contentDescription = "Edit QC report", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                        AdaptiveRowActions(
+                            actions = buildList {
+                                add(
+                                    ErpRowAction(
+                                        id = "print_qc_${qc.id}",
+                                        label = "Print QC Test Certificate PDF",
+                                        shortLabel = "Print PDF",
+                                        icon = GvplIcons.PrintDoc,
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.DEFAULT,
+                                        iconOnlyInline = true,
+                                        testTag = "print_qc_${qc.id}",
+                                        onClick = {
+                                            val html = PrintAndExportService.buildQcCertificateHtml(company, qc)
+                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${qc.reportNo}", html)
+                                        }
+                                    )
+                                )
+                                if (rbac.canModifyQuality && !qc.result.equals("PENDING", true)) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "reverse_qc_${qc.id}",
+                                            label = "Reverse Stage (Reopen Pending)",
+                                            shortLabel = "Reverse Stage",
+                                            icon = GvplIcons.RefreshSync,
+                                            group = RowActionGroup.REVERSE,
+                                            tone = RowActionTone.WARNING,
+                                            testTag = "reverse_qc_${qc.id}",
+                                            onClick = { viewModel.reverseWorkflowRecord("qc_records", qc.id, qc.reportNo) }
+                                        )
+                                    )
                                 }
-                            }
-                            if (rbac.canDeleteQuality) {
-                                IconButton(onClick = { viewModel.deleteRecord("qc_records", qc.id, qc.reportNo) }) {
-                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete QC report", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                if (rbac.canModifyQuality) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "edit_qc_${qc.id}",
+                                            label = "Edit QC Report",
+                                            shortLabel = "Edit",
+                                            icon = GvplIcons.EditPen,
+                                            group = RowActionGroup.SAFE,
+                                            tone = RowActionTone.PRIMARY,
+                                            iconOnlyInline = true,
+                                            testTag = "edit_qc_${qc.id}",
+                                            onClick = { editingQc = qc }
+                                        )
+                                    )
                                 }
-                            }
-                        }
+                                if (rbac.canDeleteQuality) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "delete_qc_${qc.id}",
+                                            label = "Delete QC Report",
+                                            shortLabel = "Delete",
+                                            icon = GvplIcons.TrashDelete,
+                                            group = RowActionGroup.DELETE,
+                                            tone = RowActionTone.DANGER,
+                                            iconOnlyInline = true,
+                                            testTag = "delete_qc_${qc.id}",
+                                            onClick = { viewModel.deleteRecord("qc_records", qc.id, qc.reportNo) }
+                                        )
+                                    )
+                                }
+                            },
+                            menuTag = "hydro_qc_actions_${qc.id}"
+                        )
                     }
                     Spacer(Modifier.height(8.dp))
                     if (qc.testCategory == "HYDRO_PNEUMATIC") {

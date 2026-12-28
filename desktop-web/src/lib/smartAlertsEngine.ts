@@ -19,6 +19,8 @@ import { requiresManagementApproval } from './enterpriseEngines';
 import { computeAutoDuePmRows, effectiveRecordType } from './maintenanceHelpers';
 import { daysUntilDate, fmtInr } from './phase4Engines';
 import { computeDueDays } from './salesHelpers';
+import { daysOverdueForChallan } from './v2vTransferEngine';
+import { computeSalesOrderShortages } from './orderTracking360Engine';
 
 export interface AlertTriageEntry {
   mode: 'ACK' | 'SNOOZE';
@@ -247,19 +249,46 @@ export function computeSmartAlerts(input: SmartAlertInput): ErpSmartAlert[] {
     }
   }
 
-  // 10. Pending Outsource Challans
+  // 10. Pending / Overdue SLA Outsource Challans
+  const todayIso = new Date().toISOString().slice(0, 10);
   for (const vc of input.outsourceChallans) {
     if (vc.status === 'PENDING' && Number(vc.pendingQty || 0) > 0) {
+      const overdueDays = daysOverdueForChallan(vc, todayIso);
       alerts.push({
         id: `vc_${vc.id}`,
-        title: `Pending Outsource: ${vc.challanNo}`,
-        message: `${vc.vendorName} (${vc.processName}) — ${Math.trunc(Number(vc.pendingQty))} pcs pending return.`,
+        title: overdueDays > 0 ? `Overdue Vendor SLA (+${overdueDays}d): ${vc.challanNo}` : `Pending Outsource: ${vc.challanNo}`,
+        message: `${vc.vendorName} (${vc.processName}) — ${Math.trunc(Number(vc.pendingQty))} pcs pending${overdueDays > 0 ? `, due ${vc.expectedReturnDate || vc.deliveryDate}` : ' return'}.`,
         category: 'Outsource',
-        severity: 'WARNING',
+        severity: overdueDays > 0 ? 'CRITICAL' : 'WARNING',
         targetDestination: 'OUTSOURCE',
-        badgeCode: vc.challanNo,
+        badgeCode: overdueDays > 0 ? `SLA +${overdueDays}d` : vc.challanNo,
       });
     }
+  }
+
+  // 10b. Sales Order FG + WIP Shortage Alerts ("SO Short by X pcs")
+  const fgStockByItem = new Map<string, number>();
+  for (const item of input.items) {
+    const k = String(item.itemName || '').trim().toUpperCase();
+    if (!k) continue;
+    fgStockByItem.set(k, (fgStockByItem.get(k) || 0) + Math.max(0, Number(item.stockQty) || 0));
+  }
+  const soShortages = computeSalesOrderShortages({
+    salesDocs: input.salesDocs,
+    prcs: input.prcs,
+    dispatches: input.dispatches,
+    fgStockByItem,
+  });
+  for (const sh of soShortages) {
+    alerts.push({
+      id: `so_short_${sh.soNo}_${sh.itemName.replace(/[^a-zA-Z0-9]/g, '_')}`,
+      title: `SO Short by ${sh.shortageQty} pcs: ${sh.soNo}`,
+      message: `${sh.customerName} — ${sh.itemName} (Open ${sh.openOrderQty}, FG ${sh.availableFgQty}, WIP ${sh.inProductionWipQty}).`,
+      category: 'Sales & Dispatch',
+      severity: 'CRITICAL',
+      targetDestination: 'SALES',
+      badgeCode: `SHORT ${sh.shortageQty}`,
+    });
   }
 
   // 11. Tooling Die / Pattern / Fixture Life >= 85%

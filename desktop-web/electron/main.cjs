@@ -993,6 +993,72 @@ app.whenReady().then(() => {
   });
 });
 
+let presenceOfflineTarget = null;
+let presenceFlushingOnQuit = false;
+
+ipcMain.on('gvpl:presence-offline-target', (_event, target) => {
+  presenceOfflineTarget = target && typeof target === 'object' && target.projectId && target.idToken && target.sessionDocId
+    ? target
+    : null;
+});
+
+async function flushElectronPresenceOffline(target) {
+  if (!target?.projectId || !target?.idToken || !target?.sessionDocId || !target?.workspaceId) return;
+  const dbId = target.databaseId || '(default)';
+  const docPath = `projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(dbId)}/documents/workspaces/${encodeURIComponent(target.workspaceId)}/presence_sessions/${encodeURIComponent(target.sessionDocId)}`;
+  const updateMask = ['platform', 'status', 'displayName', 'role', 'appVersion', 'lastSeen', 'clientHeartbeatMs', 'memberUids', 'updatedAt']
+    .map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`)
+    .join('&');
+  const url = `https://firestore.googleapis.com/v1/${docPath}?${updateMask}`;
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const memberUids = Array.isArray(target.memberUids) ? target.memberUids.slice(0, 200) : [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    await fetch(url, {
+      method: 'PATCH',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${target.idToken}`,
+      },
+      body: JSON.stringify({
+        fields: {
+          platform: { stringValue: String(target.platform || 'desktop') },
+          status: { stringValue: 'offline' },
+          displayName: { stringValue: String(target.displayName || 'GVPL Staff').slice(0, 120) },
+          role: { stringValue: String(target.role || 'staff').slice(0, 32) },
+          appVersion: { stringValue: String(target.appVersion || '').slice(0, 40) },
+          lastSeen: { timestampValue: nowIso },
+          clientHeartbeatMs: { integerValue: String(nowMs) },
+          memberUids: {
+            arrayValue: {
+              values: memberUids.map((u) => ({ stringValue: String(u) })),
+            },
+          },
+          updatedAt: { timestampValue: nowIso },
+        },
+      }),
+    });
+  } catch {
+    // ignore quit network timeout
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.on('before-quit', (event) => {
+  if (presenceFlushingOnQuit || !presenceOfflineTarget) return;
+  const target = presenceOfflineTarget;
+  presenceOfflineTarget = null;
+  presenceFlushingOnQuit = true;
+  event.preventDefault();
+  flushElectronPresenceOffline(target).finally(() => {
+    app.quit();
+  });
+});
+
 app.on('window-all-closed', () => {
   if (staticServer) {
     try {

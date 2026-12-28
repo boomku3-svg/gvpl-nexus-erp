@@ -24,7 +24,8 @@ object GvplConfigCatalog {
         "EXPENSE" to "Expense Master",
         "GROUP" to "Group Master",
         "TEST_TYPE" to "Test Type",
-        "CURRENCY" to "Currency Master"
+        "CURRENCY" to "Currency Master",
+        "VALVE_SERIAL" to "Valve Serial Numbers"
     )
 
     val PLANT_MASTER_SECTIONS: List<Pair<String, String>> = listOf(

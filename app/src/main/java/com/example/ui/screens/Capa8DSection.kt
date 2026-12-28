@@ -51,8 +51,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CapaRecord
 import com.example.data.QualityValidation
 import com.example.services.ShareAndLabelService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.DriveAttachmentCardViewer
 import com.example.ui.components.DriveAttachmentPickerField
+import com.example.ui.components.ErpRowAction
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
 import java.text.SimpleDateFormat
@@ -190,26 +194,53 @@ fun Capa8DSectionScreen(viewModel: ErpViewModel) {
                             onOpenError = { viewModel.showMessage(it) }
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = { ShareAndLabelService.printCapa8DPdf(context, company, capa) },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Default.Print, contentDescription = "Print 8D CAPA PDF", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("8D PDF")
-                        }
-                        if (rbac.canModifyQuality) {
-                            IconButton(onClick = { editing = capa }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit CAPA")
+                    AdaptiveRowActions(
+                        actions = buildList {
+                            add(
+                                ErpRowAction(
+                                    id = "print_capa_${capa.id}",
+                                    label = "Print 8D CAPA PDF",
+                                    shortLabel = "8D PDF",
+                                    icon = Icons.Default.Print,
+                                    group = RowActionGroup.SAFE,
+                                    tone = RowActionTone.DEFAULT,
+                                    testTag = "print_capa_${capa.id}",
+                                    onClick = { ShareAndLabelService.printCapa8DPdf(context, company, capa) }
+                                )
+                            )
+                            if (rbac.canModifyQuality) {
+                                add(
+                                    ErpRowAction(
+                                        id = "edit_capa_${capa.id}",
+                                        label = "Edit CAPA",
+                                        shortLabel = "Edit",
+                                        icon = Icons.Default.Edit,
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.PRIMARY,
+                                        iconOnlyInline = true,
+                                        testTag = "edit_capa_${capa.id}",
+                                        onClick = { editing = capa }
+                                    )
+                                )
                             }
-                        }
-                        if (rbac.canDeleteQuality) {
-                            IconButton(onClick = { viewModel.deleteCapaRecord(capa) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete CAPA", tint = MaterialTheme.colorScheme.error)
+                            if (rbac.canDeleteQuality) {
+                                add(
+                                    ErpRowAction(
+                                        id = "delete_capa_${capa.id}",
+                                        label = "Delete CAPA",
+                                        shortLabel = "Delete",
+                                        icon = Icons.Default.Delete,
+                                        group = RowActionGroup.DELETE,
+                                        tone = RowActionTone.DANGER,
+                                        iconOnlyInline = true,
+                                        testTag = "delete_capa_${capa.id}",
+                                        onClick = { viewModel.deleteCapaRecord(capa) }
+                                    )
+                                )
                             }
-                        }
-                    }
+                        },
+                        menuTag = "capa_actions_${capa.id}"
+                    )
                 }
             }
         }

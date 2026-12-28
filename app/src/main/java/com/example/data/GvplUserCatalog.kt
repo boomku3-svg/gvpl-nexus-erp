@@ -589,7 +589,8 @@ object GvplUserCatalog {
         ErpDestination.ACCOUNTS_BILLING to ("gen:account_master:" to "Account Master"),
         ErpDestination.NPD to ("gen:npd:" to "NPD"),
         ErpDestination.PACKING_DISPATCH to ("gen:sales:" to "Packing & Dispatch"),
-        ErpDestination.REPORTS to ("rpt:" to null)
+        ErpDestination.REPORTS to ("rpt:" to null),
+        ErpDestination.COMPLETED_ARCHIVE to ("rpt:" to null)
     )
 
     fun canAccessDestination(

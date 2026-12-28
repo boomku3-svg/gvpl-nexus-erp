@@ -58,23 +58,28 @@ import com.example.data.IbrSubTab
 import com.example.data.OutsourceChallanRecord
 import com.example.data.PrcRecord
 import com.example.data.ProcessLogEnterpriseMeta
+import com.example.data.V2vTransferEngine
 import com.example.data.ProductionCatalog
 import com.example.data.ProductionValidation
 import com.example.services.EnterprisePrintDossiers
 import com.example.services.PrintAndExportService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.ErpSearchableDropdownField
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
@@ -923,45 +928,93 @@ fun ProductionScreen(
                                     ) { Text("Short Close", style = MaterialTheme.typography.labelSmall) }
                                 }
                                 Spacer(Modifier.weight(1f))
-                                IconButton(
-                                    onClick = {
-                                        thermalPrcLabels = listOf(
-                                            ThermalLabelPayload(
-                                                title = prc.productName,
-                                                code = prc.prcNo,
-                                                subtitle = "Cust: ${prc.customerName.ifBlank { "SELF" }} | Stage: ${prc.currentStage}",
-                                                heatOrBatch = "Batch: ${prc.batchNo.ifBlank { "-" }} | Heat: ${prc.heatNo.ifBlank { "-" }}",
-                                                qtyOrSpec = "Qty: ${ErpFormatters.qty(prc.qty)} | Done: ${ErpFormatters.qty(prc.completedQty)}",
-                                                dateText = prc.prcDate,
-                                                footerNote = "GVPL PRC SHOP-FLOOR TRAVELER"
+                                AdaptiveRowActions(
+                                    menuTag = "prc_actions_${prc.prcNo}",
+                                    actions = buildList {
+                                        add(
+                                            ErpRowAction(
+                                                id = "label_${prc.id}",
+                                                label = "Print PRC Thermal Traveler Label",
+                                                shortLabel = "Label",
+                                                icon = GvplIcons.QrScan,
+                                                tone = RowActionTone.PRIMARY,
+                                                iconOnlyInline = true,
+                                                testTag = "prc_label_${prc.prcNo}",
+                                                onClick = {
+                                                    thermalPrcLabels = listOf(
+                                                        ThermalLabelPayload(
+                                                            title = prc.productName,
+                                                            code = prc.prcNo,
+                                                            subtitle = "Cust: ${prc.customerName.ifBlank { "SELF" }} | Stage: ${prc.currentStage}",
+                                                            heatOrBatch = "Batch: ${prc.batchNo.ifBlank { "-" }} | Heat: ${prc.heatNo.ifBlank { "-" }}",
+                                                            qtyOrSpec = "Qty: ${ErpFormatters.qty(prc.qty)} | Done: ${ErpFormatters.qty(prc.completedQty)}",
+                                                            dateText = prc.prcDate,
+                                                            footerNote = "GVPL PRC SHOP-FLOOR TRAVELER"
+                                                        )
+                                                    )
+                                                }
                                             )
                                         )
-                                    },
-                                    modifier = Modifier.testTag("prc_label_${prc.prcNo}")
-                                ) {
-                                    Icon(GvplIcons.QrScan, contentDescription = "Print PRC Thermal Traveler Label", tint = t.accentPrimary)
-                                }
-                                IconButton(
-                                    onClick = {
-                                        val html = PrintAndExportService.buildPrcSheetHtml(company, prc)
-                                        PrintAndExportService.printHtmlDocument(context, "PRC_${prc.prcNo}", html)
+                                        add(
+                                            ErpRowAction(
+                                                id = "print_${prc.id}",
+                                                label = "Print PRC Sheet",
+                                                shortLabel = "Print",
+                                                icon = GvplIcons.PrintDoc,
+                                                tone = RowActionTone.INFO,
+                                                iconOnlyInline = true,
+                                                testTag = "prc_print_${prc.prcNo}",
+                                                onClick = {
+                                                    val html = PrintAndExportService.buildPrcSheetHtml(company, prc)
+                                                    PrintAndExportService.printHtmlDocument(context, "PRC_${prc.prcNo}", html)
+                                                }
+                                            )
+                                        )
+                                        if (canModify) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_${prc.id}",
+                                                    label = "Edit PRC",
+                                                    shortLabel = "Edit",
+                                                    icon = GvplIcons.EditPen,
+                                                    tone = RowActionTone.WARNING,
+                                                    iconOnlyInline = true,
+                                                    testTag = "prc_edit_${prc.prcNo}",
+                                                    onClick = {
+                                                        editingPrc = prc
+                                                        showPrcDialog = true
+                                                    }
+                                                )
+                                            )
+                                            if (prc.status != "PLANNING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "reverse_${prc.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        testTag = "prc_reverse_${prc.prcNo}",
+                                                        onClick = { viewModel.reverseWorkflowRecord("prcs", prc.id, prc.prcNo) }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        if (canDelete) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_${prc.id}",
+                                                    label = "Delete PRC",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    iconOnlyInline = true,
+                                                    testTag = "prc_delete_${prc.prcNo}",
+                                                    onClick = { viewModel.deleteRecord("prcs", prc.id, prc.prcNo) }
+                                                )
+                                            )
+                                        }
                                     }
-                                ) {
-                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print PRC Sheet", tint = GvplRoyalBlue)
-                                }
-                                if (canModify) {
-                                    IconButton(onClick = {
-                                        editingPrc = prc
-                                        showPrcDialog = true
-                                    }) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit PRC", tint = WarmAmber)
-                                    }
-                                }
-                                if (canDelete) {
-                                    IconButton(onClick = { viewModel.deleteRecord("prcs", prc.id, prc.prcNo) }) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete PRC", tint = MutedCrimson)
-                                    }
-                                }
+                                )
                             }
                         }
                     }
@@ -1524,19 +1577,21 @@ fun ProductionScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text("${log.prcNo} • ${log.logDate}", style = MonoCodeStyle, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    StatusBadge(log.actionType, BadgeTone.INFO)
-                                    if (canDelete) {
-                                        IconButton(onClick = { viewModel.deleteRecord("process_logs", log.id, "${log.prcNo} ${log.stageName}") }) {
-                                            Icon(
-                                                GvplIcons.TrashDelete,
-                                                contentDescription = "Delete Process Log ${log.prcNo}",
-                                                tint = MutedCrimson,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
+                                AdaptiveRowActions(
+                                    menuTag = "qr_log_actions_${log.id}",
+                                    leadingInline = { StatusBadge(log.actionType, BadgeTone.INFO) },
+                                    actions = if (canDelete) listOf(
+                                        ErpRowAction(
+                                            id = "delete_log_${log.id}",
+                                            label = "Delete Process Log ${log.prcNo}",
+                                            icon = GvplIcons.TrashDelete,
+                                            group = RowActionGroup.DELETE,
+                                            iconOnlyInline = true,
+                                            testTag = "delete_log_${log.id}",
+                                            onClick = { viewModel.deleteRecord("process_logs", log.id, "${log.prcNo} ${log.stageName}") }
+                                        )
+                                    ) else emptyList()
+                                )
                             }
                             KeyValueLine("Stage", "${log.stageName}${if (log.nextStage.isNotBlank() && log.nextStage != log.stageName) " → ${log.nextStage}" else ""}")
                             KeyValueLine("OK / Rej", "${ErpFormatters.qty(log.acceptedQty)} OK / ${ErpFormatters.qty(log.rejectedQty)} Rej")
@@ -1614,15 +1669,33 @@ fun ProductionScreen(
                     }
                     items(filtered, key = { it.id }) { vc ->
                         val scoMeta = remember(vc.id, vc.remark) { EnterpriseUpgradeEngine.parseOutsourceScoMeta(vc) }
+                        val todayIso = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) }
+                        val isOverdueSla = remember(vc, todayIso) { V2vTransferEngine.isChallanOverdue(vc, todayIso) }
                         GvplCard(modifier = Modifier.testTag("challan_card_${vc.challanNo}")) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(vc.challanNo, style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold), color = GvplRoyalBlue)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(vc.challanNo, style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold), color = GvplRoyalBlue)
+                                    if (vc.transferType == "V2V_TRANSFER") {
+                                        StatusBadge("V2V", BadgeTone.INFO)
+                                    }
+                                    if (isOverdueSla) {
+                                        StatusBadge("SLA DUE", BadgeTone.DANGER)
+                                    }
+                                }
                                 StatusBadge(vc.status, if (vc.status == "COMPLETED") BadgeTone.SUCCESS else BadgeTone.WARNING)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(vc.vendorName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             KeyValueLine("PRC / Item", "${vc.prcNo} • ${vc.productName}")
                             KeyValueLine("Process / Date", "${vc.processName} • ${vc.challanDate}")
+                            if (vc.sourceChallanNo.isNotBlank() || vc.nextChallanNo.isNotBlank()) {
+                                val chain = buildString {
+                                    if (vc.sourceChallanNo.isNotBlank()) append("From ${vc.sourceChallanNo}")
+                                    if (vc.sourceChallanNo.isNotBlank() && vc.nextChallanNo.isNotBlank()) append(" -> ")
+                                    if (vc.nextChallanNo.isNotBlank()) append("To ${vc.nextChallanNo}")
+                                }
+                                KeyValueLine("V2V Chain", chain, isMono = true)
+                            }
                             KeyValueLine("SCO / DC / GRN-SC", "${scoMeta.scoNo.ifBlank { vc.challanNo }} | DC: ${scoMeta.dcNo.ifBlank { vc.challanNo }}${if (scoMeta.grnScNo.isNotBlank()) " | ${scoMeta.grnScNo}" else ""}", isMono = true)
                             KeyValueLine("Qty (OK/Rej/Pend)", "Sent ${vc.challanQty.toInt()} | ${vc.okQty.toInt()} OK / ${vc.rejQty.toInt()} Rej / ${vc.pendingQty.toInt()} Pend")
                             KeyValueLine("Approx Value", "₹${ErpFormatters.qty(vc.materialValue)} • HSN ${vc.hsnCode.ifBlank { "73261990" }} • SAC ${scoMeta.sacCode}")
@@ -1669,30 +1742,72 @@ fun ProductionScreen(
                                     Text("DC", style = MaterialTheme.typography.labelSmall)
                                 }
                                 Spacer(Modifier.weight(1f))
-                                IconButton(
-                                    onClick = {
-                                        val vendorParty = parties.firstOrNull { it.companyName.equals(vc.vendorName, true) }
-                                        val itemMatch = itemsList.firstOrNull { it.itemName.equals(vc.productName, true) }
-                                        val html = PrintAndExportService.buildOutsourceChallanHtml(company, vc, vendorParty, itemMatch)
-                                        PrintAndExportService.printHtmlDocument(context, "Challan_${vc.challanNo}", html)
+                                AdaptiveRowActions(
+                                    menuTag = "challan_actions_${vc.challanNo}",
+                                    actions = buildList {
+                                        add(
+                                            ErpRowAction(
+                                                id = "print_${vc.id}",
+                                                label = "Print 2-Page GST Sec 143 Challan",
+                                                shortLabel = "Print",
+                                                icon = GvplIcons.PrintDoc,
+                                                tone = RowActionTone.INFO,
+                                                iconOnlyInline = true,
+                                                testTag = "print_challan_${vc.challanNo}",
+                                                onClick = {
+                                                    val vendorParty = parties.firstOrNull { it.companyName.equals(vc.vendorName, true) }
+                                                    val itemMatch = itemsList.firstOrNull { it.itemName.equals(vc.productName, true) }
+                                                    val html = PrintAndExportService.buildOutsourceChallanHtml(company, vc, vendorParty, itemMatch)
+                                                    PrintAndExportService.printHtmlDocument(context, "Challan_${vc.challanNo}", html)
+                                                }
+                                            )
+                                        )
+                                        if (canModify) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_${vc.id}",
+                                                    label = "Edit Challan",
+                                                    shortLabel = "Edit",
+                                                    icon = GvplIcons.EditPen,
+                                                    tone = RowActionTone.WARNING,
+                                                    iconOnlyInline = true,
+                                                    testTag = "edit_challan_${vc.challanNo}",
+                                                    onClick = {
+                                                        editingChallan = vc
+                                                        prefillChallanPrc = null
+                                                        showChallanDialog = true
+                                                    }
+                                                )
+                                            )
+                                            if (vc.status == "COMPLETED") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "reverse_${vc.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        testTag = "reverse_challan_${vc.challanNo}",
+                                                        onClick = { viewModel.reverseWorkflowRecord("outsource_challans", vc.id, vc.challanNo) }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        if (canDelete) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_${vc.id}",
+                                                    label = "Delete Challan",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    iconOnlyInline = true,
+                                                    testTag = "delete_challan_${vc.challanNo}",
+                                                    onClick = { viewModel.deleteRecord("outsource_challans", vc.id, vc.challanNo) }
+                                                )
+                                            )
+                                        }
                                     }
-                                ) {
-                                    Icon(GvplIcons.PrintDoc, contentDescription = "Print 2-Page GST Sec 143 Challan", tint = GvplRoyalBlue)
-                                }
-                                if (canModify) {
-                                    IconButton(onClick = {
-                                        editingChallan = vc
-                                        prefillChallanPrc = null
-                                        showChallanDialog = true
-                                    }) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit Challan", tint = WarmAmber)
-                                    }
-                                }
-                                if (canDelete) {
-                                    IconButton(onClick = { viewModel.deleteRecord("outsource_challans", vc.id, vc.challanNo) }) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete Challan", tint = MutedCrimson)
-                                    }
-                                }
+                                )
                             }
                         }
                     }
@@ -1741,19 +1856,40 @@ fun ProductionScreen(
                                         Text(proc.subtitle, style = MaterialTheme.typography.bodySmall, color = t.textMeta)
                                     }
                                 }
-                                if (canModify) {
-                                    IconButton(onClick = {
-                                        editingProcess = proc
-                                        showProcessDialog = true
-                                    }) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit Process", tint = WarmAmber)
+                                AdaptiveRowActions(
+                                    menuTag = "process_actions_${proc.id}",
+                                    actions = buildList {
+                                        if (canModify) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_proc_${proc.id}",
+                                                    label = "Edit Process",
+                                                    icon = GvplIcons.EditPen,
+                                                    tone = RowActionTone.WARNING,
+                                                    iconOnlyInline = true,
+                                                    testTag = "edit_proc_${proc.id}",
+                                                    onClick = {
+                                                        editingProcess = proc
+                                                        showProcessDialog = true
+                                                    }
+                                                )
+                                            )
+                                        }
+                                        if (canDelete) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_proc_${proc.id}",
+                                                    label = "Delete Process",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    iconOnlyInline = true,
+                                                    testTag = "delete_proc_${proc.id}",
+                                                    onClick = { viewModel.deleteRecord("config_masters", proc.id, proc.name) }
+                                                )
+                                            )
+                                        }
                                     }
-                                }
-                                if (canDelete) {
-                                    IconButton(onClick = { viewModel.deleteRecord("config_masters", proc.id, proc.name) }) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete Process", tint = MutedCrimson)
-                                    }
-                                }
+                                )
                             }
                         }
                     }
@@ -1801,19 +1937,40 @@ fun ProductionScreen(
                                     Text(rsn.code, style = MonoCodeStyle, color = GvplRoyalBlue, fontWeight = FontWeight.Bold)
                                     Text(rsn.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                                 }
-                                if (canModify) {
-                                    IconButton(onClick = {
-                                        editingReason = rsn
-                                        showReasonDialog = true
-                                    }) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit Reason", tint = WarmAmber)
+                                AdaptiveRowActions(
+                                    menuTag = "reason_actions_${rsn.id}",
+                                    actions = buildList {
+                                        if (canModify) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_rsn_${rsn.id}",
+                                                    label = "Edit Reason",
+                                                    icon = GvplIcons.EditPen,
+                                                    tone = RowActionTone.WARNING,
+                                                    iconOnlyInline = true,
+                                                    testTag = "edit_rsn_${rsn.id}",
+                                                    onClick = {
+                                                        editingReason = rsn
+                                                        showReasonDialog = true
+                                                    }
+                                                )
+                                            )
+                                        }
+                                        if (canDelete) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_rsn_${rsn.id}",
+                                                    label = "Delete Reason",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    iconOnlyInline = true,
+                                                    testTag = "delete_rsn_${rsn.id}",
+                                                    onClick = { viewModel.deleteRecord("config_masters", rsn.id, rsn.name) }
+                                                )
+                                            )
+                                        }
                                     }
-                                }
-                                if (canDelete) {
-                                    IconButton(onClick = { viewModel.deleteRecord("config_masters", rsn.id, rsn.name) }) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete Reason", tint = MutedCrimson)
-                                    }
-                                }
+                                )
                             }
                         }
                     }
@@ -1957,6 +2114,7 @@ fun ProductionScreen(
             challan = vc,
             today = today,
             stageOptions = stageOptions,
+            parties = parties,
             onNavigateToCreator = { label, dest, sub ->
                 receiveChallan = null
                 viewModel.navigateToMasterCreator(label, dest, sub, fromSubSection = activeSection)
@@ -1975,6 +2133,25 @@ fun ProductionScreen(
                     netWeightAfter = wtAfter,
                     remark = rem,
                     inwardDate = inwDate
+                )
+                receiveChallan = null
+            },
+            onConfirmV2v = { trDate, ok, rej, wp, toVendor, nextProc, expRet, nextRate, wtBefore, scrap, lost, wtAfter, rem ->
+                viewModel.transferOutsourceJobworkV2v(
+                    vc = vc,
+                    transferQty = ok,
+                    rejQty = rej,
+                    wpReturnQty = wp,
+                    toVendorName = toVendor,
+                    nextProcess = nextProc,
+                    expectedReturnDate = expRet,
+                    nextRate = nextRate,
+                    netWeightBefore = wtBefore,
+                    scrapWeight = scrap,
+                    processLost = lost,
+                    netWeightAfter = wtAfter,
+                    remark = rem,
+                    transferDate = trDate
                 )
                 receiveChallan = null
             }

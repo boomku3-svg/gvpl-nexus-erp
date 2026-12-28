@@ -87,6 +87,8 @@ export const FIRESTORE_COLLECTIONS = {
   IBR_LOGS: 'ibr_logs',
   IBR_MOVES: 'ibr_moves',
   IBR_ORDERS: 'ibr_orders',
+  PRESENCE_SESSIONS: 'presence_sessions',
+  SYSTEM_COUNTERS: 'system_counters',
 } as const;
 
 export type ErpDestination =
@@ -110,6 +112,7 @@ export type ErpDestination =
   | 'NPD'
   | 'PACKING_DISPATCH'
   | 'REPORTS'
+  | 'COMPLETED_ARCHIVE'
   | 'OPERATIONS_LOG'
   | 'ENGINEERING_TOOLS'
   | 'APP_SETTINGS';
@@ -292,6 +295,7 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: 'NPD', title: 'NPD (Sales Enquiry)', group: 'Commercial' },
   { id: 'PACKING_DISPATCH', title: 'Packing & Dispatch', group: 'Logistics' },
   { id: 'REPORTS', title: 'Report Hub (30)', group: 'Reports' },
+  { id: 'COMPLETED_ARCHIVE', title: '360 Completed Archive', group: 'Reports' },
   { id: 'OPERATIONS_LOG', title: 'Shift, Downtime & Audit', group: 'Operations' },
   { id: 'ENGINEERING_TOOLS', title: 'Valve Engineering Tools', group: 'Tools' },
   { id: 'AI_SETTINGS', title: 'AI Settings & Keys', group: 'System' },
@@ -580,6 +584,10 @@ export interface StoreTxnRecord {
   returnable: boolean;
   finalStore: boolean;
   issuedTo: string;
+  allocationTarget?: '' | 'SALES_ORDER' | 'GENERAL_STOCK';
+  soNo?: string;
+  soLineKey?: string;
+  allocatedSerials?: string;
   lineItemsText?: string;
   status: string;
   remark: string;
@@ -790,6 +798,9 @@ export interface PrcRecord {
   requiredMaterialsJson?: string;
   processRouteJson?: string;
   issuedQty?: number;
+  allocationTarget?: '' | 'SALES_ORDER' | 'GENERAL_STOCK';
+  soLineKey?: string;
+  allocatedSerials?: string;
   memberUids: string[];
   createdBy: string;
 }
@@ -852,6 +863,18 @@ export interface OutsourceChallanRecord {
   vehicleNo: string;
   status: 'PENDING' | 'COMPLETED';
   remark: string;
+  allocationTarget?: '' | 'SALES_ORDER' | 'GENERAL_STOCK';
+  soNo?: string;
+  soLineKey?: string;
+  allocatedSerials?: string;
+  transferType?: '' | 'DIRECT' | 'V2V_TRANSFER';
+  sourceChallanId?: string;
+  sourceChallanNo?: string;
+  fromVendorName?: string;
+  nextChallanId?: string;
+  nextChallanNo?: string;
+  expectedReturnDate?: string;
+  carriedMaterialValue?: number;
   memberUids: string[];
   createdBy: string;
 }
@@ -893,6 +916,7 @@ export interface QcRecord {
   photoProofDataUrl?: string;
   photoCaption?: string;
   consequenceApplied?: boolean;
+  allocatedSerials?: string;
   memberUids: string[];
   createdBy: string;
 }
@@ -929,6 +953,7 @@ export interface DispatchRecord {
   batchDetailsJson?: string;
   photoProofDataUrl?: string;
   photoCaption?: string;
+  allocatedSerials?: string;
   memberUids: string[];
   createdBy: string;
 }
@@ -964,6 +989,8 @@ export interface SalesDocRecord {
   approvedDate: string;
   createdByName: string;
   updatedByName: string;
+  serialMode?: '' | 'AUTO' | 'CUSTOM' | 'NONE';
+  serialSummary?: string;
   remark: string;
   memberUids: string[];
   createdBy: string;
@@ -1027,7 +1054,7 @@ export interface AuditLogRecord {
   actorEmail: string;
   actorName: string;
   module: string;
-  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'APPROVE' | 'REJECT' | 'SCHEDULE' | 'TRANSFER' | 'RESTORE' | 'EXPORT' | 'SETTINGS' | 'CLEAR' | 'ADMIN_FORCE_DELETE' | 'ADMIN_OVERRIDE';
+  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'REVERSE' | 'APPROVE' | 'REJECT' | 'SCHEDULE' | 'TRANSFER' | 'RESTORE' | 'EXPORT' | 'SETTINGS' | 'CLEAR' | 'ADMIN_FORCE_DELETE' | 'ADMIN_OVERRIDE';
   docRef: string;
   summary: string;
   memberUids: string[];
@@ -1287,9 +1314,59 @@ export interface ValveSerialRecord {
   dcNo: string;
   invoiceNo: string;
   inspectorName: string;
+  serialMode?: '' | 'AUTO' | 'CUSTOM' | 'NONE';
+  soLineKey?: string;
   remark: string;
   memberUids: string[];
   createdBy: string;
+}
+
+export type PresencePlatform = 'web' | 'android' | 'desktop';
+
+export interface PresenceSessionRecord {
+  id: string;
+  uid: string;
+  deviceId: string;
+  sessionId: string;
+  platform: PresencePlatform;
+  status: 'online' | 'offline';
+  displayName: string;
+  role: string;
+  appVersion?: string;
+  lastSeen?: unknown;
+  lastSeenMillis?: number;
+  clientHeartbeatMs: number;
+  memberUids: string[];
+  createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
+}
+
+export interface OnlineUserPresenceSummary {
+  uid: string;
+  displayName: string;
+  role: string;
+  department: string;
+  email: string;
+  platforms: PresencePlatform[];
+  sessionCount: number;
+  lastSeenMs: number;
+  online: boolean;
+}
+
+export interface SystemCounterRecord {
+  id: string;
+  counterType: 'VALVE_SERIAL' | 'DOC_SEQUENCE';
+  prefix: string;
+  padLength: number;
+  lastSeq: number;
+  updatedByName?: string;
+  overrideAuditReason?: string;
+  lastReservedRange?: string;
+  memberUids: string[];
+  createdBy: string;
+  createdAtMillis?: number;
+  updatedAtMillis?: number;
 }
 
 export interface BomDefinitionRecord {

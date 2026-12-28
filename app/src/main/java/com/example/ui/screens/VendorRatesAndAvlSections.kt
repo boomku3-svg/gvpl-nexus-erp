@@ -48,13 +48,17 @@ import com.example.data.Phase3Engines
 import com.example.data.PurchaseValidation
 import com.example.data.VendorRateRecord
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.GvplRoyalBlue
@@ -290,31 +294,57 @@ fun VendorRateContractsDialog(
                                         )
                                     }
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (canModify) {
-                                        IconButton(onClick = { startEdit(rate) }) {
-                                            Icon(Icons.Default.Edit, contentDescription = "Edit Rate Contract", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                val nextStatus = if (rate.status.equals("ACTIVE", true)) "INACTIVE" else "ACTIVE"
-                                                viewModel.saveVendorRate(rate.copy(status = nextStatus))
-                                            }
-                                        ) {
-                                            Icon(
-                                                Icons.Default.PowerSettingsNew,
-                                                contentDescription = if (rate.status.equals("ACTIVE", true)) "Mark Inactive" else "Mark Active",
-                                                tint = if (rate.status.equals("ACTIVE", true)) WarmAmber else ForestGreen,
-                                                modifier = Modifier.size(18.dp)
+                                AdaptiveRowActions(
+                                    actions = buildList {
+                                        if (canModify) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_rate_${rate.id}",
+                                                    label = "Edit Rate Contract",
+                                                    shortLabel = "Edit",
+                                                    icon = Icons.Default.Edit,
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    iconOnlyInline = true,
+                                                    testTag = "edit_rate_${rate.id}",
+                                                    onClick = { startEdit(rate) }
+                                                )
+                                            )
+                                            add(
+                                                ErpRowAction(
+                                                    id = "toggle_rate_${rate.id}",
+                                                    label = if (rate.status.equals("ACTIVE", true)) "Mark Inactive" else "Mark Active",
+                                                    shortLabel = if (rate.status.equals("ACTIVE", true)) "Deactivate" else "Activate",
+                                                    icon = Icons.Default.PowerSettingsNew,
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = if (rate.status.equals("ACTIVE", true)) RowActionTone.WARNING else RowActionTone.SUCCESS,
+                                                    iconOnlyInline = true,
+                                                    testTag = "toggle_rate_${rate.id}",
+                                                    onClick = {
+                                                        val nextStatus = if (rate.status.equals("ACTIVE", true)) "INACTIVE" else "ACTIVE"
+                                                        viewModel.saveVendorRate(rate.copy(status = nextStatus))
+                                                    }
+                                                )
                                             )
                                         }
-                                    }
-                                    if (canDelete) {
-                                        IconButton(onClick = { viewModel.deleteVendorRate(rate) }) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Delete Rate Contract", tint = MutedCrimson, modifier = Modifier.size(18.dp))
+                                        if (canDelete) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "del_rate_${rate.id}",
+                                                    label = "Delete Rate Contract",
+                                                    shortLabel = "Delete",
+                                                    icon = Icons.Default.Delete,
+                                                    group = RowActionGroup.DELETE,
+                                                    tone = RowActionTone.DANGER,
+                                                    iconOnlyInline = true,
+                                                    testTag = "del_rate_${rate.id}",
+                                                    onClick = { viewModel.deleteVendorRate(rate) }
+                                                )
+                                            )
                                         }
-                                    }
-                                }
+                                    },
+                                    menuTag = "rate_actions_${rate.id}"
+                                )
                             }
                         }
                     }

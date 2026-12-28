@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Edit2, Printer, Trash2 } from 'lucide-react';
+import { Edit2, Printer, RotateCcw, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DriveAttachmentControl, DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
-import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import { AdaptiveRowActions, DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { nextFyScopedDocNo } from '../lib/financialYear';
@@ -41,6 +41,7 @@ const HydroNdtSubView: React.FC = () => {
     canDeleteModule,
     saveRecord,
     deleteRecord,
+    reverseWorkflowRecord,
     navigateToMasterCreator,
     notify,
   } = useErp();
@@ -241,24 +242,45 @@ const HydroNdtSubView: React.FC = () => {
         onAdd={rbac.canWriteQuality ? () => openModal(null) : undefined}
         onExport={(f) => exportToCsv('GVPL_QC_NDT_Reports.csv', cols.map((c) => c.label), f.map((r) => cols.map((c) => c.accessor(r))))}
         renderActions={(row) => (
-          <div className="flex gap-1">
-            <button
-              type="button"
-              title={`Print ${row.reportNo}`}
-              onClick={() => openOfficialQcCertPrint(row, companyInfo)}
-              className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
-            >
-              <Printer className="w-3.5 h-3.5" />
-            </button>
-            {rbac.canModifyQuality && (
-              <button type="button" onClick={() => openModal(row)} className="p-1.5 rounded-full bg-amber-500/15 text-amber-600">
-                <Edit2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {rbac.canDeleteQuality && (
-              <button
-                type="button"
-                onClick={() =>
+          <AdaptiveRowActions
+            actions={[
+              {
+                id: 'print-hydro',
+                label: `Print ${row.reportNo}`,
+                icon: <Printer className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25',
+                onClick: () => openOfficialQcCertPrint(row, companyInfo),
+              },
+              {
+                id: 'edit-hydro',
+                label: `Edit ${row.reportNo}`,
+                icon: <Edit2 className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600',
+                hidden: !rbac.canModifyQuality,
+                onClick: () => openModal(row),
+              },
+              {
+                id: 'reverse-hydro',
+                label: `Reverse Stage (${row.reportNo})`,
+                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                group: 'reverse',
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                hidden: !(rbac.canModifyQuality && row.result !== 'PENDING'),
+                onClick: () =>
+                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality & NDT', row.reportNo),
+              },
+              {
+                id: 'delete-hydro',
+                label: `Delete ${row.reportNo}`,
+                icon: <Trash2 className="w-3.5 h-3.5" />,
+                group: 'delete',
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600',
+                hidden: !rbac.canDeleteQuality,
+                onClick: () =>
                   void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality & NDT', row.reportNo, {
                     onCommit: async () => {
                       if (row.testCategory === 'FINAL_INSPECTION' && row.result === 'PASS' && Number(row.acceptedQty || 0) > 0) {
@@ -281,14 +303,10 @@ const HydroNdtSubView: React.FC = () => {
                         }
                       }
                     },
-                  })
-                }
-                className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+                  }),
+              },
+            ]}
+          />
         )}
       />
 
@@ -535,6 +553,7 @@ export const DispatchView: React.FC = () => {
     canDeleteModule,
     saveRecord,
     deleteRecord,
+    reverseWorkflowRecord,
     setDestination,
     notify,
   } = useErp();
@@ -674,30 +693,48 @@ export const DispatchView: React.FC = () => {
         onAdd={canWrite ? () => openModal(null) : undefined}
         onExport={(f) => exportToCsv('GVPL_Dispatch.csv', cols.map((c) => c.label), f.map((r) => cols.map((c) => c.accessor(r))))}
         renderActions={(row) => (
-          <div className="flex gap-1">
-            <button
-              type="button"
-              title={`Print ${row.dispatchNo}`}
-              onClick={() => openOfficialDispatchPrint(row, companyInfo)}
-              className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
-            >
-              <Printer className="w-3.5 h-3.5" />
-            </button>
-            {canModifyDisp && (
-              <button type="button" onClick={() => openModal(row)} className="p-1.5 rounded-full bg-amber-500/15 text-amber-600">
-                <Edit2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {(canDeleteDisp || isAdmin) && (
-              <button
-                type="button"
-                onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo)}
-                className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+          <AdaptiveRowActions
+            actions={[
+              {
+                id: 'print-disp',
+                label: `Print ${row.dispatchNo}`,
+                icon: <Printer className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25',
+                onClick: () => openOfficialDispatchPrint(row, companyInfo),
+              },
+              {
+                id: 'edit-disp',
+                label: `Edit ${row.dispatchNo}`,
+                icon: <Edit2 className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600',
+                hidden: !canModifyDisp,
+                onClick: () => openModal(row),
+              },
+              {
+                id: 'reverse-disp',
+                label: `Reverse Stage (${row.dispatchNo})`,
+                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                group: 'reverse',
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                hidden: !(canModifyDisp && row.status !== 'PACKING'),
+                onClick: () =>
+                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo),
+              },
+              {
+                id: 'delete-disp',
+                label: `Delete ${row.dispatchNo}`,
+                icon: <Trash2 className="w-3.5 h-3.5" />,
+                group: 'delete',
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600',
+                hidden: !(canDeleteDisp || isAdmin),
+                onClick: () => void deleteRecord(FIRESTORE_COLLECTIONS.DISPATCHES, row.id, 'Dispatch', row.dispatchNo),
+              },
+            ]}
+          />
         )}
       />
 

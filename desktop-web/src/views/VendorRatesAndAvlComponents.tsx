@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Award, Edit2, Plus, Power, Trash2, X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { AdaptiveRowActions, DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { computeVendorScorecards, type VendorScorecard } from '../lib/phase3Engines';
 import { validateVendorRateContract } from '../lib/purchaseValidation';
@@ -291,38 +291,41 @@ export const VendorRateContractsModal: React.FC<{ open: boolean; onClose: () => 
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <StatusBadge label={r.status} />
-                  {canModifyRate && (
-                    <>
-                      <button
-                        type="button"
-                        title="Edit Contract"
-                        onClick={() => loadForEdit(r)}
-                        className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title={r.status === 'ACTIVE' ? 'Mark Inactive' : 'Mark Active'}
-                        onClick={() => void toggleRateStatus(r)}
-                        className="p-1.5 rounded-full bg-blue-500/15 text-blue-600"
-                      >
-                        <Power className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  )}
-                  {canDeleteRate && (
-                    <button
-                      type="button"
-                      title="Delete Contract"
-                      onClick={() =>
-                        void deleteRecord(FIRESTORE_COLLECTIONS.VENDOR_RATES, r.id, 'Vendor Rate', r.vendorName)
-                      }
-                      className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  <AdaptiveRowActions
+                    align="right"
+                    actions={[
+                      {
+                        id: 'rate-edit',
+                        label: 'Edit Contract',
+                        icon: <Edit2 className="w-3.5 h-3.5" />,
+                        iconOnlyInline: true,
+                        inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600',
+                        hidden: !canModifyRate,
+                        onClick: () => loadForEdit(r),
+                      },
+                      {
+                        id: 'rate-toggle',
+                        label: r.status === 'ACTIVE' ? 'Mark Inactive' : 'Mark Active',
+                        icon: <Power className="w-3.5 h-3.5" />,
+                        tone: 'primary',
+                        iconOnlyInline: true,
+                        inlineClassName: 'p-1.5 rounded-full bg-blue-500/15 text-blue-600',
+                        hidden: !canModifyRate,
+                        onClick: () => void toggleRateStatus(r),
+                      },
+                      {
+                        id: 'rate-del',
+                        label: 'Delete Contract',
+                        icon: <Trash2 className="w-3.5 h-3.5" />,
+                        group: 'delete',
+                        iconOnlyInline: true,
+                        inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600',
+                        hidden: !canDeleteRate,
+                        onClick: () =>
+                          void deleteRecord(FIRESTORE_COLLECTIONS.VENDOR_RATES, r.id, 'Vendor Rate', r.vendorName),
+                      },
+                    ]}
+                  />
                 </div>
               </div>
             ))

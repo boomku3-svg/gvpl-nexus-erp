@@ -59,7 +59,7 @@ import {
   type InvoiceGovernanceMeta,
 } from '../lib/enterpriseUpgradeEngine';
 import { parseSalesLines } from '../lib/salesHelpers';
-import { Modal } from '../components/UiPrimitives';
+import { AdaptiveRowActions, Modal } from '../components/UiPrimitives';
 import { ExportInvoicesTab, FactoryExpensesTab, MiracleSyncHubSection } from './AccountsPhase3Tabs';
 import { EInvoiceTab, OrderJobCostingTab, PdcBankReconTab, TdsTcsTab } from './AccountsPhase4Tabs';
 import {
@@ -112,6 +112,7 @@ export const AccountsBillingView: React.FC = () => {
     canDeleteModule,
     saveRecord,
     deleteRecord,
+    reverseWorkflowRecord,
     logAdminAudit,
     notify,
   } = useErp();
@@ -1144,34 +1145,120 @@ export const AccountsBillingView: React.FC = () => {
                       <td className="p-2.5 text-right font-semibold">INR {fmt(inv.netAmount)}</td>
                       <td className="p-2.5 text-right font-bold text-rose-600">INR {fmt(inv.balanceAmount)}</td>
                       <td className="p-2.5 text-center">{renderStatusBadges(inv)}</td>
-                      <td className="p-2.5 text-right whitespace-nowrap space-x-1">
-                        {!cancelled && inv.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin) && (
-                          <button onClick={() => openSettleModal(inv)} title="Record Payment" className="p-1.5 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100"><Wallet className="w-3.5 h-3.5 inline" /></button>
-                        )}
-                        {canEditVoucher(inv, caps) && (
-                          <button onClick={() => openEditVoucherModal(inv)} title={isVoucherLocked(inv) ? 'Admin Override Edit' : 'Edit Invoice'} className="p-1.5 rounded bg-blue-50 text-blue-700"><Pencil className="w-3.5 h-3.5 inline" /></button>
-                        )}
-                        {canCancelVoucher(inv, caps) && (
-                          <button onClick={() => openCancelDialog(inv)} title="Cancel Invoice" className="p-1.5 rounded bg-amber-50 text-amber-700"><Ban className="w-3.5 h-3.5 inline" /></button>
-                        )}
-                        {canReopenVoucher(inv, caps) && (
-                          <button onClick={() => openReopenDialog(inv)} title="Admin Reopen" className="p-1.5 rounded bg-indigo-50 text-indigo-700"><RotateCcw className="w-3.5 h-3.5 inline" /></button>
-                        )}
-                        <button onClick={() => printGstTaxInvoiceWeb(companyInfo, inv, p)} title="Print Tax Invoice" className="p-1.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200"><Printer className="w-3.5 h-3.5 inline" /></button>
-                        <button onClick={() => printTaxInvoiceWithPickedSerials(inv, allValveSerials, companyInfo)} title="Print Tax Invoice + Picked Serials / Gate Pass" className="p-1.5 rounded bg-indigo-50 text-indigo-700 hover:bg-indigo-100"><ReceiptText className="w-3.5 h-3.5 inline" /></button>
-                        <button
-                          onClick={() => openWhatsAppShare(p?.whatsapp || p?.mobile, `GVPL Tax Invoice ${inv.voucherNo} (${inv.voucherDate})\nParty: ${inv.partyName}\nTotal: INR ${fmt(inv.netAmount)}\nBalance Due: INR ${fmt(inv.balanceAmount)}\nDue: ${inv.dueDate}`)}
-                          title="Share WhatsApp"
-                          className="p-1.5 rounded bg-green-50 text-green-700 hover:bg-green-100"
-                        ><MessageCircle className="w-3.5 h-3.5 inline" /></button>
-                        <button
-                          onClick={() => openEmailShare(p?.email, `GST Tax Invoice ${inv.voucherNo}`, `Dear ${inv.partyName},\n\nInvoice ${inv.voucherNo} dated ${inv.voucherDate} for INR ${fmt(inv.netAmount)} (Balance Due: INR ${fmt(inv.balanceAmount)}).`)}
-                          title="Send Email"
-                          className="p-1.5 rounded bg-blue-50 text-blue-700 hover:bg-blue-100"
-                        ><Mail className="w-3.5 h-3.5 inline" /></button>
-                        {canDeleteVoucher(inv, caps) && (
-                          <button onClick={() => openDeleteDialog(inv)} title="Delete" className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
-                        )}
+                      <td className="p-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex justify-end">
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'settle-inv',
+                                label: 'Record Payment',
+                                icon: <Wallet className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100',
+                                hidden: !(!cancelled && inv.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin)),
+                                onClick: () => openSettleModal(inv),
+                              },
+                              {
+                                id: 'edit-inv',
+                                label: isVoucherLocked(inv) ? 'Admin Override Edit' : 'Edit Invoice',
+                                icon: <Pencil className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-blue-50 text-blue-700',
+                                hidden: !canEditVoucher(inv, caps),
+                                onClick: () => openEditVoucherModal(inv),
+                              },
+                              {
+                                id: 'cancel-inv',
+                                label: 'Cancel Invoice',
+                                icon: <Ban className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-amber-50 text-amber-700',
+                                hidden: !canCancelVoucher(inv, caps),
+                                onClick: () => openCancelDialog(inv),
+                              },
+                              {
+                                id: 'reopen-inv',
+                                label: 'Admin Reopen',
+                                icon: <RotateCcw className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-indigo-50 text-indigo-700',
+                                hidden: !canReopenVoucher(inv, caps),
+                                onClick: () => openReopenDialog(inv),
+                              },
+                              {
+                                id: 'print-inv',
+                                label: 'Print Tax Invoice',
+                                icon: <Printer className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200',
+                                onClick: () => printGstTaxInvoiceWeb(companyInfo, inv, p),
+                              },
+                              {
+                                id: 'print-inv-serials',
+                                label: 'Print Tax Invoice + Picked Serials / Gate Pass',
+                                icon: <ReceiptText className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-indigo-50 text-indigo-700 hover:bg-indigo-100',
+                                onClick: () => printTaxInvoiceWithPickedSerials(inv, allValveSerials, companyInfo),
+                              },
+                              {
+                                id: 'wa-inv',
+                                label: 'Share WhatsApp',
+                                icon: <MessageCircle className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-green-50 text-green-700 hover:bg-green-100',
+                                onClick: () =>
+                                  openWhatsAppShare(
+                                    p?.whatsapp || p?.mobile,
+                                    `GVPL Tax Invoice ${inv.voucherNo} (${inv.voucherDate})\nParty: ${inv.partyName}\nTotal: INR ${fmt(inv.netAmount)}\nBalance Due: INR ${fmt(inv.balanceAmount)}\nDue: ${inv.dueDate}`
+                                  ),
+                              },
+                              {
+                                id: 'mail-inv',
+                                label: 'Send Email',
+                                icon: <Mail className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-blue-50 text-blue-700 hover:bg-blue-100',
+                                onClick: () =>
+                                  openEmailShare(
+                                    p?.email,
+                                    `GST Tax Invoice ${inv.voucherNo}`,
+                                    `Dear ${inv.partyName},\n\nInvoice ${inv.voucherNo} dated ${inv.voucherDate} for INR ${fmt(inv.netAmount)} (Balance Due: INR ${fmt(inv.balanceAmount)}).`
+                                  ),
+                              },
+                              {
+                                id: 'reverse-inv',
+                                label: 'Reverse Stage',
+                                shortLabel: 'Reverse',
+                                title: `Reverse settlement/status of ${inv.voucherNo}`,
+                                icon: <RotateCcw className="w-3.5 h-3.5 inline" />,
+                                group: 'reverse',
+                                tone: 'warning',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-amber-50 text-amber-700 hover:bg-amber-100',
+                                hidden: !(
+                                  (caps.canModify || caps.isAdmin) &&
+                                  inv.status !== 'UNPAID' &&
+                                  (!isVoucherLocked(inv) || caps.isAdmin)
+                                ),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, inv.id, 'Sales Invoice', inv.voucherNo),
+                              },
+                              {
+                                id: 'delete-inv',
+                                label: 'Delete',
+                                icon: <Trash2 className="w-3.5 h-3.5 inline" />,
+                                group: 'delete',
+                                tone: 'danger',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-rose-50 text-rose-600',
+                                hidden: !canDeleteVoucher(inv, caps),
+                                onClick: () => openDeleteDialog(inv),
+                              },
+                            ]}
+                          />
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1239,23 +1326,87 @@ export const AccountsBillingView: React.FC = () => {
                     <td className="p-2.5 text-right font-semibold">INR {fmt(bill.netAmount)}</td>
                     <td className="p-2.5 text-right font-bold text-rose-600">INR {fmt(bill.balanceAmount)}</td>
                     <td className="p-2.5 text-center">{renderStatusBadges(bill)}</td>
-                    <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
-                      {!cancelled && bill.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin) && (
-                        <button onClick={() => openSettleModal(bill)} title="Record Payment" className="p-1.5 rounded bg-emerald-50 text-emerald-700"><Wallet className="w-3.5 h-3.5 inline" /></button>
-                      )}
-                      {canEditVoucher(bill, caps) && (
-                        <button onClick={() => openEditVoucherModal(bill)} title="Edit Bill" className="p-1.5 rounded bg-blue-50 text-blue-700"><Pencil className="w-3.5 h-3.5 inline" /></button>
-                      )}
-                      {canCancelVoucher(bill, caps) && (
-                        <button onClick={() => openCancelDialog(bill)} title="Cancel Bill" className="p-1.5 rounded bg-amber-50 text-amber-700"><Ban className="w-3.5 h-3.5 inline" /></button>
-                      )}
-                      {canReopenVoucher(bill, caps) && (
-                        <button onClick={() => openReopenDialog(bill)} title="Admin Reopen" className="p-1.5 rounded bg-indigo-50 text-indigo-700"><RotateCcw className="w-3.5 h-3.5 inline" /></button>
-                      )}
-                      <button onClick={() => printGstTaxInvoiceWeb(companyInfo, bill, p)} title="Print" className="p-1.5 rounded bg-slate-100 text-slate-700"><Printer className="w-3.5 h-3.5 inline" /></button>
-                      {canDeleteVoucher(bill, caps) && (
-                        <button onClick={() => openDeleteDialog(bill)} title="Delete" className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
-                      )}
+                    <td className="p-2.5 text-right whitespace-nowrap">
+                      <div className="inline-flex justify-end">
+                        <AdaptiveRowActions
+                          align="right"
+                          actions={[
+                            {
+                              id: 'settle-bill',
+                              label: 'Record Payment',
+                              icon: <Wallet className="w-3.5 h-3.5 inline" />,
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded bg-emerald-50 text-emerald-700',
+                              hidden: !(!cancelled && bill.balanceAmount > 0.5 && (caps.canModify || caps.isAdmin)),
+                              onClick: () => openSettleModal(bill),
+                            },
+                            {
+                              id: 'edit-bill',
+                              label: 'Edit Bill',
+                              icon: <Pencil className="w-3.5 h-3.5 inline" />,
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded bg-blue-50 text-blue-700',
+                              hidden: !canEditVoucher(bill, caps),
+                              onClick: () => openEditVoucherModal(bill),
+                            },
+                            {
+                              id: 'cancel-bill',
+                              label: 'Cancel Bill',
+                              icon: <Ban className="w-3.5 h-3.5 inline" />,
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded bg-amber-50 text-amber-700',
+                              hidden: !canCancelVoucher(bill, caps),
+                              onClick: () => openCancelDialog(bill),
+                            },
+                            {
+                              id: 'reopen-bill',
+                              label: 'Admin Reopen',
+                              icon: <RotateCcw className="w-3.5 h-3.5 inline" />,
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded bg-indigo-50 text-indigo-700',
+                              hidden: !canReopenVoucher(bill, caps),
+                              onClick: () => openReopenDialog(bill),
+                            },
+                            {
+                              id: 'print-bill',
+                              label: 'Print',
+                              icon: <Printer className="w-3.5 h-3.5 inline" />,
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded bg-slate-100 text-slate-700',
+                              onClick: () => printGstTaxInvoiceWeb(companyInfo, bill, p),
+                            },
+                            {
+                              id: 'reverse-bill',
+                              label: 'Reverse Stage',
+                              shortLabel: 'Reverse',
+                              title: `Reverse settlement/status of ${bill.voucherNo}`,
+                              icon: <RotateCcw className="w-3.5 h-3.5 inline" />,
+                              group: 'reverse',
+                              tone: 'warning',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded bg-amber-50 text-amber-700 hover:bg-amber-100',
+                              hidden: !(
+                                (caps.canModify || caps.isAdmin) &&
+                                bill.status !== 'UNPAID' &&
+                                (!isVoucherLocked(bill) || caps.isAdmin)
+                              ),
+                              onClick: () =>
+                                void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, bill.id, 'Purchase Bill', bill.voucherNo),
+                            },
+                            {
+                              id: 'delete-bill',
+                              label: 'Delete',
+                              icon: <Trash2 className="w-3.5 h-3.5 inline" />,
+                              group: 'delete',
+                              tone: 'danger',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded bg-rose-50 text-rose-600',
+                              hidden: !canDeleteVoucher(bill, caps),
+                              onClick: () => openDeleteDialog(bill),
+                            },
+                          ]}
+                        />
+                      </div>
                     </td>
                   </tr>
                 );
@@ -1307,23 +1458,87 @@ export const AccountsBillingView: React.FC = () => {
                       <td className="p-2.5">{v.paymentMode || '-'} / {v.paymentRef || v.refDocNo || '-'}</td>
                       <td className="p-2.5 text-right font-bold">INR {fmt(v.netAmount)}</td>
                       <td className="p-2.5 text-center">{renderStatusBadges(v)}</td>
-                      <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
-                        {settleable && (caps.canModify || caps.isAdmin) && (
-                          <button onClick={() => openSettleModal(v)} title="Settle Note" className="p-1.5 rounded bg-emerald-50 text-emerald-700"><Wallet className="w-3.5 h-3.5 inline" /></button>
-                        )}
-                        {canEditVoucher(v, caps) && (
-                          <button onClick={() => openEditVoucherModal(v)} title="Edit Voucher" className="p-1.5 rounded bg-blue-50 text-blue-700"><Pencil className="w-3.5 h-3.5 inline" /></button>
-                        )}
-                        {canCancelVoucher(v, caps) && (
-                          <button onClick={() => openCancelDialog(v)} title="Cancel Voucher" className="p-1.5 rounded bg-amber-50 text-amber-700"><Ban className="w-3.5 h-3.5 inline" /></button>
-                        )}
-                        {canReopenVoucher(v, caps) && (
-                          <button onClick={() => openReopenDialog(v)} title="Admin Reopen" className="p-1.5 rounded bg-indigo-50 text-indigo-700"><RotateCcw className="w-3.5 h-3.5 inline" /></button>
-                        )}
-                        <button onClick={() => printGstTaxInvoiceWeb(companyInfo, v)} title="Print" className="p-1.5 rounded bg-slate-100 text-slate-700"><Printer className="w-3.5 h-3.5 inline" /></button>
-                        {canDeleteVoucher(v, caps) && (
-                          <button onClick={() => openDeleteDialog(v)} title="Delete" className="p-1.5 rounded bg-rose-50 text-rose-600"><Trash2 className="w-3.5 h-3.5 inline" /></button>
-                        )}
+                      <td className="p-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex justify-end">
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'settle-v',
+                                label: 'Settle Note',
+                                icon: <Wallet className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-emerald-50 text-emerald-700',
+                                hidden: !(settleable && (caps.canModify || caps.isAdmin)),
+                                onClick: () => openSettleModal(v),
+                              },
+                              {
+                                id: 'edit-v',
+                                label: 'Edit Voucher',
+                                icon: <Pencil className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-blue-50 text-blue-700',
+                                hidden: !canEditVoucher(v, caps),
+                                onClick: () => openEditVoucherModal(v),
+                              },
+                              {
+                                id: 'cancel-v',
+                                label: 'Cancel Voucher',
+                                icon: <Ban className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-amber-50 text-amber-700',
+                                hidden: !canCancelVoucher(v, caps),
+                                onClick: () => openCancelDialog(v),
+                              },
+                              {
+                                id: 'reopen-v',
+                                label: 'Admin Reopen',
+                                icon: <RotateCcw className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-indigo-50 text-indigo-700',
+                                hidden: !canReopenVoucher(v, caps),
+                                onClick: () => openReopenDialog(v),
+                              },
+                              {
+                                id: 'print-v',
+                                label: 'Print',
+                                icon: <Printer className="w-3.5 h-3.5 inline" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-slate-100 text-slate-700',
+                                onClick: () => printGstTaxInvoiceWeb(companyInfo, v),
+                              },
+                              {
+                                id: 'reverse-v',
+                                label: 'Reverse Stage',
+                                shortLabel: 'Reverse',
+                                title: `Reverse settlement/status of ${v.voucherNo}`,
+                                icon: <RotateCcw className="w-3.5 h-3.5 inline" />,
+                                group: 'reverse',
+                                tone: 'warning',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-amber-50 text-amber-700 hover:bg-amber-100',
+                                hidden: !(
+                                  (caps.canModify || caps.isAdmin) &&
+                                  v.status !== 'UNPAID' &&
+                                  (!isVoucherLocked(v) || caps.isAdmin)
+                                ),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS, v.id, 'Accounts Voucher', v.voucherNo),
+                              },
+                              {
+                                id: 'delete-v',
+                                label: 'Delete',
+                                icon: <Trash2 className="w-3.5 h-3.5 inline" />,
+                                group: 'delete',
+                                tone: 'danger',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded bg-rose-50 text-rose-600',
+                                hidden: !canDeleteVoucher(v, caps),
+                                onClick: () => openDeleteDialog(v),
+                              },
+                            ]}
+                          />
+                        </div>
                       </td>
                     </tr>
                   );

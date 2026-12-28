@@ -62,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.BoxWithConstraints
 import com.example.data.EnterpriseEngines
 import com.example.data.EnterpriseUpgradeEngine
+import com.example.data.ErpDestination
 import com.example.data.FinancialYearHelper
 import com.example.data.GvplMaintenanceCatalog
 import com.example.data.GvplReportEngine
@@ -553,6 +554,15 @@ fun ReportHubScreen(viewModel: ErpViewModel) {
                 onSelect = { hubMode = it; hubSearch = "" },
                 testTagPrefix = "report_hub_mode"
             )
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = { viewModel.navigateTo(ErpDestination.COMPLETED_ARCHIVE) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("report_hub_open_archive_btn")
+            ) {
+                Icon(GvplIcons.AuditHistory, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Open 360 Completed Archive")
+            }
         }
 
         if (hubMode == "TRACE360") {

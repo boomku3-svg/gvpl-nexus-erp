@@ -416,9 +416,9 @@ service cloud.firestore {
       return m.active == true && (
         r == 'admin' || (
           r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
-            (diffKeys.hasOnly(['issuedQty', 'requiredMaterialsJson', 'memberUids', 'updatedAt']) &&
+            (diffKeys.hasOnly(['issuedQty', 'requiredMaterialsJson', 'allocatedSerials', 'memberUids', 'updatedAt']) &&
               permMatchesAny(perms, isGranular, 'Store', 'WMD')) ||
-            (diffKeys.hasOnly(['completedQty', 'rejectedQty', 'pendingQcQty', 'stageStockQty', 'status', 'currentStage', 'processRouteJson', 'memberUids', 'updatedAt']) &&
+            (diffKeys.hasOnly(['completedQty', 'rejectedQty', 'pendingQcQty', 'stageStockQty', 'status', 'currentStage', 'processRouteJson', 'allocatedSerials', 'memberUids', 'updatedAt']) &&
               permMatchesAny(perms, isGranular, 'Quality & NDT', 'WM')) ||
             permMatchesAny(perms, isGranular, 'Production', 'WM')
           )
@@ -520,31 +520,39 @@ service cloud.firestore {
       );
     }
 
-    function memberDocAllowsPoUpdate(m, existingDocType, existingRefNo, diffKeys) {
+    function memberDocAllowsPoUpdate(m, existingDocType, existingRefNo, exStatus, inStatus, diffKeys) {
       let perms = m.get('permissions', {});
       let isGranular = perms is map && perms.get('_granular', '') == '1';
       let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
       let r = m.role is string ? m.role.lower() : '';
-      return m.active == true && (
-        r == 'admin' || (
+      let isAdmin = r == 'admin';
+      let statusOk = isAdmin ||
+        exStatus != 'COMPLETED' ||
+        (inStatus in ['PARTIAL', 'APPROVED', 'PENDING'] && (
+          (existingDocType == 'PO' &&
+            diffKeys.hasOnly(['receiveQty', 'pendingQty', 'status', 'lineItemsText', 'remark', 'updatedAt', 'updatedByName', 'memberUids'])) ||
+          (existingDocType == 'INDENT' && permMatchesAny(perms, isGranular, 'Purchase', 'MD'))
+        ));
+      return m.active == true && statusOk && (
+        isAdmin || (
           r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
             permMatchesAny(perms, isGranular, 'Purchase', 'MD') ||
             (existingDocType == 'INDENT' && existingRefNo == 'STORE_REQ' &&
               permMatchesAny(perms, isGranular, 'Store', 'WM')) ||
             (existingDocType == 'PO' &&
-              diffKeys.hasOnly(['receiveQty', 'pendingQty', 'status', 'lineItemsText', 'updatedAt', 'updatedByName', 'memberUids']) &&
+              diffKeys.hasOnly(['receiveQty', 'pendingQty', 'status', 'lineItemsText', 'remark', 'updatedAt', 'updatedByName', 'memberUids']) &&
               permMatchesAny(perms, isGranular, 'Store', 'WMD'))
           )
         )
       );
     }
 
-    function canPoUpdate(workspaceId, existingDocType, existingRefNo, diffKeys) {
+    function canPoUpdate(workspaceId, existingDocType, existingRefNo, exStatus, inStatus, diffKeys) {
       let path = memberDocPath(workspaceId);
       return isBootstrappedAdmin() || (
         isSignedIn() &&
         exists(path) &&
-        memberDocAllowsPoUpdate(get(path).data, existingDocType, existingRefNo, diffKeys)
+        memberDocAllowsPoUpdate(get(path).data, existingDocType, existingRefNo, exStatus, inStatus, diffKeys)
       );
     }
 
@@ -807,36 +815,22 @@ service cloud.firestore {
     function isValidStoreTxn(data) {
       return data.txnType in ['STORE_LOCATION', 'GRN', 'RM_ISSUE', 'TOOL_ISSUE', 'INSPECTION', 'OUT_CHALLAN', 'MANUAL_REJECTION', 'OPENING_STOCK', 'STOCK_VERIFICATION', 'STOCK_ADJUSTMENT'] &&
         data.status in ['PENDING', 'ISSUED', 'COMPLETED', 'PENDING_RETURN', 'VERIFIED', 'REJECTED', 'ACTIVE'] &&
-        data.docNo is string && data.docNo.size() >= 1 && data.docNo.size() <= 60 &&
-        data.txnDate is string && data.txnDate.size() >= 4 && data.txnDate.size() <= 32 &&
-        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 220 &&
-        data.get('grnType', '') is string && data.get('grnType', '').size() <= 40 &&
-        data.get('partyName', '') is string && data.get('partyName', '').size() <= 180 &&
-        data.get('poNo', '') is string && data.get('poNo', '').size() <= 60 &&
-        data.get('prcNo', '') is string && data.get('prcNo', '').size() <= 60 &&
-        data.get('challanInvNo', '') is string && data.get('challanInvNo', '').size() <= 60 &&
-        data.get('challanInvDate', '') is string && data.get('challanInvDate', '').size() <= 32 &&
-        data.get('itemCategory', '') is string && data.get('itemCategory', '').size() <= 80 &&
-        data.get('uom', '') is string && data.get('uom', '').size() <= 24 &&
-        data.get('location', '') is string && data.get('location', '').size() <= 100 &&
-        data.get('rack', '') is string && data.get('rack', '').size() <= 60 &&
-        data.get('heatBatchNo', '') is string && data.get('heatBatchNo', '').size() <= 60 &&
-        data.get('issuedTo', '') is string && data.get('issuedTo', '').size() <= 120 &&
-        data.get('lineItemsText', '') is string && data.get('lineItemsText', '').size() <= 16000 &&
-        data.get('remark', '') is string && data.get('remark', '').size() <= 500 &&
-        data.get('qty', 0) is number &&
-        data.get('returnQty', 0) is number &&
-        data.get('acceptedQty', 0) is number &&
-        data.get('rejectedQty', 0) is number &&
-        data.get('missedQty', 0) is number && data.get('missedQty', 0) >= 0 &&
-        data.get('scrapQty', 0) is number && data.get('scrapQty', 0) >= 0 &&
-        data.get('returnedDate', '') is string && data.get('returnedDate', '').size() <= 32 &&
-        data.get('stockBefore', 0) is number &&
-        data.get('price', 0) is number &&
-        data.get('returnable', false) is bool &&
-        data.get('finalStore', false) is bool &&
+        reqString(data, 'docNo', 1, 60) &&
+        reqString(data, 'txnDate', 4, 32) &&
+        reqString(data, 'itemName', 1, 220) &&
+        optString(data, 'lineItemsText', 16000) &&
+        optString(data, 'remark', 500) &&
+        optNumber(data, 'qty') &&
+        optNumber(data, 'missedQty') && data.get('missedQty', 0) >= 0 &&
+        optNumber(data, 'scrapQty') && data.get('scrapQty', 0) >= 0 &&
+        optBool(data, 'returnable') &&
+        optBool(data, 'finalStore') &&
+        data.get('allocationTarget', '') in ['', 'SALES_ORDER', 'GENERAL_STOCK'] &&
+        optString(data, 'soNo', 60) &&
+        optString(data, 'soLineKey', 80) &&
+        optString(data, 'allocatedSerials', 2000) &&
         isValidMemberUids(data.memberUids) &&
-        data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
+        reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -846,29 +840,19 @@ service cloud.firestore {
         reqString(data, 'prcDate', 4, 32) &&
         reqString(data, 'targetDate', 4, 32) &&
         reqString(data, 'customerName', 1, 180) &&
-        optString(data, 'soNo', 60) &&
-        optString(data, 'soDate', 32) &&
-        optString(data, 'custPoNo', 60) &&
         reqString(data, 'productName', 1, 220) &&
         data.valveCategory in ['FORGED', 'CAST'] &&
-        optString(data, 'mfgRoute', 60) &&
-        optString(data, 'prcType', 32) &&
-        optString(data, 'batchNo', 60) &&
-        optString(data, 'heatNo', 60) &&
+        reqString(data, 'currentStage', 1, 100) &&
+        data.status in ['PLANNING', 'IN_PROGRESS', 'COMPLETED', 'ON_HOLD', 'SHORT_CLOSED'] &&
         optNumber(data, 'qty') &&
         optNumber(data, 'completedQty') &&
         optNumber(data, 'rejectedQty') &&
-        reqString(data, 'currentStage', 1, 100) &&
-        optNumber(data, 'pendingQcQty') &&
-        optNumber(data, 'stageStockQty') &&
-        data.status in ['PLANNING', 'IN_PROGRESS', 'COMPLETED', 'ON_HOLD', 'SHORT_CLOSED'] &&
-        optString(data, 'revisionNo', 32) &&
-        optString(data, 'instruction', 500) &&
         optString(data, 'remark', 500) &&
-        optNumber(data, 'orderValue') &&
         optString(data, 'requiredMaterialsJson', 24000) &&
         optString(data, 'processRouteJson', 12000) &&
-        optNumber(data, 'issuedQty') &&
+        data.get('allocationTarget', '') in ['', 'SALES_ORDER', 'GENERAL_STOCK'] &&
+        optString(data, 'soLineKey', 80) &&
+        optString(data, 'allocatedSerials', 2000) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -903,35 +887,23 @@ service cloud.firestore {
     function isValidOutsourceChallan(data) {
       return reqString(data, 'challanNo', 1, 60) &&
         reqString(data, 'challanDate', 4, 32) &&
-        optString(data, 'deliveryDate', 32) &&
         reqString(data, 'vendorName', 1, 180) &&
         reqString(data, 'prcNo', 1, 60) &&
         reqString(data, 'productName', 1, 220) &&
         reqString(data, 'processName', 1, 100) &&
-        optString(data, 'batchNo', 60) &&
-        optString(data, 'hsnCode', 24) &&
-        optString(data, 'materialGrade', 100) &&
-        optString(data, 'descriptionOfGoods', 200) &&
         optNumber(data, 'challanQty') &&
         optNumber(data, 'okQty') &&
         optNumber(data, 'rejQty') &&
-        optNumber(data, 'wpReturnQty') &&
         optNumber(data, 'pendingQty') &&
-        optNumber(data, 'rate') &&
-        optNumber(data, 'approxRate') &&
-        optNumber(data, 'materialWeight') &&
-        optNumber(data, 'materialPrice') &&
-        optNumber(data, 'preProcessCost') &&
         optNumber(data, 'materialValue') &&
-        optString(data, 'nextProcess', 100) &&
-        optNumber(data, 'nextProcessQty') &&
-        optNumber(data, 'netWeightBefore') &&
-        optNumber(data, 'scrapWeight') &&
-        optNumber(data, 'processLost') &&
-        optNumber(data, 'netWeightAfter') &&
-        optString(data, 'transportName', 120) &&
-        optString(data, 'vehicleNo', 40) &&
+        optNumber(data, 'carriedMaterialValue') &&
         data.status in ['PENDING', 'COMPLETED'] &&
+        data.get('allocationTarget', '') in ['', 'SALES_ORDER', 'GENERAL_STOCK'] &&
+        data.get('transferType', '') in ['', 'DIRECT', 'V2V_TRANSFER'] &&
+        optString(data, 'soNo', 60) &&
+        optString(data, 'soLineKey', 80) &&
+        optString(data, 'allocatedSerials', 2000) &&
+        optString(data, 'expectedReturnDate', 32) &&
         optString(data, 'remark', 400) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
@@ -959,6 +931,7 @@ service cloud.firestore {
         data.get('reportImageThumb', '') is string && data.get('reportImageThumb', '').size() <= 150000 &&
         data.get('photoProofDataUrl', '') is string && data.get('photoProofDataUrl', '').size() <= 150000 &&
         optBool(data, 'consequenceApplied') &&
+        optString(data, 'allocatedSerials', 2000) &&
         isValidMemberUids(data.memberUids) &&
         data.createdBy is string && data.createdBy.size() >= 2 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
@@ -968,34 +941,16 @@ service cloud.firestore {
     function isValidDispatch(data) {
       return reqString(data, 'dispatchNo', 1, 60) &&
         reqString(data, 'dispatchDate', 4, 32) &&
-        optString(data, 'targetDate', 32) &&
-        optString(data, 'prcNo', 60) &&
         reqString(data, 'customerName', 1, 180) &&
-        optString(data, 'soNo', 60) &&
-        optString(data, 'invoiceNo', 60) &&
-        optString(data, 'packingMaterial', 120) &&
+        data.status in ['PACKING', 'PACKED', 'READY', 'DISPATCHED', 'COMPLETED', 'DELAYED', 'CANCELLED'] &&
         optInt(data, 'boxCount') &&
         optNumber(data, 'totalQty') &&
-        optNumber(data, 'netWeightKg') &&
-        optNumber(data, 'grossWeightKg') &&
-        optString(data, 'transportName', 120) &&
-        optString(data, 'vehicleNo', 40) &&
-        optString(data, 'lrNo', 60) &&
         optString(data, 'boxDetailsText', 1500) &&
-        data.status in ['PACKING', 'PACKED', 'READY', 'DISPATCHED', 'COMPLETED', 'DELAYED', 'CANCELLED'] &&
-        optString(data, 'remark', 400) &&
-        optString(data, 'recordType', 24) &&
-        optString(data, 'productName', 220) &&
-        optNumber(data, 'qtyPerBox') &&
-        optString(data, 'packingStandard', 160) &&
-        optString(data, 'customerGstin', 32) &&
-        optString(data, 'poNo', 80) &&
-        optString(data, 'poDate', 32) &&
-        optString(data, 'shipTo', 300) &&
         optString(data, 'itemsJson', 24000) &&
         optString(data, 'batchDetailsJson', 12000) &&
+        optString(data, 'allocatedSerials', 2000) &&
         optString(data, 'photoProofDataUrl', 150000) &&
-        optString(data, 'photoCaption', 200) &&
+        optString(data, 'remark', 400) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
         isValidTimestamp(data.createdAt) &&
@@ -1006,32 +961,13 @@ service cloud.firestore {
       return data.docType in ['ENQUIRY', 'QUOTATION', 'SALES_ORDER'] &&
         reqString(data, 'docNo', 1, 60) &&
         reqString(data, 'docDate', 4, 32) &&
-        optString(data, 'revNo', 16) &&
         reqString(data, 'customerName', 1, 180) &&
-        optString(data, 'customerGstin', 32) &&
-        optString(data, 'currency', 16) &&
-        optString(data, 'gstType', 24) &&
-        optString(data, 'refNo', 120) &&
-        optString(data, 'refDate', 32) &&
-        optString(data, 'deliveryDate', 32) &&
-        optString(data, 'sourceDocId', 128) &&
-        optString(data, 'sourceDocNo', 60) &&
-        optString(data, 'feasibleStatus', 32) &&
         data.status in ['PENDING', 'APPROVED', 'COMPLETED', 'REGRETTED', 'CANCELLED', 'SHORT_CLOSED'] &&
-        optString(data, 'itemsJson', 32000) &&
-        optNumber(data, 'subTotal') &&
-        optNumber(data, 'freightAmount') &&
-        optNumber(data, 'packingAmount') &&
-        optNumber(data, 'cgstAmount') &&
-        optNumber(data, 'sgstAmount') &&
-        optNumber(data, 'igstAmount') &&
-        optNumber(data, 'roundOffAmount') &&
+        optString(data, 'itemsJson', 64000) &&
         optNumber(data, 'netAmount') &&
         optString(data, 'termsAndConditions', 8000) &&
-        optString(data, 'approvedBy', 120) &&
-        optString(data, 'approvedDate', 32) &&
-        optString(data, 'createdByName', 120) &&
-        optString(data, 'updatedByName', 120) &&
+        data.get('serialMode', '') in ['', 'AUTO', 'CUSTOM', 'NONE'] &&
+        optString(data, 'serialSummary', 1000) &&
         optString(data, 'remark', 600) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
@@ -1098,30 +1034,17 @@ service cloud.firestore {
     function isValidValveSerial(data) {
       return reqString(data, 'serialNo', 1, 80) &&
         reqString(data, 'prcNo', 1, 60) &&
-        optString(data, 'soNo', 60) &&
-        optString(data, 'customerName', 180) &&
         reqString(data, 'productName', 1, 220) &&
-        optString(data, 'valveType', 80) &&
-        optString(data, 'sizeRating', 80) &&
-        optString(data, 'materialGrade', 120) &&
+        data.hydroResult in ['PENDING', 'PASS', 'FAIL'] &&
+        data.finalResult in ['PENDING', 'PASS', 'FAIL'] &&
+        optInt(data, 'holdTimeSec') &&
         optString(data, 'bodyHeatNo', 60) &&
         optString(data, 'bonnetHeatNo', 60) &&
         optString(data, 'trimHeatNo', 60) &&
         optString(data, 'chemicalSpec', 500) &&
         optString(data, 'mechanicalSpec', 500) &&
-        optNumber(data, 'shellTestBar') &&
-        optNumber(data, 'seatTestBar') &&
-        optNumber(data, 'airTestBar') &&
-        optInt(data, 'holdTimeSec') &&
-        data.hydroResult in ['PENDING', 'PASS', 'FAIL'] &&
-        optString(data, 'ndtStatus', 60) &&
-        data.finalResult in ['PENDING', 'PASS', 'FAIL'] &&
-        optString(data, 'mtcNo', 60) &&
-        optString(data, 'mtcDate', 32) &&
-        optString(data, 'packingNo', 60) &&
-        optString(data, 'dcNo', 60) &&
-        optString(data, 'invoiceNo', 60) &&
-        optString(data, 'inspectorName', 120) &&
+        data.get('serialMode', '') in ['', 'AUTO', 'CUSTOM', 'NONE'] &&
+        optString(data, 'soLineKey', 80) &&
         optString(data, 'remark', 500) &&
         isValidMemberUids(data.memberUids) &&
         reqString(data, 'createdBy', 2, 128) &&
@@ -1557,6 +1480,93 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidPresenceSession(data) {
+      return reqString(data, 'uid', 2, 128) &&
+        reqString(data, 'deviceId', 2, 64) &&
+        reqString(data, 'sessionId', 2, 64) &&
+        data.platform in ['web', 'android', 'desktop'] &&
+        data.status in ['online', 'offline'] &&
+        reqString(data, 'displayName', 1, 120) &&
+        reqString(data, 'role', 1, 32) &&
+        optString(data, 'appVersion', 40) &&
+        isValidTimestamp(data.lastSeen) &&
+        data.clientHeartbeatMs is int && data.clientHeartbeatMs >= 0 &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSystemCounter(data) {
+      return data.counterType in ['VALVE_SERIAL', 'DOC_SEQUENCE'] &&
+        reqString(data, 'prefix', 1, 24) &&
+        data.padLength is int && data.padLength >= 2 && data.padLength <= 8 &&
+        data.lastSeq is int && data.lastSeq >= 0 &&
+        optString(data, 'updatedByName', 120) &&
+        optString(data, 'overrideAuditReason', 300) &&
+        optString(data, 'lastReservedRange', 120) &&
+        isValidMemberUids(data.memberUids) &&
+        reqString(data, 'createdBy', 2, 128) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function memberDocAllowsCounterManage(m, actionChar) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk &&
+          permFlagMatches(perms, isGranular, 'Configuration', actionChar)
+        )
+      );
+    }
+
+    function memberDocAllowsCounterBump(m) {
+      let perms = m.get('permissions', {});
+      let isGranular = perms is map && perms.get('_granular', '') == '1';
+      let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
+      let r = m.role is string ? m.role.lower() : '';
+      return m.active == true && (
+        r == 'admin' || (
+          r in ['manager', 'staff', 'operator', 'qc'] && perms is map && modeOk && (
+            permMatchesAny(perms, isGranular, 'Packing & Dispatch', 'WM') ||
+            permMatchesAny(perms, isGranular, 'Production', 'WM') ||
+            permMatchesAny(perms, isGranular, 'Quality & NDT', 'WM')
+          )
+        )
+      );
+    }
+
+    function canSystemCounterCreate(workspaceId, data) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() && exists(path) && (
+          isWorkspaceOwner(workspaceId) ||
+          memberDocAllowsCounterManage(get(path).data, 'W') ||
+          (data.prefix == 'G26' && data.padLength == 4 && memberDocAllowsCounterBump(get(path).data))
+        )
+      );
+    }
+
+    function canSystemCounterUpdate(workspaceId, ex, inc) {
+      let path = memberDocPath(workspaceId);
+      return isBootstrappedAdmin() || (
+        isSignedIn() && exists(path) && (
+          isWorkspaceOwner(workspaceId) ||
+          memberDocAllowsCounterManage(get(path).data, 'M') ||
+          (
+            inc.prefix == ex.prefix &&
+            inc.padLength == ex.padLength &&
+            inc.lastSeq >= ex.lastSeq &&
+            memberDocAllowsCounterBump(get(path).data)
+          )
+        )
+      );
+    }
+
     function isProtectedOwnerMember(workspaceId, memberUid, memData) {
       let wsPath = /databases/$(database)/documents/workspaces/$(workspaceId);
       return (memData.email is string && memData.email.lower() == 'boomku3@gmail.com') ||
@@ -1739,16 +1749,9 @@ service cloud.firestore {
             (incoming().docType == 'INDENT' && incoming().get('partyName', '') == 'MRP AUTO INDENT' && canModuleAction(workspaceId, 'Production', 'W')));
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidPurchaseDoc(incoming()) &&
-          canPoUpdate(workspaceId, existing().docType, existing().get('refNo', ''), incoming().diff(existing()).affectedKeys()) &&
+          canPoUpdate(workspaceId, existing().docType, existing().get('refNo', ''), existing().status, incoming().status, incoming().diff(existing()).affectedKeys()) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          (isWorkspaceAdmin(workspaceId) ||
-            existing().status != 'COMPLETED' ||
-            (incoming().status in ['PARTIAL', 'APPROVED', 'PENDING'] && (
-              (existing().docType == 'PO' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['receiveQty', 'pendingQty', 'status', 'lineItemsText', 'updatedAt', 'updatedByName', 'memberUids'])) ||
-              (existing().docType == 'INDENT' && canModuleAction(workspaceId, 'Purchase', 'D'))
-            ))) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'refDate', 'indentRefNo', 'deliveryAddress', 'deliveryPincode', 'itemName', 'uom', 'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent', 'igstPercent', 'tcsPercent', 'tcsAmount', 'tdsPercent', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays', 'moq', 'quotNo', 'quotDate', 'feasible', 'quotRemark', 'termsText', 'status', 'lineItemsText', 'remark', 'createdByName', 'updatedByName', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Purchase', 'D');
       }
@@ -1760,7 +1763,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['txnType', 'docNo', 'txnDate', 'itemName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'allocationTarget', 'soNo', 'soLineKey', 'allocatedSerials', 'lineItemsText', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidStoreTxn(incoming()) &&
           canStoreTxnCreate(workspaceId, incoming().txnType);
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1768,7 +1771,7 @@ service cloud.firestore {
           canStoreTxnUpdate(workspaceId, existing().txnType, incoming().txnType) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate', 'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty', 'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'allocationTarget', 'soNo', 'soLineKey', 'allocatedSerials', 'lineItemsText', 'status', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Store', 'D');
       }
 
@@ -1779,14 +1782,14 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['prcNo', 'prcDate', 'targetDate', 'customerName', 'productName', 'valveCategory', 'currentStage', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'requiredMaterialsJson', 'processRouteJson', 'issuedQty', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'requiredMaterialsJson', 'processRouteJson', 'issuedQty', 'allocationTarget', 'soLineKey', 'allocatedSerials', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidPrc(incoming()) &&
           canModuleAction(workspaceId, 'Production', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           (existing().status != 'SHORT_CLOSED' || isWorkspaceAdmin(workspaceId)) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'requiredMaterialsJson', 'processRouteJson', 'issuedQty', 'memberUids', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName', 'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty', 'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue', 'requiredMaterialsJson', 'processRouteJson', 'issuedQty', 'allocationTarget', 'soLineKey', 'allocatedSerials', 'memberUids', 'updatedAt']) &&
           isValidPrc(incoming()) &&
           canPrcUpdate(workspaceId, incoming().diff(existing()).affectedKeys());
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Production', 'D');
@@ -1819,14 +1822,14 @@ service cloud.firestore {
           canModuleAction(workspaceId, 'Production', 'W') &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['challanNo', 'challanDate', 'vendorName', 'prcNo', 'productName', 'processName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'hsnCode', 'materialGrade', 'descriptionOfGoods', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter', 'transportName', 'vehicleNo', 'status', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'hsnCode', 'materialGrade', 'descriptionOfGoods', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter', 'transportName', 'vehicleNo', 'status', 'remark', 'allocationTarget', 'soNo', 'soLineKey', 'allocatedSerials', 'transferType', 'sourceChallanId', 'sourceChallanNo', 'fromVendorName', 'nextChallanId', 'nextChallanNo', 'expectedReturnDate', 'carriedMaterialValue', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidOutsourceChallan(incoming());
         allow update: if isSignedIn() && isValidId(docId) &&
           canModuleAction(workspaceId, 'Production', 'M') &&
           isValidOutsourceChallan(incoming()) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'hsnCode', 'materialGrade', 'descriptionOfGoods', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter', 'transportName', 'vehicleNo', 'status', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['challanNo', 'challanDate', 'deliveryDate', 'vendorName', 'prcNo', 'productName', 'processName', 'batchNo', 'hsnCode', 'materialGrade', 'descriptionOfGoods', 'challanQty', 'okQty', 'rejQty', 'wpReturnQty', 'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue', 'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter', 'transportName', 'vehicleNo', 'status', 'remark', 'allocationTarget', 'soNo', 'soLineKey', 'allocatedSerials', 'transferType', 'sourceChallanId', 'sourceChallanNo', 'fromVendorName', 'nextChallanId', 'nextChallanNo', 'expectedReturnDate', 'carriedMaterialValue', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Production', 'D');
       }
 
@@ -1837,7 +1840,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['reportNo', 'inspectionDate', 'productName', 'testCategory', 'testMethod', 'result', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied', 'allocatedSerials', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidQcRecord(incoming()) &&
           canQcRecordWrite(workspaceId, incoming().testCategory, 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1847,7 +1850,7 @@ service cloud.firestore {
           (
             (
               canQcRecordUpdate(workspaceId, incoming().testCategory, existing().get('qcModule', '')) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied', 'memberUids', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName', 'testCategory', 'testMethod', 'standardSpec', 'shellPressureBar', 'seatPressureBar', 'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty', 'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName', 'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision', 'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied', 'allocatedSerials', 'memberUids', 'updatedAt'])
             ) ||
             (
               existing().createdBy == request.auth.uid &&
@@ -1869,7 +1872,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['docType', 'docNo', 'docDate', 'customerName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['docType', 'docNo', 'docDate', 'revNo', 'customerName', 'customerGstin', 'currency', 'gstType', 'refNo', 'refDate', 'deliveryDate', 'sourceDocId', 'sourceDocNo', 'feasibleStatus', 'status', 'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'roundOffAmount', 'netAmount', 'termsAndConditions', 'approvedBy', 'approvedDate', 'createdByName', 'updatedByName', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['docType', 'docNo', 'docDate', 'revNo', 'customerName', 'customerGstin', 'currency', 'gstType', 'refNo', 'refDate', 'deliveryDate', 'sourceDocId', 'sourceDocNo', 'feasibleStatus', 'status', 'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'roundOffAmount', 'netAmount', 'termsAndConditions', 'approvedBy', 'approvedDate', 'createdByName', 'updatedByName', 'serialMode', 'serialSummary', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidSalesDoc(incoming()) &&
           canModuleAction(workspaceId, 'Packing & Dispatch', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1877,7 +1880,7 @@ service cloud.firestore {
           canSalesDocUpdate(workspaceId, existing().docType) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['docType', 'docNo', 'docDate', 'revNo', 'customerName', 'customerGstin', 'currency', 'gstType', 'refNo', 'refDate', 'deliveryDate', 'sourceDocId', 'sourceDocNo', 'feasibleStatus', 'status', 'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'roundOffAmount', 'netAmount', 'termsAndConditions', 'approvedBy', 'approvedDate', 'createdByName', 'updatedByName', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['docType', 'docNo', 'docDate', 'revNo', 'customerName', 'customerGstin', 'currency', 'gstType', 'refNo', 'refDate', 'deliveryDate', 'sourceDocId', 'sourceDocNo', 'feasibleStatus', 'status', 'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'roundOffAmount', 'netAmount', 'termsAndConditions', 'approvedBy', 'approvedDate', 'createdByName', 'updatedByName', 'serialMode', 'serialSummary', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Packing & Dispatch', 'D');
       }
 
@@ -1888,7 +1891,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['dispatchNo', 'dispatchDate', 'customerName', 'status', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName', 'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson', 'batchDetailsJson', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName', 'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson', 'batchDetailsJson', 'allocatedSerials', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidDispatch(incoming()) &&
           canModuleAction(workspaceId, 'Packing & Dispatch', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -1896,7 +1899,7 @@ service cloud.firestore {
           canModuleAction(workspaceId, 'Packing & Dispatch', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName', 'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson', 'batchDetailsJson', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo', 'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName', 'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName', 'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson', 'batchDetailsJson', 'allocatedSerials', 'photoProofDataUrl', 'photoCaption', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canModuleAction(workspaceId, 'Packing & Dispatch', 'D');
       }
 
@@ -2110,7 +2113,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(docId) &&
           incoming().createdBy == request.auth.uid &&
           incoming().keys().hasAll(['serialNo', 'prcNo', 'productName', 'hydroResult', 'finalResult', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['serialNo', 'prcNo', 'soNo', 'customerName', 'productName', 'valveType', 'sizeRating', 'materialGrade', 'bodyHeatNo', 'bonnetHeatNo', 'trimHeatNo', 'chemicalSpec', 'mechanicalSpec', 'shellTestBar', 'seatTestBar', 'airTestBar', 'holdTimeSec', 'hydroResult', 'ndtStatus', 'finalResult', 'mtcNo', 'mtcDate', 'packingNo', 'dcNo', 'invoiceNo', 'inspectorName', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['serialNo', 'prcNo', 'soNo', 'customerName', 'productName', 'valveType', 'sizeRating', 'materialGrade', 'bodyHeatNo', 'bonnetHeatNo', 'trimHeatNo', 'chemicalSpec', 'mechanicalSpec', 'shellTestBar', 'seatTestBar', 'airTestBar', 'holdTimeSec', 'hydroResult', 'ndtStatus', 'finalResult', 'mtcNo', 'mtcDate', 'packingNo', 'dcNo', 'invoiceNo', 'inspectorName', 'serialMode', 'soLineKey', 'remark', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
           isValidValveSerial(incoming()) &&
           canAnyModuleAction3(workspaceId, 'Quality & NDT', 'Production', 'Packing & Dispatch', 'W');
         allow update: if isSignedIn() && isValidId(docId) &&
@@ -2118,7 +2121,7 @@ service cloud.firestore {
           canAnyModuleAction3(workspaceId, 'Quality & NDT', 'Production', 'Packing & Dispatch', 'M') &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['serialNo', 'prcNo', 'soNo', 'customerName', 'productName', 'valveType', 'sizeRating', 'materialGrade', 'bodyHeatNo', 'bonnetHeatNo', 'trimHeatNo', 'chemicalSpec', 'mechanicalSpec', 'shellTestBar', 'seatTestBar', 'airTestBar', 'holdTimeSec', 'hydroResult', 'ndtStatus', 'finalResult', 'mtcNo', 'mtcDate', 'packingNo', 'dcNo', 'invoiceNo', 'inspectorName', 'remark', 'memberUids', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['serialNo', 'prcNo', 'soNo', 'customerName', 'productName', 'valveType', 'sizeRating', 'materialGrade', 'bodyHeatNo', 'bonnetHeatNo', 'trimHeatNo', 'chemicalSpec', 'mechanicalSpec', 'shellTestBar', 'seatTestBar', 'airTestBar', 'holdTimeSec', 'hydroResult', 'ndtStatus', 'finalResult', 'mtcNo', 'mtcDate', 'packingNo', 'dcNo', 'invoiceNo', 'inspectorName', 'serialMode', 'soLineKey', 'remark', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && canAnyModuleAction3(workspaceId, 'Quality & NDT', 'Production', 'Packing & Dispatch', 'D');
       }
 
@@ -2420,6 +2423,51 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['rollupScope', 'counts', 'sums', 'lastBackfillAt', 'memberUids', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(docId) && isWorkspaceAdmin(workspaceId);
+      }
+
+      // --- MULTI-DEVICE REAL-TIME PRESENCE SESSIONS ---
+      match /presence_sessions/{sessionDocId} {
+        allow get: if isSignedIn() && isValidId(sessionDocId) && isActiveMember(workspaceId);
+        allow list: if isSignedIn() && isActiveMember(workspaceId);
+        allow create: if isSignedIn() && isValidId(sessionDocId) &&
+          isActiveMember(workspaceId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().uid == request.auth.uid &&
+          incoming().keys().hasAll(['uid', 'deviceId', 'sessionId', 'platform', 'status', 'displayName', 'role', 'lastSeen', 'clientHeartbeatMs', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['uid', 'deviceId', 'sessionId', 'platform', 'status', 'displayName', 'role', 'appVersion', 'lastSeen', 'clientHeartbeatMs', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidPresenceSession(incoming());
+        allow update: if isSignedIn() && isValidId(sessionDocId) &&
+          isActiveMember(workspaceId) &&
+          existing().uid == request.auth.uid &&
+          incoming().uid == existing().uid &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().sessionId == existing().sessionId &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          isValidPresenceSession(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'status', 'displayName', 'role', 'appVersion', 'lastSeen', 'clientHeartbeatMs', 'memberUids', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(sessionDocId) &&
+          (existing().uid == request.auth.uid || isWorkspaceAdmin(workspaceId));
+      }
+
+      // --- ATOMIC SYSTEM COUNTERS (VALVE SERIAL NUMBERS & SEQUENCES) ---
+      match /system_counters/{counterId} {
+        allow get: if isSignedIn() && isValidId(counterId) && isActiveMember(workspaceId);
+        allow list: if isSignedIn() && isActiveMember(workspaceId);
+        allow create: if isSignedIn() && isValidId(counterId) &&
+          incoming().createdBy == request.auth.uid &&
+          incoming().keys().hasAll(['counterType', 'prefix', 'padLength', 'lastSeq', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['counterType', 'prefix', 'padLength', 'lastSeq', 'updatedByName', 'overrideAuditReason', 'lastReservedRange', 'memberUids', 'createdBy', 'createdAt', 'updatedAt']) &&
+          isValidSystemCounter(incoming()) &&
+          canSystemCounterCreate(workspaceId, incoming());
+        allow update: if isSignedIn() && isValidId(counterId) &&
+          isValidSystemCounter(incoming()) &&
+          incoming().counterType == existing().counterType &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['prefix', 'padLength', 'lastSeq', 'updatedByName', 'overrideAuditReason', 'lastReservedRange', 'memberUids', 'updatedAt']) &&
+          canSystemCounterUpdate(workspaceId, existing(), incoming());
+        allow delete: if isSignedIn() && isValidId(counterId) && isWorkspaceAdmin(workspaceId);
       }
     }
   }

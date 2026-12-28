@@ -225,16 +225,44 @@ object SmartAlertsEngine {
                 )
             }
 
-        // 10. Pending Outsource Challans
+        // 10. Pending / Overdue SLA Outsource Challans
+        val todayIso = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
         outsourceChallans.filter { it.status == "PENDING" && it.pendingQty > 0.0 }.forEach { vc ->
+            val overdue = V2vTransferEngine.isChallanOverdue(vc, todayIso)
             alerts += ErpSmartAlert(
                 id = "vc_${vc.id}",
-                title = "Pending Outsource: ${vc.challanNo}",
-                message = "${vc.vendorName} (${vc.processName}) — ${vc.pendingQty.toInt()} pcs pending return.",
+                title = if (overdue) "Overdue Vendor SLA: ${vc.challanNo}" else "Pending Outsource: ${vc.challanNo}",
+                message = "${vc.vendorName} (${vc.processName}) — ${vc.pendingQty.toInt()} pcs pending${if (overdue) ", due ${vc.expectedReturnDate.ifBlank { vc.deliveryDate }}" else " return"}.",
                 category = CAT_OUTSOURCE,
-                severity = AlertSeverity.WARNING,
+                severity = if (overdue) AlertSeverity.CRITICAL else AlertSeverity.WARNING,
                 targetDestination = ErpDestination.OUTSOURCE,
-                badgeCode = vc.challanNo
+                badgeCode = if (overdue) "SLA DUE" else vc.challanNo
+            )
+        }
+
+        // 10b. Sales Order FG + WIP Shortage Alerts ("SO Short by X pcs")
+        val fgStockByItem = mutableMapOf<String, Double>()
+        items.forEach { item ->
+            val k = item.itemName.trim().uppercase(Locale.US)
+            if (k.isNotEmpty()) {
+                fgStockByItem[k] = (fgStockByItem[k] ?: 0.0) + item.stockQty.coerceAtLeast(0.0)
+            }
+        }
+        OrderTracking360Engine.computeSalesOrderShortages(
+            salesDocs = salesDocs,
+            prcs = prcs,
+            dispatches = dispatches,
+            fgStockByItem = fgStockByItem
+        ).forEach { sh ->
+            val cleanKey = sh.itemName.replace(Regex("[^a-zA-Z0-9]"), "_")
+            alerts += ErpSmartAlert(
+                id = "so_short_${sh.soNo}_$cleanKey",
+                title = "SO Short by ${sh.shortageQty.toInt()} pcs: ${sh.soNo}",
+                message = "${sh.customerName} — ${sh.itemName} (Open ${sh.openOrderQty.toInt()}, FG ${sh.availableFgQty.toInt()}, WIP ${sh.inProductionWipQty.toInt()}).",
+                category = CAT_SALES_DISPATCH,
+                severity = AlertSeverity.CRITICAL,
+                targetDestination = ErpDestination.SALES,
+                badgeCode = "SHORT ${sh.shortageQty.toInt()}"
             )
         }
 

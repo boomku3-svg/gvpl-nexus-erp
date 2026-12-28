@@ -16,7 +16,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
+import { AdaptiveRowActions, DataGrid, Field, InlineFormError, Modal, SaveActionButton, SelectField, TextAreaField, type ColumnDef } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import {
   authenticGvplParties,
@@ -726,113 +726,109 @@ export const AccountMasterView: React.FC = () => {
           )
         }
         renderActions={(row) => (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              title="Contact Details"
-              onClick={() => {
-                setSubError(null);
-                setSubWarning(null);
-                setContactsParty(row);
-                setContactItems(parseExtraContacts(row.extraContacts));
-              }}
-              className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/25"
-            >
-              <Users className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="GST & Delivery Details"
-              onClick={() => {
-                setSubError(null);
-                setSubWarning(null);
-                setGstParty(row);
-                setGstBranches(parseGstBranches(row.gstDetails));
-              }}
-              className="p-1.5 rounded-full bg-slate-500/15 text-slate-700 dark:text-slate-300 hover:bg-slate-500/25"
-            >
-              <Receipt className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Party Settings (Unit Ledger Group, TDS & TCS)"
-              onClick={() => {
-                setSubError(null);
-                setSubWarning(null);
-                const resolved = resolvePartyTaxDefaults(row);
-                setPsLedgerGroup(resolved.ledgerGroup);
-                setPsTdsApplicable(resolved.tdsApplicable);
-                setPsTdsPercent(String(resolved.tdsPercent));
-                setPsTcsApplicable(resolved.tcsApplicable);
-                setPsTcsPercent(String(resolved.tcsPercent));
-                setSettingsParty(row);
-              }}
-              className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/25"
-            >
-              <Settings className="w-3.5 h-3.5" />
-            </button>
-            {row.partyType === 'VENDOR' && (
-              <button
-                type="button"
-                title="Vendor Jobwork Processes"
-                onClick={() => {
+          <AdaptiveRowActions
+            actions={[
+              {
+                id: 'contacts',
+                label: 'Contact Details',
+                icon: <Users className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/25',
+                onClick: () => {
+                  setSubError(null);
+                  setSubWarning(null);
+                  setContactsParty(row);
+                  setContactItems(parseExtraContacts(row.extraContacts));
+                },
+              },
+              {
+                id: 'gst-details',
+                label: 'GST & Delivery Details',
+                icon: <Receipt className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-slate-500/15 text-slate-700 dark:text-slate-300 hover:bg-slate-500/25',
+                onClick: () => {
+                  setSubError(null);
+                  setSubWarning(null);
+                  setGstParty(row);
+                  setGstBranches(parseGstBranches(row.gstDetails));
+                },
+              },
+              {
+                id: 'party-settings',
+                label: 'Party Settings (Unit Ledger Group, TDS & TCS)',
+                icon: <Settings className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/25',
+                onClick: () => {
+                  setSubError(null);
+                  setSubWarning(null);
+                  const resolved = resolvePartyTaxDefaults(row);
+                  setPsLedgerGroup(resolved.ledgerGroup);
+                  setPsTdsApplicable(resolved.tdsApplicable);
+                  setPsTdsPercent(String(resolved.tdsPercent));
+                  setPsTcsApplicable(resolved.tcsApplicable);
+                  setPsTcsPercent(String(resolved.tcsPercent));
+                  setSettingsParty(row);
+                },
+              },
+              {
+                id: 'vendor-processes',
+                label: 'Vendor Jobwork Processes',
+                icon: <Cog className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25',
+                hidden: row.partyType !== 'VENDOR',
+                onClick: () => {
                   setSubError(null);
                   setSubWarning(null);
                   setProcParty(row);
                   setProcItems(parseVendorProcesses(row.vendorProcesses));
-                }}
-                className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25"
-              >
-                <Cog className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {row.partyType === 'LEAD' && canEditAccount && (
-              <button
-                type="button"
-                title="Convert Lead to Customer"
-                onClick={() => setConfirmLead(row)}
-                className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25"
-              >
-                <ArrowRightLeft className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {canEditAccount && (
-              <button
-                type="button"
-                title={row.active === false ? 'Reactivate Account' : 'Mark Account Inactive'}
-                onClick={() => void handleTogglePartyActive(row)}
-                className={`p-1.5 rounded-full ${
+                },
+              },
+              {
+                id: 'convert-lead',
+                label: 'Convert Lead to Customer',
+                icon: <ArrowRightLeft className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25',
+                hidden: !(row.partyType === 'LEAD' && canEditAccount),
+                onClick: () => setConfirmLead(row),
+              },
+              {
+                id: 'toggle-active',
+                label: row.active === false ? 'Reactivate Account' : 'Mark Account Inactive',
+                icon: row.active === false ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: `p-1.5 rounded-full ${
                   row.active === false
                     ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/25'
                     : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25'
-                }`}
-              >
-                {row.active === false ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
-              </button>
-            )}
-            {canEditAccount && (
-              <button
-                type="button"
-                title="Edit Account"
-                onClick={() => openPartyForm(row)}
-                className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25"
-              >
-                <Edit2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-            {canDeleteAccount && (
-              <button
-                type="button"
-                title="Delete Account"
-                onClick={() => {
-                  void deleteRecord(FIRESTORE_COLLECTIONS.PARTIES, row.id, 'Account Master', row.companyName);
-                }}
-                className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500/25"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+                }`,
+                hidden: !canEditAccount,
+                onClick: () => void handleTogglePartyActive(row),
+              },
+              {
+                id: 'edit-party',
+                label: 'Edit Account',
+                icon: <Edit2 className="w-3.5 h-3.5" />,
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25',
+                hidden: !canEditAccount,
+                onClick: () => openPartyForm(row),
+              },
+              {
+                id: 'del-party',
+                label: 'Delete Account',
+                icon: <Trash2 className="w-3.5 h-3.5" />,
+                group: 'delete',
+                iconOnlyInline: true,
+                inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500/25',
+                hidden: !canDeleteAccount,
+                onClick: () => void deleteRecord(FIRESTORE_COLLECTIONS.PARTIES, row.id, 'Account Master', row.companyName),
+              },
+            ]}
+          />
         )}
       />
 

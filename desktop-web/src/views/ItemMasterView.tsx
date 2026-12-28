@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ClipboardCheck, Database, Edit2, Layers, ShoppingCart, Trash2, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { AdaptiveRowActions, DataGrid, Modal, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
 import { formatAuditStamp, parseBomLines, parseGroupNames } from '../lib/imageThumb';
 import { ItemConfigMasterModal, ItemInventoryModal, MachineActivityModal } from './ItemMasterModals';
@@ -573,75 +573,71 @@ export const ItemMasterView: React.FC = () => {
             );
           }}
           renderActions={(row) => (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                title="Where Used & Cross-Module Connections"
-                onClick={() => setPreviewItem(row)}
-                className="p-1.5 rounded-full bg-orange-500/15 text-orange-600 dark:text-orange-300"
-              >
-                <Layers className="w-3.5 h-3.5" />
-              </button>
-              {(itemSubSection === 'FINISH_GOODS' || itemSubSection === 'SEMI_FINISH') && (
-                <button
-                  type="button"
-                  title="6-Tab Engineering Workbench (Process, BOM, Packing, Rev, Inspection PDF)"
-                  onClick={() => setWorkbenchItem(row)}
-                  className="p-1.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300"
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {itemSubSection !== 'PRODUCT_GROUP' && canWritePurchase && (
-                <button
-                  type="button"
-                  title="Need to Buy — Raise Purchase Indent"
-                  onClick={() => requestPurchaseIndentForItem(row, undefined, 'Item Master')}
-                  className="p-1.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-300"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {itemSubSection !== 'PRODUCT_GROUP' && canModifyItem && (
-                <button
-                  type="button"
-                  title={isDiscontinuedItem(row.mfgStatus) ? 'Reactivate Item' : 'Mark Discontinued'}
-                  onClick={() => void handleToggleDiscontinued(row)}
-                  className={`px-2 py-1 rounded text-[10px] font-semibold border ${
+            <AdaptiveRowActions
+              actions={[
+                {
+                  id: 'where-used',
+                  label: 'Where Used & Cross-Module Connections',
+                  icon: <Layers className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-orange-500/15 text-orange-600 dark:text-orange-300',
+                  onClick: () => setPreviewItem(row),
+                },
+                {
+                  id: 'eng-workbench',
+                  label: '6-Tab Engineering Workbench (Process, BOM, Packing, Rev, Inspection PDF)',
+                  icon: <Wrench className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300',
+                  hidden: !(itemSubSection === 'FINISH_GOODS' || itemSubSection === 'SEMI_FINISH'),
+                  onClick: () => setWorkbenchItem(row),
+                },
+                {
+                  id: 'buy-indent',
+                  label: 'Need to Buy — Raise Purchase Indent',
+                  icon: <ShoppingCart className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-300',
+                  hidden: !(itemSubSection !== 'PRODUCT_GROUP' && canWritePurchase),
+                  onClick: () => requestPurchaseIndentForItem(row, undefined, 'Item Master'),
+                },
+                {
+                  id: 'toggle-discont',
+                  label: isDiscontinuedItem(row.mfgStatus) ? 'Reactivate Item' : 'Mark Discontinued',
+                  shortLabel: isDiscontinuedItem(row.mfgStatus) ? 'Reactivate' : 'Discontinue',
+                  inlineClassName: `px-2 py-1 rounded text-[10px] font-semibold border ${
                     isDiscontinuedItem(row.mfgStatus)
                       ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                       : 'border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)] hover:border-amber-500/50'
-                  }`}
-                >
-                  {isDiscontinuedItem(row.mfgStatus) ? 'Reactivate' : 'Discontinue'}
-                </button>
-              )}
-              {canModifyItem && (
-                <button
-                  type="button"
-                  title="Edit"
-                  onClick={() => {
+                  }`,
+                  hidden: !(itemSubSection !== 'PRODUCT_GROUP' && canModifyItem),
+                  onClick: () => void handleToggleDiscontinued(row),
+                },
+                {
+                  id: 'edit-item',
+                  label: `Edit ${row.itemName}`,
+                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+                  hidden: !canModifyItem,
+                  onClick: () => {
                     setEditingItem(row);
                     setItemModalOpen(true);
-                  }}
-                  className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {canDeleteItem && (
-                <button
-                  type="button"
-                  title="Delete"
-                  onClick={() => {
-                    void deleteRecord(FIRESTORE_COLLECTIONS.ITEMS, row.id, `Item Master (${activeDef.label})`, row.itemName);
-                  }}
-                  className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+                  },
+                },
+                {
+                  id: 'del-item',
+                  label: `Delete ${row.itemName}`,
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  group: 'delete',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300',
+                  hidden: !canDeleteItem,
+                  onClick: () =>
+                    void deleteRecord(FIRESTORE_COLLECTIONS.ITEMS, row.id, `Item Master (${activeDef.label})`, row.itemName),
+                },
+              ]}
+            />
           )}
         />
       ) : (
@@ -668,51 +664,52 @@ export const ItemMasterView: React.FC = () => {
             )
           }
           renderActions={(row) => (
-            <div className="flex items-center gap-1">
-              {itemSubSection === 'MACHINE' && row.expenseNames && (
-                <span
-                  title={`Processes: ${row.expenseNames}`}
-                  className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
-                >
-                  <ClipboardCheck className="w-3.5 h-3.5" />
-                </span>
-              )}
-              {itemSubSection === 'MACHINE' && canWriteMaintenance && (
-                <button
-                  type="button"
-                  title="Schedule Machine PM Activity"
-                  onClick={() => setPmMachine(row)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
-                >
-                  <Wrench className="w-3 h-3" /> Machine Activity
-                </button>
-              )}
-              {canModifyItem && (
-                <button
-                  type="button"
-                  title="Edit"
-                  onClick={() => {
+            <AdaptiveRowActions
+              inlineLeading={
+                itemSubSection === 'MACHINE' && row.expenseNames ? (
+                  <span
+                    title={`Processes: ${row.expenseNames}`}
+                    className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                  </span>
+                ) : undefined
+              }
+              actions={[
+                {
+                  id: 'machine-pm',
+                  label: 'Schedule Machine PM Activity',
+                  shortLabel: 'Machine Activity',
+                  icon: <Wrench className="w-3 h-3" />,
+                  inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25',
+                  hidden: !(itemSubSection === 'MACHINE' && canWriteMaintenance),
+                  onClick: () => setPmMachine(row),
+                },
+                {
+                  id: 'edit-cfg',
+                  label: `Edit ${row.name}`,
+                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+                  hidden: !canModifyItem,
+                  onClick: () => {
                     setEditingCfg(row);
                     setCfgModalOpen(true);
-                  }}
-                  className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {canDeleteItem && (
-                <button
-                  type="button"
-                  title="Delete"
-                  onClick={() => {
-                    void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, `Item Master (${activeDef.label})`, row.name);
-                  }}
-                  className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+                  },
+                },
+                {
+                  id: 'del-cfg',
+                  label: `Delete ${row.name}`,
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  group: 'delete',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300',
+                  hidden: !canDeleteItem,
+                  onClick: () =>
+                    void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, `Item Master (${activeDef.label})`, row.name),
+                },
+              ]}
+            />
           )}
         />
       )}

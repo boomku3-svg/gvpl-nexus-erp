@@ -58,12 +58,16 @@ import com.example.data.ErpConstants
 import com.example.data.GvplAccountCatalog
 import com.example.data.PartyRecord
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
@@ -976,30 +980,41 @@ private fun AccountMobileCard(
                     Text(subtitleLine, style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (canEdit) {
-                    CircularRowActionIcon(
-                        icon = GvplIcons.EditPen,
-                        contentDescription = "Edit ${party.companyName}",
-                        bgColor = t.warningInk,
-                        iconTint = Color.White,
-                        onClick = onEdit,
-                        visualSize = 34.dp,
-                        modifier = Modifier.testTag("card_edit_party_${party.id}")
-                    )
-                }
-                if (canDelete) {
-                    CircularRowActionIcon(
-                        icon = GvplIcons.TrashDelete,
-                        contentDescription = "Delete ${party.companyName}",
-                        bgColor = t.dangerInk,
-                        iconTint = Color.White,
-                        onClick = onDelete,
-                        visualSize = 34.dp,
-                        modifier = Modifier.testTag("card_delete_party_${party.id}")
-                    )
-                }
-            }
+            AdaptiveRowActions(
+                actions = buildList {
+                    if (canEdit) {
+                        add(
+                            ErpRowAction(
+                                id = "card_edit_party_${party.id}",
+                                label = "Edit ${party.companyName}",
+                                shortLabel = "Edit",
+                                icon = GvplIcons.EditPen,
+                                group = RowActionGroup.SAFE,
+                                tone = RowActionTone.WARNING,
+                                iconOnlyInline = true,
+                                testTag = "card_edit_party_${party.id}",
+                                onClick = onEdit
+                            )
+                        )
+                    }
+                    if (canDelete) {
+                        add(
+                            ErpRowAction(
+                                id = "card_delete_party_${party.id}",
+                                label = "Delete ${party.companyName}",
+                                shortLabel = "Delete",
+                                icon = GvplIcons.TrashDelete,
+                                group = RowActionGroup.DELETE,
+                                tone = RowActionTone.DANGER,
+                                iconOnlyInline = true,
+                                testTag = "card_delete_party_${party.id}",
+                                onClick = onDelete
+                            )
+                        )
+                    }
+                },
+                menuTag = "party_card_actions_${party.id}"
+            )
         }
 
         Spacer(Modifier.height(8.dp))

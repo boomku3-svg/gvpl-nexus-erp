@@ -44,15 +44,19 @@ import com.example.data.MachineDowntimeRecord
 import com.example.data.OperationsLogEngine
 import com.example.data.ShiftAttendanceRecord
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.KpiTile
 import com.example.ui.components.PcResponsiveTable
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SearchableOption
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
@@ -403,34 +407,42 @@ fun OperationsLogScreen(
                             if (rec.remark.isNotBlank()) KeyValueLine("Remark", rec.remark)
                             if (canModifyAtt || canDeleteAtt) {
                                 Spacer(Modifier.height(8.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (canModifyAtt) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                editingAtt = rec
-                                                showAttDialog = true
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("edit_attendance_${rec.id}"),
-                                            shape = RoundedCornerShape(6.dp)
-                                        ) {
-                                            Icon(GvplIcons.EditPen, contentDescription = "Edit attendance", modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.size(6.dp))
-                                            Text("Edit")
+                                AdaptiveRowActions(
+                                    actions = buildList {
+                                        if (canModifyAtt) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_att_${rec.id}",
+                                                    label = "Edit Attendance",
+                                                    shortLabel = "Edit",
+                                                    icon = GvplIcons.EditPen,
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    testTag = "edit_attendance_${rec.id}",
+                                                    onClick = {
+                                                        editingAtt = rec
+                                                        showAttDialog = true
+                                                    }
+                                                )
+                                            )
                                         }
-                                    }
-                                    if (canDeleteAtt) {
-                                        OutlinedButton(
-                                            onClick = { viewModel.deleteShiftAttendance(rec) },
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("delete_attendance_${rec.id}"),
-                                            shape = RoundedCornerShape(6.dp),
-                                            border = BorderStroke(1.dp, t.dangerBorder)
-                                        ) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete attendance", tint = t.dangerInk, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.size(6.dp))
-                                            Text("Delete", color = t.dangerInk)
+                                        if (canDeleteAtt) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_att_${rec.id}",
+                                                    label = "Delete Attendance",
+                                                    shortLabel = "Delete",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    tone = RowActionTone.DANGER,
+                                                    testTag = "delete_attendance_${rec.id}",
+                                                    onClick = { viewModel.deleteShiftAttendance(rec) }
+                                                )
+                                            )
                                         }
-                                    }
-                                }
+                                    },
+                                    menuTag = "att_actions_${rec.id}"
+                                )
                             }
                         }
                     }
@@ -602,49 +614,77 @@ fun OperationsLogScreen(
                             if (dt.actionTaken.isNotBlank()) KeyValueLine("Action Taken", dt.actionTaken)
                             if (canModifyDt || canDeleteDt) {
                                 Spacer(Modifier.height(8.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (canModifyDt && dt.status != "RESOLVED") {
-                                        OutlinedButton(
-                                            onClick = {
-                                                editingDt = dt
-                                                forceResolveDt = true
-                                                showDtDialog = true
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("resolve_downtime_${dt.id}"),
-                                            shape = RoundedCornerShape(6.dp),
-                                            border = BorderStroke(1.dp, t.successBorder)
-                                        ) {
-                                            Text("Resolve", color = t.successInk)
+                                AdaptiveRowActions(
+                                    actions = buildList {
+                                        if (canModifyDt && dt.status != "RESOLVED") {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "resolve_dt_${dt.id}",
+                                                    label = "Resolve Breakdown",
+                                                    shortLabel = "Resolve",
+                                                    icon = GvplIcons.Check,
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.SUCCESS,
+                                                    testTag = "resolve_downtime_${dt.id}",
+                                                    onClick = {
+                                                        editingDt = dt
+                                                        forceResolveDt = true
+                                                        showDtDialog = true
+                                                    }
+                                                )
+                                            )
                                         }
-                                    }
-                                    if (canModifyDt) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                editingDt = dt
-                                                forceResolveDt = false
-                                                showDtDialog = true
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("edit_downtime_${dt.id}"),
-                                            shape = RoundedCornerShape(6.dp)
-                                        ) {
-                                            Icon(GvplIcons.EditPen, contentDescription = "Edit breakdown", modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.size(6.dp))
-                                            Text("Edit")
+                                        if (canModifyDt && dt.status == "RESOLVED") {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "reverse_dt_${dt.id}",
+                                                    label = "Reverse Stage (Reopen Breakdown)",
+                                                    shortLabel = "Reverse Stage",
+                                                    icon = GvplIcons.RefreshSync,
+                                                    group = RowActionGroup.REVERSE,
+                                                    tone = RowActionTone.WARNING,
+                                                    testTag = "reverse_downtime_${dt.id}",
+                                                    onClick = {
+                                                        viewModel.reverseWorkflowRecord("machine_downtime", dt.id, dt.logNo.ifBlank { dt.machineName })
+                                                    }
+                                                )
+                                            )
                                         }
-                                    }
-                                    if (canDeleteDt) {
-                                        OutlinedButton(
-                                            onClick = { viewModel.deleteMachineDowntime(dt) },
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("delete_downtime_${dt.id}"),
-                                            shape = RoundedCornerShape(6.dp),
-                                            border = BorderStroke(1.dp, t.dangerBorder)
-                                        ) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete breakdown", tint = t.dangerInk, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.size(6.dp))
-                                            Text("Delete", color = t.dangerInk)
+                                        if (canModifyDt) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_dt_${dt.id}",
+                                                    label = "Edit Breakdown",
+                                                    shortLabel = "Edit",
+                                                    icon = GvplIcons.EditPen,
+                                                    group = RowActionGroup.SAFE,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    testTag = "edit_downtime_${dt.id}",
+                                                    onClick = {
+                                                        editingDt = dt
+                                                        forceResolveDt = false
+                                                        showDtDialog = true
+                                                    }
+                                                )
+                                            )
                                         }
-                                    }
-                                }
+                                        if (canDeleteDt) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_dt_${dt.id}",
+                                                    label = "Delete Breakdown",
+                                                    shortLabel = "Delete",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    tone = RowActionTone.DANGER,
+                                                    testTag = "delete_downtime_${dt.id}",
+                                                    onClick = { viewModel.deleteMachineDowntime(dt) }
+                                                )
+                                            )
+                                        }
+                                    },
+                                    menuTag = "dt_actions_${dt.id}"
+                                )
                             }
                         }
                     }

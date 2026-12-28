@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
+  AdaptiveRowActions,
   DataGrid,
   Field,
   InlineFormError,
@@ -79,6 +80,7 @@ export const OperationsLogView: React.FC = () => {
     canDeleteModule,
     saveRecord,
     deleteRecord,
+    reverseWorkflowRecord,
     setDestination,
     navigateToMasterCreator,
     notify,
@@ -740,37 +742,38 @@ export const OperationsLogView: React.FC = () => {
             renderActions={
               canModifyAtt || canDeleteAtt
                 ? (row) => (
-                    <div className="inline-flex items-center gap-1">
-                      {canModifyAtt && (
-                        <button
-                          type="button"
-                          onClick={() => openAttModal(row)}
-                          className="p-1.5 rounded border border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)]"
-                          title="Edit Attendance"
-                          aria-label={`Edit attendance for ${row.employeeName}`}
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {canDeleteAtt && (
-                        <button
-                          type="button"
-                          onClick={() =>
+                    <AdaptiveRowActions
+                      align="right"
+                      actions={[
+                        {
+                          id: 'att-edit',
+                          label: `Edit attendance for ${row.employeeName}`,
+                          shortLabel: 'Edit',
+                          icon: <Edit3 className="w-3.5 h-3.5" />,
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded border border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)]',
+                          hidden: !canModifyAtt,
+                          onClick: () => openAttModal(row),
+                        },
+                        {
+                          id: 'att-del',
+                          label: `Delete attendance for ${row.employeeName}`,
+                          shortLabel: 'Delete',
+                          icon: <Trash2 className="w-3.5 h-3.5" />,
+                          group: 'delete',
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                          hidden: !canDeleteAtt,
+                          onClick: () =>
                             void deleteRecord(
                               FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE,
                               row.id,
                               'Shift Attendance',
                               `${row.employeeName} (${row.attendanceDate})`
-                            )
-                          }
-                          className="p-1.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                          title="Delete Attendance"
-                          aria-label={`Delete attendance for ${row.employeeName}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
+                            ),
+                        },
+                      ]}
+                    />
                   )
                 : undefined
             }
@@ -834,47 +837,63 @@ export const OperationsLogView: React.FC = () => {
             renderActions={
               canModifyDt || canDeleteDt
                 ? (row) => (
-                    <div className="inline-flex items-center gap-1">
-                      {canModifyDt && row.status !== 'RESOLVED' && (
-                        <button
-                          type="button"
-                          onClick={() => openDtModal(row, true)}
-                          className="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700"
-                          title="Resolve Breakdown"
-                        >
-                          Resolve
-                        </button>
-                      )}
-                      {canModifyDt && (
-                        <button
-                          type="button"
-                          onClick={() => openDtModal(row, false)}
-                          className="p-1.5 rounded border border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)]"
-                          title="Edit Breakdown"
-                          aria-label={`Edit breakdown ${row.logNo}`}
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {canDeleteDt && (
-                        <button
-                          type="button"
-                          onClick={() =>
+                    <AdaptiveRowActions
+                      align="right"
+                      actions={[
+                        {
+                          id: 'dt-resolve',
+                          label: 'Resolve Breakdown',
+                          shortLabel: 'Resolve',
+                          tone: 'success',
+                          inlineClassName: 'px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700',
+                          hidden: !(canModifyDt && row.status !== 'RESOLVED'),
+                          onClick: () => openDtModal(row, true),
+                        },
+                        {
+                          id: 'dt-reverse',
+                          label: 'Reverse Stage (Reopen Breakdown)',
+                          shortLabel: 'Reverse Stage',
+                          icon: <RotateCcw className="w-3.5 h-3.5" />,
+                          group: 'reverse',
+                          tone: 'warning',
+                          hidden: !(canModifyDt && row.status === 'RESOLVED'),
+                          onClick: () =>
+                            void reverseWorkflowRecord(
+                              FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
+                              row.id,
+                              'Maintenance',
+                              row.logNo || row.machineName
+                            ),
+                        },
+                        {
+                          id: 'dt-edit',
+                          label: `Edit breakdown ${row.logNo}`,
+                          shortLabel: 'Edit',
+                          icon: <Edit3 className="w-3.5 h-3.5" />,
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded border border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)] hover:text-[var(--gvpl-accent)]',
+                          hidden: !canModifyDt,
+                          onClick: () => openDtModal(row, false),
+                        },
+                        {
+                          id: 'dt-del',
+                          label: `Delete breakdown ${row.logNo}`,
+                          shortLabel: 'Delete',
+                          icon: <Trash2 className="w-3.5 h-3.5" />,
+                          group: 'delete',
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                          hidden: !canDeleteDt,
+                          onClick: () =>
                             void deleteRecord(
                               FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME,
                               row.id,
                               'Maintenance',
                               row.logNo || row.machineName
-                            )
-                          }
-                          className="p-1.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                          title="Delete Breakdown"
-                          aria-label={`Delete breakdown ${row.logNo}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
+                            ),
+                        },
+                      ]}
+                    />
                   )
                 : undefined
             }

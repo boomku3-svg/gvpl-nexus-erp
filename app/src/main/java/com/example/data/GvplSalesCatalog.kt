@@ -31,7 +31,9 @@ data class SalesLineItem(
     val remark: String = "",
     val feasibilityStatus: String = "PENDING", // PENDING | FEASIBLE | NOT_FEASIBLE
     val estLeadTimeDays: Double = 0.0,
-    val feasibilityNote: String = ""
+    val feasibilityNote: String = "",
+    val serialMode: String = "NONE", // AUTO | CUSTOM | NONE
+    val customSerials: String = ""
 ) {
     val taxableAmount: Double
         get() {
@@ -146,7 +148,11 @@ object GvplSalesCatalog {
                                 .trim().uppercase(Locale.US)
                                 .takeIf { it in setOf("PENDING", "FEASIBLE", "NOT_FEASIBLE") } ?: "PENDING",
                             estLeadTimeDays = o.optDouble("estLeadTimeDays", 0.0).takeIf { !it.isNaN() && it.isFinite() && it >= 0.0 } ?: 0.0,
-                            feasibilityNote = o.optString("feasibilityNote", "")
+                            feasibilityNote = o.optString("feasibilityNote", ""),
+                            serialMode = o.optString("serialMode", "NONE")
+                                .trim().uppercase(Locale.US)
+                                .takeIf { it in setOf("AUTO", "CUSTOM", "NONE") } ?: "NONE",
+                            customSerials = o.optString("customSerials", "")
                         )
                     )
                 }
@@ -181,6 +187,8 @@ object GvplSalesCatalog {
                     put("feasibilityStatus", l.feasibilityStatus.trim().ifBlank { "PENDING" }.uppercase(Locale.US))
                     put("estLeadTimeDays", if (l.estLeadTimeDays.isFinite() && l.estLeadTimeDays >= 0.0) l.estLeadTimeDays else 0.0)
                     put("feasibilityNote", l.feasibilityNote.trim())
+                    put("serialMode", ValveSerialCounterEngine.normalizeSerialMode(l.serialMode))
+                    put("customSerials", l.customSerials.trim())
                 }
             )
         }

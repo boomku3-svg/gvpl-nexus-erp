@@ -19,6 +19,7 @@ export interface WebAppSettings {
   showCompactNumbers: boolean;
   showCurrencyDecimals: boolean;
   enableAnimations: boolean;
+  compactActionMenu: boolean;
 
   // Updates
   githubRepoOwner: string;
@@ -85,6 +86,7 @@ export const DEFAULT_WEB_APP_SETTINGS: WebAppSettings = {
   showCompactNumbers: true,
   showCurrencyDecimals: true,
   enableAnimations: true,
+  compactActionMenu: false,
 
   githubRepoOwner: DEFAULT_GITHUB_OWNER,
   githubRepoName: DEFAULT_GITHUB_REPO,
@@ -485,6 +487,7 @@ export function resetWebSettingsCategory(
         showCompactNumbers: d.showCompactNumbers,
         showCurrencyDecimals: d.showCurrencyDecimals,
         enableAnimations: d.enableAnimations,
+        compactActionMenu: d.compactActionMenu,
       };
     case 'UPDATES':
       return {

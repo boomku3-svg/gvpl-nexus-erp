@@ -28,7 +28,7 @@ import {
 } from '../lib/accountsGstValidation';
 import { formatDmy } from '../lib/enterpriseEngines';
 import { printGstTaxInvoiceWeb } from '../lib/thermalLabelsAndMtcPrint';
-import { Modal } from '../components/UiPrimitives';
+import { AdaptiveRowActions, Modal } from '../components/UiPrimitives';
 
 function todayIso(): string {
   const d = new Date();
@@ -580,37 +580,58 @@ export const PdcBankReconTab: React.FC<{ search: string; caps?: AccountsGstCapab
                       {rec.status}
                     </span>
                   </td>
-                  <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
-                    {!isCleared && !isBounced && (caps.canModify || caps.isAdmin) && (
-                      <>
-                        <button
-                          onClick={() => void handleClearClick(rec)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-semibold"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Clear
-                        </button>
-                        <button
-                          onClick={() => void saveRecord(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, rec.id, { ...rec, status: 'BOUNCED' }, 'Banking & PDC', rec.docNo)}
-                          className="px-2 py-1 rounded bg-rose-50 text-rose-700 font-semibold"
-                        >
-                          Bounced
-                        </button>
-                      </>
-                    )}
-                    {canEdit && (
-                      <button
-                        onClick={() => openEdit(rec)}
-                        title={isBounced ? 'Admin Reopen Bounced Cheque' : 'Edit Entry'}
-                        className="p-1.5 rounded bg-blue-50 text-blue-700"
-                      >
-                        {isBounced ? <RotateCcw className="w-3.5 h-3.5 inline" /> : <Pencil className="w-3.5 h-3.5 inline" />}
-                      </button>
-                    )}
-                    {(isBounced ? caps.isAdmin : caps.canDelete || caps.isAdmin) && (
-                      <button onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, rec.id, 'Banking & PDC', rec.docNo)} className="p-1.5 rounded bg-rose-50 text-rose-600">
-                        <Trash2 className="w-3.5 h-3.5 inline" />
-                      </button>
-                    )}
+                  <td className="p-2.5 text-right whitespace-nowrap">
+                    <AdaptiveRowActions
+                      align="right"
+                      actions={[
+                        {
+                          id: 'pdc-clear',
+                          label: 'Mark Cheque Cleared',
+                          shortLabel: 'Clear',
+                          icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                          tone: 'success',
+                          inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-semibold',
+                          hidden: isCleared || isBounced || !(caps.canModify || caps.isAdmin),
+                          onClick: () => void handleClearClick(rec),
+                        },
+                        {
+                          id: 'pdc-bounce',
+                          label: 'Mark Cheque Bounced',
+                          shortLabel: 'Bounced',
+                          tone: 'danger',
+                          inlineClassName: 'px-2 py-1 rounded bg-rose-50 text-rose-700 font-semibold',
+                          hidden: isCleared || isBounced || !(caps.canModify || caps.isAdmin),
+                          onClick: () =>
+                            void saveRecord(
+                              FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS,
+                              rec.id,
+                              { ...rec, status: 'BOUNCED' },
+                              'Banking & PDC',
+                              rec.docNo
+                            ),
+                        },
+                        {
+                          id: 'pdc-edit',
+                          label: isBounced ? 'Admin Reopen Bounced Cheque' : 'Edit Entry',
+                          icon: isBounced ? <RotateCcw className="w-3.5 h-3.5 inline" /> : <Pencil className="w-3.5 h-3.5 inline" />,
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded bg-blue-50 text-blue-700',
+                          hidden: !canEdit,
+                          onClick: () => openEdit(rec),
+                        },
+                        {
+                          id: 'pdc-del',
+                          label: 'Delete PDC Entry',
+                          icon: <Trash2 className="w-3.5 h-3.5 inline" />,
+                          group: 'delete',
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded bg-rose-50 text-rose-600',
+                          hidden: !(isBounced ? caps.isAdmin : caps.canDelete || caps.isAdmin),
+                          onClick: () =>
+                            void deleteRecord(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, rec.id, 'Banking & PDC', rec.docNo),
+                        },
+                      ]}
+                    />
                   </td>
                 </tr>
               );
@@ -969,31 +990,47 @@ export const TdsTcsTab: React.FC<{ search: string; caps?: AccountsGstCapabilitie
                     </span>
                     <div className="text-[10px] text-slate-500">{r.challanNo || 'Challan pending'}</div>
                   </td>
-                  <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
-                    {!isFiled && (caps.canModify || caps.isAdmin) && (
-                      <button
-                        onClick={() => {
-                          setDepositTarget(r);
-                          setDepositChallanNo('');
-                          setDepositDate(todayIso());
-                          setDepositError('');
-                        }}
-                        title="Deposit / File Challan"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-semibold"
-                      >
-                        <FileCheck2 className="w-3.5 h-3.5" /> Challan
-                      </button>
-                    )}
-                    {canEdit && (
-                      <button onClick={() => openEdit(r)} title={isFiled ? 'Admin Override Edit' : 'Edit Entry'} className="p-1.5 rounded bg-blue-50 text-blue-700">
-                        <Pencil className="w-3.5 h-3.5 inline" />
-                      </button>
-                    )}
-                    {(isFiled ? caps.isAdmin : caps.canDelete || caps.isAdmin) && (
-                      <button onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, r.id, 'TDS Register', r.docNo)} className="p-1.5 rounded bg-rose-50 text-rose-600">
-                        <Trash2 className="w-3.5 h-3.5 inline" />
-                      </button>
-                    )}
+                  <td className="p-2.5 text-right whitespace-nowrap">
+                    <AdaptiveRowActions
+                      align="right"
+                      actions={[
+                        {
+                          id: 'tds-challan',
+                          label: 'Deposit / File Challan',
+                          shortLabel: 'Challan',
+                          icon: <FileCheck2 className="w-3.5 h-3.5" />,
+                          tone: 'success',
+                          inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 text-emerald-700 font-semibold',
+                          hidden: isFiled || !(caps.canModify || caps.isAdmin),
+                          onClick: () => {
+                            setDepositTarget(r);
+                            setDepositChallanNo('');
+                            setDepositDate(todayIso());
+                            setDepositError('');
+                          },
+                        },
+                        {
+                          id: 'tds-edit',
+                          label: isFiled ? 'Admin Override Edit' : 'Edit Entry',
+                          icon: <Pencil className="w-3.5 h-3.5 inline" />,
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded bg-blue-50 text-blue-700',
+                          hidden: !canEdit,
+                          onClick: () => openEdit(r),
+                        },
+                        {
+                          id: 'tds-del',
+                          label: 'Delete TDS Entry',
+                          icon: <Trash2 className="w-3.5 h-3.5 inline" />,
+                          group: 'delete',
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded bg-rose-50 text-rose-600',
+                          hidden: !(isFiled ? caps.isAdmin : caps.canDelete || caps.isAdmin),
+                          onClick: () =>
+                            void deleteRecord(FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS, r.id, 'TDS Register', r.docNo),
+                        },
+                      ]}
+                    />
                   </td>
                 </tr>
               );

@@ -158,11 +158,13 @@ import com.example.ui.screens.PurchaseScreen
 import com.example.ui.screens.QrScannerDialog
 import com.example.ui.screens.QualityNdtScreen
 import com.example.ui.screens.ReportHubScreen
+import com.example.ui.screens.CompletedArchiveScreen
 import com.example.ui.screens.SalesSuiteScreen
 import com.example.ui.screens.SmartAlertsScreen
 import com.example.ui.screens.StoreScreen
 import com.example.ui.screens.TeamChatScreen
 import com.example.ui.screens.UserMasterScreen
+import com.example.ui.theme.LocalCompactActionMenu
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.LocalShowSampleAndDefaultLoaders
 import com.example.updater.ApkInstallResult
@@ -463,9 +465,11 @@ fun ErpRootApp(
                         onLockNow = { isPinUnlocked = false },
                         onSignOut = {
                             viewModel.clearPendingDeletes()
-                            viewModel.setOnlinePresence(false)
-                            signOutFromErp(context, credentialManager, scope) {
-                                currentUserUid = null
+                            scope.launch {
+                                viewModel.flushOfflinePresenceForSignOut()
+                                signOutFromErp(context, credentialManager, scope) {
+                                    currentUserUid = null
+                                }
                             }
                         }
                     )
@@ -724,6 +728,7 @@ private fun AdaptiveErpShell(
     val sanitizedDocWarningCount by viewModel.sanitizedDocWarningCount.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
+    val onlineUsers by viewModel.onlineUsers.collectAsStateWithLifecycle()
     val unreadChatCount by viewModel.unreadChatCount.collectAsStateWithLifecycle()
     val availableFinancialYears by viewModel.availableFinancialYears.collectAsStateWithLifecycle()
     val selectedFinancialYear by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
@@ -744,9 +749,7 @@ private fun AdaptiveErpShell(
     val copilotGenerating by viewModel.screenCopilotGenerating.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val onlineStaffCount = remember(members) {
-        members.count { it.active && it.role != "pending" && it.online }
-    }
+    val onlineStaffCount = onlineUsers.size
     val pendingApprovalCount = remember(members) {
         members.count { !it.active || it.role == "pending" }
     }
@@ -780,6 +783,7 @@ private fun AdaptiveErpShell(
                     viewModel.setOnlinePresence(true)
                     viewModel.triggerResumeServerSync()
                 }
+                Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> viewModel.setOnlinePresence(false)
                 else -> {}
             }
@@ -854,7 +858,8 @@ private fun AdaptiveErpShell(
     }
 
     CompositionLocalProvider(
-        LocalShowSampleAndDefaultLoaders provides appSettings.showSampleAndDefaultLoaders
+        LocalShowSampleAndDefaultLoaders provides appSettings.showSampleAndDefaultLoaders,
+        LocalCompactActionMenu provides appSettings.compactActionMenu
     ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideViewport = maxWidth >= 840.dp
@@ -1796,6 +1801,7 @@ private fun AdaptiveErpShell(
                             ErpDestination.NPD -> NpdScreen(viewModel)
                             ErpDestination.PACKING_DISPATCH -> PackingDispatchScreen(viewModel)
                             ErpDestination.REPORTS -> ReportHubScreen(viewModel)
+                            ErpDestination.COMPLETED_ARCHIVE -> CompletedArchiveScreen(viewModel)
                             ErpDestination.OPERATIONS_LOG -> OperationsLogScreen(
                                 viewModel = viewModel,
                                 appSettings = appSettings,
@@ -2236,7 +2242,11 @@ private fun AdaptiveErpShell(
         LinkedRecordsBlockerDialog(
             state = activeBlocker,
             isAdmin = session.isAdmin,
-            onForceDelete = if (session.isAdmin) ({ viewModel.forceDeleteBlockedRecord() }) else null,
+            onForceDelete = if (session.isAdmin && !activeBlocker.mode.equals("REVERSE", ignoreCase = true)) {
+                ({ viewModel.forceDeleteBlockedRecord() })
+            } else {
+                null
+            },
             onJumpToRecord = { link ->
                 viewModel.dismissDeleteBlocker()
                 viewModel.navigateTo(link.targetDestination, link.targetSubSection)
@@ -2663,6 +2673,7 @@ private fun iconForDestination(dest: ErpDestination): ImageVector = when (dest) 
     ErpDestination.NPD -> GvplIcons.NpdSpark
     ErpDestination.PACKING_DISPATCH -> GvplIcons.PackingDispatch
     ErpDestination.REPORTS -> GvplIcons.ReportChart
+    ErpDestination.COMPLETED_ARCHIVE -> GvplIcons.AuditHistory
     ErpDestination.OPERATIONS_LOG -> GvplIcons.AttendanceLog
     ErpDestination.ENGINEERING_TOOLS -> GvplIcons.CalculatorTools
     ErpDestination.AI_SETTINGS -> GvplIcons.AiAssistant

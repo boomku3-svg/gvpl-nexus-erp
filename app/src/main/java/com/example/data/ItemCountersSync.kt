@@ -158,9 +158,11 @@ object ItemCountersSync {
         // 4. Open Sales Order Demand minus Delivery Challans -> demandQty
         val dispatchedBySoItem = mutableMapOf<String, Double>()
         dispatchRecords.forEach { dc ->
+            val dcSt = dc.status.uppercase()
             if (GvplSalesCatalog.effectiveDispatchType(dc) != "DELIVERY_CHALLAN" ||
                 dc.soNo.isBlank() ||
-                dc.status.equals("CANCELLED", ignoreCase = true)
+                dcSt == "CANCELLED" ||
+                dcSt == "PACKING"
             ) return@forEach
 
             val soKey = norm(dc.soNo)
@@ -281,7 +283,10 @@ object ItemCountersSync {
                             }
                         }
                         "RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN" -> {
-                            add(ln.itemName, -(ln.qty - retHere).coerceAtLeast(0.0))
+                            val stUp = txn.status.uppercase()
+                            if (stUp !in setOf("PENDING", "PENDING_APPROVAL", "REJECTED", "CANCELLED", "REVERSED")) {
+                                add(ln.itemName, -(ln.qty - retHere).coerceAtLeast(0.0))
+                            }
                         }
                         "MANUAL_REJECTION" -> add(ln.itemName, -ln.qty)
                         "STOCK_VERIFICATION" -> {
@@ -302,7 +307,10 @@ object ItemCountersSync {
                         }
                     }
                     "RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN" -> {
-                        add(txn.itemName, -(txn.qty - txn.returnQty).coerceAtLeast(0.0))
+                        val stUp = txn.status.uppercase()
+                        if (stUp !in setOf("PENDING", "PENDING_APPROVAL", "REJECTED", "CANCELLED", "REVERSED")) {
+                            add(txn.itemName, -(txn.qty - txn.returnQty).coerceAtLeast(0.0))
+                        }
                     }
                     "MANUAL_REJECTION" -> add(txn.itemName, -txn.qty)
                     "STOCK_VERIFICATION" -> {
@@ -325,8 +333,10 @@ object ItemCountersSync {
         }
 
         dispatchRecords.forEach { dc ->
+            val dcSt = dc.status.uppercase()
             if (GvplSalesCatalog.effectiveDispatchType(dc) != "DELIVERY_CHALLAN" ||
-                dc.status.equals("CANCELLED", ignoreCase = true)
+                dcSt == "CANCELLED" ||
+                dcSt == "PACKING"
             ) return@forEach
             val lines = GvplSalesCatalog.parseSalesLines(dc.itemsJson)
             if (lines.isNotEmpty()) {
@@ -349,9 +359,11 @@ object ItemCountersSync {
         val dispatchedTotalBySo = mutableMapOf<String, Double>()
 
         dispatchRecords.forEach { dc ->
+            val dcSt = dc.status.uppercase()
             if (GvplSalesCatalog.effectiveDispatchType(dc) != "DELIVERY_CHALLAN" ||
                 dc.soNo.isBlank() ||
-                dc.status.equals("CANCELLED", ignoreCase = true)
+                dcSt == "CANCELLED" ||
+                dcSt == "PACKING"
             ) return@forEach
 
             val soKey = norm(dc.soNo)

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Award, CheckCircle2, Edit2, FileCheck2, Plus, Printer, ShieldCheck, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { DriveAttachmentControl, DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
-import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
+import { AdaptiveRowActions, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { TpiWitnessHoldPointsPanel } from '../components/ValveLifecyclePanels';
 import { exportToCsv } from '../lib/csv';
@@ -454,49 +454,50 @@ export const QualityCompliancePhase4Tab: React.FC<{ mode: QaMode }> = ({ mode })
                       </div>
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        {mode === 'TPI_INSPECTION' && (
-                          <button
-                            type="button"
-                            onClick={() => printInspectionCallLetterWeb(companyInfo, rec)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent-soft)]"
-                            title="Print Inspection Call Letter"
-                          >
-                            <Printer className="w-3 h-3" /> Call Letter
-                          </button>
-                        )}
-                        {rbac.canModifyQuality && mode === 'TPI_INSPECTION' && rec.status !== 'RELEASED' && (
-                          <button
-                            type="button"
-                            onClick={() => void handleMarkTpiReleased(rec)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                          >
-                            <CheckCircle2 className="w-3 h-3" /> Release
-                          </button>
-                        )}
-                        {rbac.canModifyQuality && (
-                          <button
-                            type="button"
-                            onClick={() => openModal(rec)}
-                            className="p-1.5 rounded bg-[var(--gvpl-header)] text-[var(--gvpl-text)]"
-                            title="Edit"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void deleteRecord(FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, rec.id, 'QA Compliance', rec.docNo)
-                            }
-                            className="p-1.5 rounded bg-rose-500/15 text-rose-600"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                      <AdaptiveRowActions
+                        align="right"
+                        actions={[
+                          {
+                            id: 'call-letter',
+                            label: 'Print Inspection Call Letter',
+                            shortLabel: 'Call Letter',
+                            icon: <Printer className="w-3 h-3" />,
+                            inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] hover:bg-[var(--gvpl-accent-soft)]',
+                            hidden: mode !== 'TPI_INSPECTION',
+                            onClick: () => printInspectionCallLetterWeb(companyInfo, rec),
+                          },
+                          {
+                            id: 'tpi-release',
+                            label: 'Mark TPI Released',
+                            shortLabel: 'Release',
+                            icon: <CheckCircle2 className="w-3 h-3" />,
+                            tone: 'success',
+                            inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white',
+                            hidden: !(rbac.canModifyQuality && mode === 'TPI_INSPECTION' && rec.status !== 'RELEASED'),
+                            onClick: () => void handleMarkTpiReleased(rec),
+                          },
+                          {
+                            id: 'edit-qa',
+                            label: 'Edit Record',
+                            icon: <Edit2 className="w-3.5 h-3.5" />,
+                            iconOnlyInline: true,
+                            inlineClassName: 'p-1.5 rounded bg-[var(--gvpl-header)] text-[var(--gvpl-text)]',
+                            hidden: !rbac.canModifyQuality,
+                            onClick: () => openModal(rec),
+                          },
+                          {
+                            id: 'del-qa',
+                            label: 'Delete Record',
+                            icon: <Trash2 className="w-3.5 h-3.5" />,
+                            group: 'delete',
+                            iconOnlyInline: true,
+                            inlineClassName: 'p-1.5 rounded bg-rose-500/15 text-rose-600',
+                            hidden: !canDelete,
+                            onClick: () =>
+                              void deleteRecord(FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS, rec.id, 'QA Compliance', rec.docNo),
+                          },
+                        ]}
+                      />
                     </td>
                   </tr>
                 );

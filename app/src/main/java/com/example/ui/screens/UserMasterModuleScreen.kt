@@ -47,12 +47,16 @@ import com.example.data.UserMasterSection
 import com.example.data.UserValidation
 import com.example.data.WorkspaceMember
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -129,12 +133,17 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
         }
     }
 
+    val onlineUsers by viewModel.onlineUsers.collectAsStateWithLifecycle()
+    val onlineByUid = remember(onlineUsers) { onlineUsers.associateBy { it.uid } }
     val activeEmployees = remember(employees) { employees.filter { it.active } }
     val inactiveEmployees = remember(employees) { employees.filter { !it.active } }
     val pendingMembers = remember(members) { members.filter { !it.active || it.role == "pending" } }
-    val activeMembers = remember(members) {
+    val activeMembers = remember(members, onlineByUid) {
         members.filter { it.active && it.role != "pending" }
-            .sortedWith(compareByDescending<WorkspaceMember> { it.online }.thenBy { it.displayName.lowercase() })
+            .sortedWith(
+                compareByDescending<WorkspaceMember> { it.uid in onlineByUid }
+                    .thenBy { it.displayName.lowercase() }
+            )
     }
 
     val employeeMetaById = remember(employees, members) {
@@ -416,7 +425,7 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 StatusBadge("APPROVAL REQUESTED", BadgeTone.WARNING)
                                 if (preAssignedAdmin) StatusBadge("PRE-ASSIGNED ADMIN", BadgeTone.INFO)
-                                if (m.online) StatusBadge("ONLINE", BadgeTone.SUCCESS)
+                                if (m.uid in onlineByUid) StatusBadge("ONLINE", BadgeTone.SUCCESS)
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(m.displayName.ifBlank { m.email }, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
@@ -470,7 +479,13 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        StatusBadge(if (m.online) "ONLINE" else "OFFLINE", if (m.online) BadgeTone.SUCCESS else BadgeTone.NEUTRAL)
+                                        val livePres = onlineByUid[m.uid]
+                                        val onlineLabel = if (livePres != null) {
+                                            "ONLINE (${livePres.platforms.joinToString("+") { com.example.data.PresenceEngine.formatPlatformBadgeLabel(it) }})"
+                                        } else {
+                                            "OFFLINE"
+                                        }
+                                        StatusBadge(onlineLabel, if (livePres != null) BadgeTone.SUCCESS else BadgeTone.NEUTRAL)
                                         StatusBadge(m.role.uppercase(), BadgeTone.INFO)
                                         if (isProtectedOwner) {
                                             StatusBadge("PRIMARY OWNER", BadgeTone.INFO)
@@ -651,33 +666,57 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                     color = t.textSecondary
                                 )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = {
-                                        permTargetKey = "emp:${emp.id}"
-                                        selectedSection = UserMasterSection.USER_PERMISSION
-                                    },
-                                    modifier = Modifier.testTag("perm_emp_${emp.id}")
-                                ) {
-                                    Icon(GvplIcons.KeyLock, contentDescription = "User Permissions", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
-                                }
-                                if (session.isAdmin) {
-                                    IconButton(
-                                        onClick = { editingEmp = emp },
-                                        modifier = Modifier.testTag("edit_emp_${emp.id}")
-                                    ) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit Employee", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
-                                    }
-                                    if (!isOwnerEmp) {
-                                        IconButton(
-                                            onClick = { viewModel.deleteRecord("employees", emp.id, emp.name) },
-                                            modifier = Modifier.testTag("del_emp_${emp.id}")
-                                        ) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete Employee", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                            AdaptiveRowActions(
+                                actions = buildList {
+                                    add(
+                                        ErpRowAction(
+                                            id = "perm_emp_${emp.id}",
+                                            label = "User Permissions",
+                                            shortLabel = "Permissions",
+                                            icon = GvplIcons.KeyLock,
+                                            group = RowActionGroup.SAFE,
+                                            tone = RowActionTone.INFO,
+                                            iconOnlyInline = true,
+                                            testTag = "perm_emp_${emp.id}",
+                                            onClick = {
+                                                permTargetKey = "emp:${emp.id}"
+                                                selectedSection = UserMasterSection.USER_PERMISSION
+                                            }
+                                        )
+                                    )
+                                    if (session.isAdmin) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "edit_emp_${emp.id}",
+                                                label = "Edit Employee",
+                                                shortLabel = "Edit",
+                                                icon = GvplIcons.EditPen,
+                                                group = RowActionGroup.SAFE,
+                                                tone = RowActionTone.PRIMARY,
+                                                iconOnlyInline = true,
+                                                testTag = "edit_emp_${emp.id}",
+                                                onClick = { editingEmp = emp }
+                                            )
+                                        )
+                                        if (!isOwnerEmp) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "del_emp_${emp.id}",
+                                                    label = "Delete Employee",
+                                                    shortLabel = "Delete",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    tone = RowActionTone.DANGER,
+                                                    iconOnlyInline = true,
+                                                    testTag = "del_emp_${emp.id}",
+                                                    onClick = { viewModel.deleteRecord("employees", emp.id, emp.name) }
+                                                )
+                                            )
                                         }
                                     }
-                                }
-                            }
+                                },
+                                menuTag = "emp_actions_${emp.id}"
+                            )
                         }
                         Spacer(Modifier.height(6.dp))
                         KeyValueLine("Category / Shift", "${emp.category.ifBlank { "-" }} | ${emp.shift.ifBlank { "-" }}")
@@ -839,20 +878,33 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                                 }
                             }
                             if (session.isAdmin) {
-                                Row {
-                                    IconButton(
-                                        onClick = { editingHrConfig = rec },
-                                        modifier = Modifier.testTag("edit_hr_${rec.id}")
-                                    ) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit record", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.deleteRecord("config_masters", rec.id, rec.name) },
-                                        modifier = Modifier.testTag("del_hr_${rec.id}")
-                                    ) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete record", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                    }
-                                }
+                                AdaptiveRowActions(
+                                    actions = listOf(
+                                        ErpRowAction(
+                                            id = "edit_hr_${rec.id}",
+                                            label = "Edit ${rec.name}",
+                                            shortLabel = "Edit",
+                                            icon = GvplIcons.EditPen,
+                                            group = RowActionGroup.SAFE,
+                                            tone = RowActionTone.PRIMARY,
+                                            iconOnlyInline = true,
+                                            testTag = "edit_hr_${rec.id}",
+                                            onClick = { editingHrConfig = rec }
+                                        ),
+                                        ErpRowAction(
+                                            id = "del_hr_${rec.id}",
+                                            label = "Delete ${rec.name}",
+                                            shortLabel = "Delete",
+                                            icon = GvplIcons.TrashDelete,
+                                            group = RowActionGroup.DELETE,
+                                            tone = RowActionTone.DANGER,
+                                            iconOnlyInline = true,
+                                            testTag = "del_hr_${rec.id}",
+                                            onClick = { viewModel.deleteRecord("config_masters", rec.id, rec.name) }
+                                        )
+                                    ),
+                                    menuTag = "hr_actions_${rec.id}"
+                                )
                             }
                         }
 

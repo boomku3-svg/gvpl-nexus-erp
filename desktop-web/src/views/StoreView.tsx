@@ -25,7 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { KpiCard } from '../components/UiPrimitives';
+import { AdaptiveRowActions, KpiCard } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
 import { safeLower } from '../lib/cloudSanitizer';
 import { openOfficialGvplGrnPrint, openOfficialGvplIirTagPrint, openOfficialOutChallanPrint } from '../lib/storePrint';
@@ -139,6 +139,7 @@ export const StoreView: React.FC = () => {
     canDeleteModule,
     deleteRecord,
     deleteStoreTxnWithReversal,
+    reverseWorkflowRecord,
     saveRecord,
     approveStockVerification,
     syncItemOperationalCounters,
@@ -546,49 +547,56 @@ export const StoreView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{loc.remark || '-'}</td>
                       <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setThermalLabels([
-                                {
-                                  title: loc.itemName,
-                                  code: loc.rack || loc.docNo,
-                                  subtitle: loc.location,
-                                  qtyOrSpec: loc.finalStore ? 'FINAL STORE BIN' : 'RACK BIN TAG',
-                                  footerNote: 'GVPL STORE RACK LABEL',
-                                },
-                              ])
-                            }
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                            title="Print Thermal Rack Bin Sticker (50x25mm / 100x50mm)"
-                          >
-                            <QrCode className="w-3 h-3" /> Bin Label
-                          </button>
-                          {rbac.canModifyStore && (
-                            <button
-                              type="button"
-                              onClick={() => {
+                        <AdaptiveRowActions
+                          align="right"
+                          actions={[
+                            {
+                              id: 'bin-label',
+                              label: 'Print Thermal Rack Bin Sticker (50x25mm / 100x50mm)',
+                              shortLabel: 'Bin Label',
+                              icon: <QrCode className="w-3 h-3" />,
+                              inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white',
+                              onClick: () =>
+                                setThermalLabels([
+                                  {
+                                    title: loc.itemName,
+                                    code: loc.rack || loc.docNo,
+                                    subtitle: loc.location,
+                                    qtyOrSpec: loc.finalStore ? 'FINAL STORE BIN' : 'RACK BIN TAG',
+                                    footerNote: 'GVPL STORE RACK LABEL',
+                                  },
+                                ]),
+                            },
+                            {
+                              id: 'edit-loc',
+                              label: 'Edit Location',
+                              icon: <Edit3 className="w-3.5 h-3.5" />,
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]',
+                              hidden: !rbac.canModifyStore,
+                              onClick: () => {
                                 setEditingLoc(loc);
                                 setLocModalOpen(true);
-                              }}
-                              className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
-                              title="Edit Location"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canDeleteStore && (
-                            <button
-                              type="button"
-                              onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, loc.id, 'Store Location', loc.rack || loc.itemName)}
-                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                              title="Delete Location"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
+                              },
+                            },
+                            {
+                              id: 'del-loc',
+                              label: 'Delete Location',
+                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                              group: 'delete',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                              hidden: !canDeleteStore,
+                              onClick: () =>
+                                void deleteRecord(
+                                  FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+                                  loc.id,
+                                  'Store Location',
+                                  loc.rack || loc.itemName
+                                ),
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -928,58 +936,61 @@ export const StoreView: React.FC = () => {
                             {Number(g.qty || 0).toFixed(3)} <span className="text-[10px] font-normal">{g.uom || 'NOS'}</span>
                           </td>
                           <td className="px-3 py-2 text-right">
-                            <div className="inline-flex flex-wrap justify-end items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => openOfficialGvplGrnPrint(g, companyInfo, parties)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white hover:bg-blue-700"
-                                title="Official GVPL Gate Receipt Note (GRN) A4 PDF"
-                              >
-                                <Printer className="w-3 h-3" /> GRN PDF
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setThermalLabels([
-                                    {
-                                      title: g.itemName,
-                                      code: g.docNo,
-                                      subtitle: g.partyName,
-                                      heatOrBatch: g.heatBatchNo || 'BATCH-NA',
-                                      qtyOrSpec: `${Number(g.qty || 0).toFixed(2)} ${g.uom} | Rack: ${g.rack || g.location}`,
-                                      dateText: g.txnDate,
-                                      footerNote: `GVPL GRN HEAT TAG (${g.status})`,
-                                    },
-                                  ])
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                                title="Print Thermal Heat/QR Tag (50x25mm / 100x50mm)"
-                              >
-                                <QrCode className="w-3 h-3" /> Thermal Tag
-                              </button>
-                              {rbac.canModifyStore && g.status === 'PENDING' && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleMarkGrnCompleted(g)}
-                                  className="px-2 py-1 rounded text-[11px] font-semibold border border-emerald-500 text-emerald-600"
-                                >
-                                  Complete
-                                </button>
-                              )}
-                              {rbac.canModifyStore && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleSendGrnToInspection(g)}
-                                  className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-amber-600"
-                                  title="Queue into Store Inspection"
-                                >
-                                  <ClipboardCheck className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              {isStoreOrQcIbr(g.itemName, g.remark, items, g.poNo) && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
+                            <AdaptiveRowActions
+                              align="right"
+                              actions={[
+                                {
+                                  id: 'grn-pdf',
+                                  label: 'Official GVPL Gate Receipt Note (GRN) A4 PDF',
+                                  shortLabel: 'GRN PDF',
+                                  icon: <Printer className="w-3 h-3" />,
+                                  inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white hover:bg-blue-700',
+                                  onClick: () => openOfficialGvplGrnPrint(g, companyInfo, parties),
+                                },
+                                {
+                                  id: 'grn-tag',
+                                  label: 'Print Thermal Heat/QR Tag (50x25mm / 100x50mm)',
+                                  shortLabel: 'Thermal Tag',
+                                  icon: <QrCode className="w-3 h-3" />,
+                                  inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700',
+                                  onClick: () =>
+                                    setThermalLabels([
+                                      {
+                                        title: g.itemName,
+                                        code: g.docNo,
+                                        subtitle: g.partyName,
+                                        heatOrBatch: g.heatBatchNo || 'BATCH-NA',
+                                        qtyOrSpec: `${Number(g.qty || 0).toFixed(2)} ${g.uom} | Rack: ${g.rack || g.location}`,
+                                        dateText: g.txnDate,
+                                        footerNote: `GVPL GRN HEAT TAG (${g.status})`,
+                                      },
+                                    ]),
+                                },
+                                {
+                                  id: 'complete-grn',
+                                  label: 'Mark GRN Completed',
+                                  shortLabel: 'Complete',
+                                  inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold border border-emerald-500 text-emerald-600',
+                                  hidden: !(rbac.canModifyStore && g.status === 'PENDING'),
+                                  onClick: () => void handleMarkGrnCompleted(g),
+                                },
+                                {
+                                  id: 'queue-insp',
+                                  label: 'Queue into Store Inspection',
+                                  icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded hover:bg-[var(--gvpl-header)] text-amber-600',
+                                  hidden: !rbac.canModifyStore,
+                                  onClick: () => void handleSendGrnToInspection(g),
+                                },
+                                {
+                                  id: 'log-ibr',
+                                  label: 'Log GRN Forging/Raw Material into Quality -> IBR MTC Vault',
+                                  shortLabel: 'Log IBR',
+                                  icon: <Flame className="w-3 h-3" />,
+                                  inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25',
+                                  hidden: !isStoreOrQcIbr(g.itemName, g.remark, items, g.poNo),
+                                  onClick: () =>
                                     navigateToIbr({
                                       targetTab: 'INTAKE',
                                       certDate: g.challanInvDate || g.txnDate,
@@ -989,39 +1000,44 @@ export const StoreView: React.FC = () => {
                                       description: g.itemName,
                                       sourceModule: 'STORE_GRN',
                                       docUrl: '',
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
-                                  title="Log GRN Forging/Raw Material into Quality -> IBR MTC Vault"
-                                >
-                                  <Flame className="w-3 h-3" /> Log IBR
-                                </button>
-                              )}
-                              {rbac.canModifyStore && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
+                                    }),
+                                },
+                                {
+                                  id: 'edit-grn',
+                                  label: 'Edit GRN',
+                                  icon: <Edit3 className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]',
+                                  hidden: !rbac.canModifyStore,
+                                  onClick: () => {
                                     setEditingGrn(g);
                                     setGrnFromPo(null);
                                     setGrnModalOpen(true);
-                                  }}
-                                  className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
-                                  title="Edit GRN"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              {canDeleteStore && (
-                                <button
-                                  type="button"
-                                  onClick={() => void deleteStoreTxnWithReversal(g, 'GRN')}
-                                  className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                                  title="Delete GRN (Reverses Stock)"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
+                                  },
+                                },
+                                {
+                                  id: 'rev-grn',
+                                  label: `Reverse Stage (${g.docNo})`,
+                                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                  group: 'reverse',
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded hover:bg-amber-500/10 text-amber-600',
+                                  hidden: !(rbac.canModifyStore && String(g.status || 'PENDING').toUpperCase() !== 'PENDING'),
+                                  onClick: () =>
+                                    void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, g.id, 'Store GRN', g.docNo),
+                                },
+                                {
+                                  id: 'del-grn',
+                                  label: 'Delete GRN (Reverses Stock)',
+                                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                                  group: 'delete',
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                                  hidden: !canDeleteStore,
+                                  onClick: () => void deleteStoreTxnWithReversal(g, 'GRN'),
+                                },
+                              ]}
+                            />
                           </td>
                         </tr>
                       );
@@ -1191,27 +1207,41 @@ export const StoreView: React.FC = () => {
                           <Badge tone={t.status === 'PENDING_RETURN' || isMrPending ? 'amber' : 'emerald'}>{t.status}</Badge>
                         </td>
                         <td className="px-3 py-2 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {rbac.canModifyStore && t.returnable && getPendingStoreReturnQty(t) > 0.001 && (
-                              <button
-                                type="button"
-                                onClick={() => setReturnTarget(t)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white"
-                              >
-                                <RotateCcw className="w-3 h-3" /> Return
-                              </button>
-                            )}
-                            {canDeleteStore && (
-                              <button
-                                type="button"
-                                onClick={() => void deleteStoreTxnWithReversal(t, 'RM Issue')}
-                                className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                                title="Delete RM Issue (Restores Stock)"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'ret-rm',
+                                label: `Return ${t.docNo}`,
+                                shortLabel: 'Return',
+                                icon: <RotateCcw className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white',
+                                hidden: !(rbac.canModifyStore && t.returnable && getPendingStoreReturnQty(t) > 0.001),
+                                onClick: () => setReturnTarget(t),
+                              },
+                              {
+                                id: 'rev-rm',
+                                label: `Reverse Stage (${t.docNo})`,
+                                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                group: 'reverse',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded hover:bg-amber-500/10 text-amber-600',
+                                hidden: !(rbac.canModifyStore && String(t.status || 'PENDING').toUpperCase() !== 'PENDING'),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, t.id, 'RM Issue', t.docNo),
+                              },
+                              {
+                                id: 'del-rm',
+                                label: 'Delete RM Issue (Restores Stock)',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                                hidden: !canDeleteStore,
+                                onClick: () => void deleteStoreTxnWithReversal(t, 'RM Issue'),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                       );
@@ -1317,27 +1347,41 @@ export const StoreView: React.FC = () => {
                         <Badge tone={t.returnable ? 'amber' : 'slate'}>{t.returnable ? 'Yes' : 'No'}</Badge>
                       </td>
                       <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {rbac.canModifyStore && t.returnable && getPendingStoreReturnQty(t) > 0.001 && (
-                            <button
-                              type="button"
-                              onClick={() => setReturnTarget(t)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white"
-                            >
-                              <RotateCcw className="w-3 h-3" /> Return
-                            </button>
-                          )}
-                          {canDeleteStore && (
-                            <button
-                              type="button"
-                              onClick={() => void deleteStoreTxnWithReversal(t, 'Tool Issue')}
-                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                              title="Delete Tool Issue (Restores Stock)"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
+                        <AdaptiveRowActions
+                          align="right"
+                          actions={[
+                            {
+                              id: 'ret-tool',
+                              label: `Return ${t.docNo}`,
+                              shortLabel: 'Return',
+                              icon: <RotateCcw className="w-3 h-3" />,
+                              inlineClassName: 'inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white',
+                              hidden: !(rbac.canModifyStore && t.returnable && getPendingStoreReturnQty(t) > 0.001),
+                              onClick: () => setReturnTarget(t),
+                            },
+                            {
+                              id: 'rev-tool',
+                              label: `Reverse Stage (${t.docNo})`,
+                              icon: <RotateCcw className="w-3.5 h-3.5" />,
+                              group: 'reverse',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-amber-500/10 text-amber-600',
+                              hidden: !(rbac.canModifyStore && String(t.status || 'PENDING').toUpperCase() !== 'PENDING'),
+                              onClick: () =>
+                                void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, t.id, 'Tool Issue', t.docNo),
+                            },
+                            {
+                              id: 'del-tool',
+                              label: 'Delete Tool Issue (Restores Stock)',
+                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                              group: 'delete',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                              hidden: !canDeleteStore,
+                              onClick: () => void deleteStoreTxnWithReversal(t, 'Tool Issue'),
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -1426,48 +1470,58 @@ export const StoreView: React.FC = () => {
                         )}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {ins.status !== 'COMPLETED' ? (
-                            rbac.canModifyStore && (
-                              <button
-                                type="button"
-                                onClick={() => setInspectTarget(ins)}
-                                className="inline-flex items-center gap-1 px-3 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                              >
-                                <CheckCircle2 className="w-3 h-3" /> Inspect
-                              </button>
-                            )
-                          ) : (
-                            <>
-                              {rbac.canOverrideCompletedInspection && (
-                                <button
-                                  type="button"
-                                  onClick={() => setInspectTarget(ins)}
-                                  title="Admin Override Completed Inspection"
-                                  className="px-2.5 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
-                                >
-                                  Override
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => openOfficialGvplIirTagPrint(ins, companyInfo)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white"
-                              >
-                                <QrCode className="w-3 h-3" /> QC Ok Tag
-                              </button>
-                            </>
-                          )}
-                          {canDeleteStore && (
-                            <button
-                              type="button"
-                              onClick={() => void deleteStoreTxnWithReversal(ins, 'Inspection')}
-                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
+                        <AdaptiveRowActions
+                          align="right"
+                          actions={[
+                            {
+                              id: 'inspect-store',
+                              label: `Inspect ${ins.docNo}`,
+                              shortLabel: 'Inspect',
+                              icon: <CheckCircle2 className="w-3 h-3" />,
+                              inlineClassName: 'inline-flex items-center gap-1 px-3 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white',
+                              hidden: !(ins.status !== 'COMPLETED' && rbac.canModifyStore),
+                              onClick: () => setInspectTarget(ins),
+                            },
+                            {
+                              id: 'override-insp',
+                              label: 'Admin Override Completed Inspection',
+                              shortLabel: 'Override',
+                              inlineClassName: 'px-2.5 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20',
+                              hidden: !(ins.status === 'COMPLETED' && rbac.canOverrideCompletedInspection),
+                              onClick: () => setInspectTarget(ins),
+                            },
+                            {
+                              id: 'qc-ok-tag',
+                              label: `Print QC Ok Tag (${ins.docNo})`,
+                              shortLabel: 'QC Ok Tag',
+                              icon: <QrCode className="w-3 h-3" />,
+                              inlineClassName: 'inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white',
+                              hidden: ins.status !== 'COMPLETED',
+                              onClick: () => openOfficialGvplIirTagPrint(ins, companyInfo),
+                            },
+                            {
+                              id: 'rev-insp',
+                              label: `Reverse Stage (${ins.docNo})`,
+                              icon: <RotateCcw className="w-3.5 h-3.5" />,
+                              group: 'reverse',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-amber-500/10 text-amber-600',
+                              hidden: !(rbac.canModifyStore && String(ins.status || 'PENDING').toUpperCase() !== 'PENDING'),
+                              onClick: () =>
+                                void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, ins.id, 'Store Inspection', ins.docNo),
+                            },
+                            {
+                              id: 'del-insp',
+                              label: `Delete ${ins.docNo}`,
+                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                              group: 'delete',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                              hidden: !canDeleteStore,
+                              onClick: () => void deleteStoreTxnWithReversal(ins, 'Inspection'),
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -1578,38 +1632,48 @@ export const StoreView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{pr.remark || '-'}</td>
                       <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {rbac.canModifyStore && pr.status === 'PENDING' && (
-                            <button
-                              type="button"
-                              title="Close Purchase Request"
-                              onClick={() =>
+                        <AdaptiveRowActions
+                          align="right"
+                          actions={[
+                            {
+                              id: 'close-pr',
+                              label: 'Close Purchase Request',
+                              shortLabel: 'Close',
+                              inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] hover:border-slate-500',
+                              hidden: !(rbac.canModifyStore && pr.status === 'PENDING'),
+                              onClick: () =>
                                 void saveRecord(
                                   FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
                                   pr.id,
                                   { ...pr, status: 'CLOSED' },
                                   'Store Purchase Request',
                                   `${pr.docNo} Closed`
-                                )
-                              }
-                              className="px-2 py-1 rounded text-[11px] font-semibold border border-[var(--gvpl-border)] hover:border-slate-500"
-                            >
-                              Close
-                            </button>
-                          )}
-                          {canDeleteStore && (
-                            <button
-                              type="button"
-                              title="Delete Purchase Request"
-                              onClick={() =>
-                                void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, pr.id, 'Purchase Request', pr.docNo)
-                              }
-                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
+                                ),
+                            },
+                            {
+                              id: 'rev-pr',
+                              label: `Reverse Stage (${pr.docNo})`,
+                              icon: <RotateCcw className="w-3.5 h-3.5" />,
+                              group: 'reverse',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-amber-500/10 text-amber-600',
+                              hidden: !(rbac.canModifyStore && pr.status !== 'PENDING'),
+                              onClick: () =>
+                                void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, pr.id, 'Purchase Request', pr.docNo),
+                            },
+                            {
+                              id: 'del-pr',
+                              label: 'Delete Purchase Request',
+                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                              group: 'delete',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                              hidden: !canDeleteStore,
+                              onClick: () =>
+                                void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, pr.id, 'Purchase Request', pr.docNo),
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -1745,36 +1809,50 @@ export const StoreView: React.FC = () => {
                           {v.issuedTo && <div className="text-[10px] text-[var(--gvpl-text-meta)]">{v.issuedTo}</div>}
                         </td>
                         <td className="px-3 py-2 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {rbac.canApproveStockAdjustment && isPending && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => void approveStockVerification(v, true)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold"
-                                >
-                                  <CheckCircle2 className="w-3 h-3" /> Approve
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void approveStockVerification(v, false)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-400 text-rose-600 text-[11px] font-semibold"
-                                >
-                                  <XCircle className="w-3 h-3" /> Reject
-                                </button>
-                              </>
-                            )}
-                            {rbac.isAdmin && canDeleteStore && (
-                              <button
-                                type="button"
-                                onClick={() => void deleteStoreTxnWithReversal(v, 'Stock Verification')}
-                                className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                                title="Delete Verification (Admin Only)"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'approve-sv',
+                                label: `Approve ${v.docNo}`,
+                                shortLabel: 'Approve',
+                                icon: <CheckCircle2 className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold',
+                                hidden: !(rbac.canApproveStockAdjustment && isPending),
+                                onClick: () => void approveStockVerification(v, true),
+                              },
+                              {
+                                id: 'reject-sv',
+                                label: `Reject ${v.docNo}`,
+                                shortLabel: 'Reject',
+                                icon: <XCircle className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-400 text-rose-600 text-[11px] font-semibold',
+                                hidden: !(rbac.canApproveStockAdjustment && isPending),
+                                onClick: () => void approveStockVerification(v, false),
+                              },
+                              {
+                                id: 'rev-sv',
+                                label: `Reverse Stage (${v.docNo})`,
+                                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                group: 'reverse',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded hover:bg-amber-500/10 text-amber-600',
+                                hidden: !(rbac.canApproveStockAdjustment && String(v.status || 'PENDING').toUpperCase() !== 'PENDING'),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, v.id, 'Stock Verification', v.docNo),
+                              },
+                              {
+                                id: 'del-sv',
+                                label: 'Delete Verification (Admin Only)',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                                hidden: !(rbac.isAdmin && canDeleteStore),
+                                onClick: () => void deleteStoreTxnWithReversal(v, 'Stock Verification'),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -1839,16 +1917,21 @@ export const StoreView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2 text-[var(--gvpl-text-sec)]">{r.remark || '-'}</td>
                       <td className="px-3 py-2 text-right">
-                        {canDeleteStore && (
-                          <button
-                            type="button"
-                            onClick={() => void deleteStoreTxnWithReversal(r, 'Manual Rejection')}
-                            className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                            title="Delete Rejection (Restores Stock)"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <AdaptiveRowActions
+                          align="right"
+                          actions={[
+                            {
+                              id: 'del-rej',
+                              label: 'Delete Rejection (Restores Stock)',
+                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                              group: 'delete',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                              hidden: !canDeleteStore,
+                              onClick: () => void deleteStoreTxnWithReversal(r, 'Manual Rejection'),
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -1921,29 +2004,33 @@ export const StoreView: React.FC = () => {
                         +{Number(o.qty || 0).toFixed(3)}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        {rbac.canManageOpeningStock && (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
+                        <AdaptiveRowActions
+                          align="right"
+                          actions={[
+                            {
+                              id: 'edit-open',
+                              label: 'Edit Opening Stock (Admin Only)',
+                              icon: <Edit3 className="w-3.5 h-3.5" />,
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]',
+                              hidden: !rbac.canManageOpeningStock,
+                              onClick: () => {
                                 setEditingOpening(o);
                                 setOpeningModalOpen(true);
-                              }}
-                              className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
-                              title="Edit Opening Stock (Admin Only)"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void deleteStoreTxnWithReversal(o, 'Opening Stock')}
-                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                              title="Delete Opening Stock (Reverses Stock)"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
+                              },
+                            },
+                            {
+                              id: 'del-open',
+                              label: 'Delete Opening Stock (Reverses Stock)',
+                              icon: <Trash2 className="w-3.5 h-3.5" />,
+                              group: 'delete',
+                              iconOnlyInline: true,
+                              inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                              hidden: !rbac.canManageOpeningStock,
+                              onClick: () => void deleteStoreTxnWithReversal(o, 'Opening Stock'),
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -2028,46 +2115,61 @@ export const StoreView: React.FC = () => {
                           )}
                         </td>
                         <td className="px-3 py-2 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {rbac.canModifyStore && c.returnable && getPendingStoreReturnQty(c) > 0.001 && (
-                              <button
-                                type="button"
-                                onClick={() => setReturnTarget(c)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white"
-                              >
-                                <RotateCcw className="w-3 h-3" /> Return
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => openOfficialOutChallanPrint(c, companyInfo, parties)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white"
-                            >
-                              <Printer className="w-3 h-3" /> Print
-                            </button>
-                            {rbac.canModifyStore && (
-                              <button
-                                type="button"
-                                onClick={() => {
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'ret-oc',
+                                label: `Return ${c.docNo}`,
+                                shortLabel: 'Return',
+                                icon: <RotateCcw className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white',
+                                hidden: !(rbac.canModifyStore && c.returnable && getPendingStoreReturnQty(c) > 0.001),
+                                onClick: () => setReturnTarget(c),
+                              },
+                              {
+                                id: 'print-oc',
+                                label: `Print ${c.docNo}`,
+                                shortLabel: 'Print',
+                                icon: <Printer className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-blue-600 text-white',
+                                onClick: () => openOfficialOutChallanPrint(c, companyInfo, parties),
+                              },
+                              {
+                                id: 'edit-oc',
+                                label: `Edit ${c.docNo}`,
+                                icon: <Edit3 className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]',
+                                hidden: !rbac.canModifyStore,
+                                onClick: () => {
                                   setEditingOutChallan(c);
                                   setOutChallanOpen(true);
-                                }}
-                                className="p-1.5 rounded hover:bg-[var(--gvpl-header)] text-[var(--gvpl-accent)]"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {canDeleteStore && (
-                              <button
-                                type="button"
-                                onClick={() => void deleteStoreTxnWithReversal(c, 'Out Challan')}
-                                className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
-                                title="Delete Out Challan (Restores Stock)"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                                },
+                              },
+                              {
+                                id: 'rev-oc',
+                                label: `Reverse Stage (${c.docNo})`,
+                                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                group: 'reverse',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded hover:bg-amber-500/10 text-amber-600',
+                                hidden: !(rbac.canModifyStore && String(c.status || 'PENDING').toUpperCase() !== 'PENDING'),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, c.id, 'Out Challan', c.docNo),
+                              },
+                              {
+                                id: 'del-oc',
+                                label: 'Delete Out Challan (Restores Stock)',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded hover:bg-rose-500/10 text-rose-500',
+                                hidden: !canDeleteStore,
+                                onClick: () => void deleteStoreTxnWithReversal(c, 'Out Challan'),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );

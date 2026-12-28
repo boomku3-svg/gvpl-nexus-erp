@@ -55,14 +55,18 @@ import com.example.services.PrintAndExportService
 import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.ThermalLabelQuickDialog
@@ -339,32 +343,56 @@ fun StoreModuleScreen(
                                     Text(loc.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                     Text("${loc.location} • Rack: ${loc.rack}", style = MonoCodeStyle, color = GvplRoyalBlue)
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (loc.finalStore) StatusBadge("Final Store", BadgeTone.SUCCESS)
-                                    IconButton(onClick = {
-                                        thermalLabels = listOf(
-                                            ThermalLabelPayload(
-                                                title = loc.itemName,
-                                                code = loc.rack.ifBlank { loc.docNo },
-                                                subtitle = loc.location,
-                                                qtyOrSpec = if (loc.finalStore) "FINAL STORE BIN" else "RACK BIN TAG",
-                                                footerNote = "GVPL STORE RACK LABEL"
+                                AdaptiveRowActions(
+                                    menuTag = "loc_actions_${loc.id}",
+                                    leadingInline = if (loc.finalStore) ({ StatusBadge("Final Store", BadgeTone.SUCCESS) }) else null,
+                                    actions = buildList {
+                                        add(
+                                            ErpRowAction(
+                                                id = "label_${loc.id}",
+                                                label = "Print Rack Thermal Label",
+                                                icon = GvplIcons.QrScan,
+                                                tone = RowActionTone.SUCCESS,
+                                                iconOnlyInline = true,
+                                                onClick = {
+                                                    thermalLabels = listOf(
+                                                        ThermalLabelPayload(
+                                                            title = loc.itemName,
+                                                            code = loc.rack.ifBlank { loc.docNo },
+                                                            subtitle = loc.location,
+                                                            qtyOrSpec = if (loc.finalStore) "FINAL STORE BIN" else "RACK BIN TAG",
+                                                            footerNote = "GVPL STORE RACK LABEL"
+                                                        )
+                                                    )
+                                                }
                                             )
                                         )
-                                    }) {
-                                        Icon(GvplIcons.QrScan, contentDescription = "Print Rack Thermal Label", tint = ForestGreen, modifier = Modifier.size(18.dp))
-                                    }
-                                    if (canModifyStore) {
-                                        IconButton(onClick = { editingLoc = loc; showLocDialog = true }) {
-                                            Icon(GvplIcons.EditPen, contentDescription = "Edit location", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                                        if (canModifyStore) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_${loc.id}",
+                                                    label = "Edit location",
+                                                    icon = GvplIcons.EditPen,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    iconOnlyInline = true,
+                                                    onClick = { editingLoc = loc; showLocDialog = true }
+                                                )
+                                            )
+                                        }
+                                        if (canDeleteStore) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_${loc.id}",
+                                                    label = "Delete location ${loc.rack}",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    iconOnlyInline = true,
+                                                    onClick = { viewModel.deleteStoreTxnWithReversal(loc) }
+                                                )
+                                            )
                                         }
                                     }
-                                    if (canDeleteStore) {
-                                        IconButton(onClick = { viewModel.deleteStoreTxnWithReversal(loc) }) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete location ${loc.rack}", tint = MutedCrimson, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
+                                )
                             }
                         }
                     }
@@ -467,11 +495,19 @@ fun StoreModuleScreen(
                                         color = t.textSecondary
                                     )
                                 }
-                                if (session.isAdmin || (!isPosted && canDeleteStore)) {
-                                    IconButton(onClick = { viewModel.deleteStoreTxnWithReversal(v) }) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete verification ${v.docNo}", tint = MutedCrimson, modifier = Modifier.size(18.dp))
-                                    }
-                                }
+                                AdaptiveRowActions(
+                                    menuTag = "sv_actions_${v.docNo}",
+                                    actions = if (session.isAdmin || (!isPosted && canDeleteStore)) listOf(
+                                        ErpRowAction(
+                                            id = "delete_${v.id}",
+                                            label = "Delete verification ${v.docNo}",
+                                            icon = GvplIcons.TrashDelete,
+                                            group = RowActionGroup.DELETE,
+                                            iconOnlyInline = true,
+                                            onClick = { viewModel.deleteStoreTxnWithReversal(v) }
+                                        )
+                                    ) else emptyList()
+                                )
                             }
                             if (session.isAdmin && curStatus in listOf("PENDING_APPROVAL", "PENDING")) {
                                 Spacer(Modifier.height(8.dp))
@@ -584,18 +620,48 @@ fun StoreModuleScreen(
                                     Text(g.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                     Text("${g.partyName} • Batch: ${g.heatBatchNo.ifBlank { "-" }} • Qty: ${ErpFormatters.qty(g.qty)} ${g.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (canModifyStore) {
-                                        IconButton(onClick = { editingGrn = g; grnFromPo = null; showGrnDialog = true }) {
-                                            Icon(GvplIcons.EditPen, contentDescription = "Edit GRN ${g.docNo}", tint = GvplRoyalBlue, modifier = Modifier.size(18.dp))
+                                AdaptiveRowActions(
+                                    menuTag = "grn_actions_${g.docNo}",
+                                    actions = buildList {
+                                        if (canModifyStore) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_${g.id}",
+                                                    label = "Edit GRN ${g.docNo}",
+                                                    icon = GvplIcons.EditPen,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    iconOnlyInline = true,
+                                                    onClick = { editingGrn = g; grnFromPo = null; showGrnDialog = true }
+                                                )
+                                            )
+                                            if (g.status != "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "reverse_${g.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        testTag = "reverse_grn_${g.docNo}",
+                                                        onClick = { viewModel.reverseWorkflowRecord("store_transactions", g.id, g.docNo) }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        if (canDeleteStore) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_${g.id}",
+                                                    label = "Delete GRN & Reverse Stock",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    iconOnlyInline = true,
+                                                    onClick = { viewModel.deleteStoreTxnWithReversal(g) }
+                                                )
+                                            )
                                         }
                                     }
-                                    if (canDeleteStore) {
-                                        IconButton(onClick = { viewModel.deleteStoreTxnWithReversal(g) }) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete GRN & Reverse Stock", tint = MutedCrimson, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
+                                )
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -701,6 +767,7 @@ fun StoreModuleScreen(
                             txn = issue,
                             actionLabel = if (canModifyStore && issue.returnable && issue.qty > issue.returnQty) "Return" else null,
                             onAction = { returnTarget = issue },
+                            onReverse = if (canModifyStore && issue.status != "PENDING") ({ viewModel.reverseWorkflowRecord("store_transactions", issue.id, issue.docNo) }) else null,
                             onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(issue) }) else null
                         )
                     }
@@ -734,6 +801,7 @@ fun StoreModuleScreen(
                         txn = issue,
                         actionLabel = if (canModifyStore && issue.returnable && issue.qty > issue.returnQty) "Return" else null,
                         onAction = { returnTarget = issue },
+                        onReverse = if (canModifyStore && issue.status != "PENDING") ({ viewModel.reverseWorkflowRecord("store_transactions", issue.id, issue.docNo) }) else null,
                         onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(issue) }) else null
                     )
                 }
@@ -767,6 +835,7 @@ fun StoreModuleScreen(
                         },
                         secondaryActionLabel = if (ins.status == "COMPLETED" && session.isAdmin) "Override" else null,
                         onSecondaryAction = { inspectTarget = ins },
+                        onReverse = if (canModifyStore && ins.status != "PENDING") ({ viewModel.reverseWorkflowRecord("store_transactions", ins.id, ins.docNo) }) else null,
                         onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(ins) }) else null
                     )
                 }
@@ -806,26 +875,48 @@ fun StoreModuleScreen(
                                 Text(pr.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
                                 Text("Req Qty: ${ErpFormatters.qty(pr.orderQty)} ${pr.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                StatusBadge(pr.status, if (pr.status == "PENDING") BadgeTone.WARNING else BadgeTone.SUCCESS)
-                                if (canModifyStore && pr.status == "PENDING") {
-                                    OutlinedButton(
-                                        onClick = { viewModel.savePurchaseDoc(pr.copy(status = "CLOSED")) },
-                                        modifier = Modifier.heightIn(min = 44.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                    ) { Text("Close", style = MaterialTheme.typography.labelMedium) }
-                                }
-                                if (canDeleteStore) {
-                                    IconButton(onClick = { viewModel.deleteRecord("purchase_orders", pr.id, pr.docNo) }) {
-                                        Icon(
-                                            GvplIcons.TrashDelete,
-                                            contentDescription = "Delete Purchase Request ${pr.docNo}",
-                                            tint = MutedCrimson,
-                                            modifier = Modifier.size(18.dp)
+                            AdaptiveRowActions(
+                                menuTag = "pr_actions_${pr.docNo}",
+                                leadingInline = { StatusBadge(pr.status, if (pr.status == "PENDING") BadgeTone.WARNING else BadgeTone.SUCCESS) },
+                                actions = buildList {
+                                    if (canModifyStore && pr.status == "PENDING") {
+                                        add(
+                                            ErpRowAction(
+                                                id = "close_${pr.id}",
+                                                label = "Close PR",
+                                                shortLabel = "Close",
+                                                tone = RowActionTone.DEFAULT,
+                                                onClick = { viewModel.savePurchaseDoc(pr.copy(status = "CLOSED")) }
+                                            )
+                                        )
+                                    }
+                                    if (canModifyStore && pr.status != "PENDING") {
+                                        add(
+                                            ErpRowAction(
+                                                id = "reverse_${pr.id}",
+                                                label = "Reverse Stage",
+                                                icon = GvplIcons.RotateBack,
+                                                group = RowActionGroup.REVERSE,
+                                                iconOnlyInline = true,
+                                                testTag = "reverse_pr_${pr.docNo}",
+                                                onClick = { viewModel.reverseWorkflowRecord("purchase_orders", pr.id, pr.docNo) }
+                                            )
+                                        )
+                                    }
+                                    if (canDeleteStore) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "delete_${pr.id}",
+                                                label = "Delete Purchase Request ${pr.docNo}",
+                                                icon = GvplIcons.TrashDelete,
+                                                group = RowActionGroup.DELETE,
+                                                iconOnlyInline = true,
+                                                onClick = { viewModel.deleteRecord("purchase_orders", pr.id, pr.docNo) }
+                                            )
                                         )
                                     }
                                 }
-                            }
+                            )
                         }
                     }
                 }
@@ -836,6 +927,7 @@ fun StoreModuleScreen(
                     txn = rej,
                     actionLabel = if (canModifyStore) "Edit" else null,
                     onAction = { editingSimple = rej; simpleEntryType = "MANUAL_REJECTION" },
+                    onReverse = if (canModifyStore && rej.status != "PENDING") ({ viewModel.reverseWorkflowRecord("store_transactions", rej.id, rej.docNo) }) else null,
                     onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(rej) }) else null
                 )
             }
@@ -885,6 +977,7 @@ fun StoreModuleScreen(
                             else { editingSimple = ch; simpleEntryType = "OUT_CHALLAN" }
                         },
                         onEdit = if (canRet && canModifyStore) ({ editingSimple = ch; simpleEntryType = "OUT_CHALLAN" }) else null,
+                        onReverse = if (canModifyStore && ch.status != "PENDING") ({ viewModel.reverseWorkflowRecord("store_transactions", ch.id, ch.docNo) }) else null,
                         onDelete = if (canDeleteStore) ({ viewModel.deleteStoreTxnWithReversal(ch) }) else null
                     )
                 }
@@ -1207,6 +1300,7 @@ private fun StoreTxnSummaryCard(
     secondaryActionLabel: String? = null,
     onSecondaryAction: () -> Unit = {},
     onEdit: (() -> Unit)? = null,
+    onReverse: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
     val t = LocalGvplTheme.current
@@ -1230,36 +1324,69 @@ private fun StoreTxnSummaryCard(
                 }
                 Text(txn.itemName, style = MaterialTheme.typography.titleMedium, color = t.textPrimary)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (secondaryActionLabel != null) {
-                    OutlinedButton(onClick = onSecondaryAction, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(secondaryActionLabel)
+            AdaptiveRowActions(
+                menuTag = "store_txn_actions_${txn.docNo}",
+                actions = buildList {
+                    if (secondaryActionLabel != null) {
+                        add(
+                            ErpRowAction(
+                                id = "sec_${txn.id}",
+                                label = secondaryActionLabel,
+                                tone = RowActionTone.DEFAULT,
+                                onClick = onSecondaryAction
+                            )
+                        )
                     }
-                }
-                if (actionLabel != null) {
-                    Button(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text(actionLabel) }
-                }
-                if (onEdit != null) {
-                    IconButton(onClick = onEdit) {
-                        Icon(
-                            GvplIcons.EditPen,
-                            contentDescription = "Edit ${txn.docNo}",
-                            tint = GvplRoyalBlue,
-                            modifier = Modifier.size(18.dp)
+                    if (actionLabel != null) {
+                        add(
+                            ErpRowAction(
+                                id = "pri_${txn.id}",
+                                label = actionLabel,
+                                tone = RowActionTone.PRIMARY,
+                                onClick = onAction
+                            )
+                        )
+                    }
+                    if (onEdit != null) {
+                        add(
+                            ErpRowAction(
+                                id = "edit_${txn.id}",
+                                label = "Edit ${txn.docNo}",
+                                shortLabel = "Edit",
+                                icon = GvplIcons.EditPen,
+                                tone = RowActionTone.PRIMARY,
+                                iconOnlyInline = true,
+                                onClick = onEdit
+                            )
+                        )
+                    }
+                    if (onReverse != null) {
+                        add(
+                            ErpRowAction(
+                                id = "reverse_${txn.id}",
+                                label = "Reverse Stage",
+                                icon = GvplIcons.RotateBack,
+                                group = RowActionGroup.REVERSE,
+                                iconOnlyInline = true,
+                                testTag = "reverse_txn_${txn.docNo}",
+                                onClick = onReverse
+                            )
+                        )
+                    }
+                    if (onDelete != null) {
+                        add(
+                            ErpRowAction(
+                                id = "delete_${txn.id}",
+                                label = "Delete ${txn.docNo}",
+                                icon = GvplIcons.TrashDelete,
+                                group = RowActionGroup.DELETE,
+                                iconOnlyInline = true,
+                                onClick = onDelete
+                            )
                         )
                     }
                 }
-                if (onDelete != null) {
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            GvplIcons.TrashDelete,
-                            contentDescription = "Delete ${txn.docNo}",
-                            tint = MutedCrimson,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
+            )
         }
         Spacer(Modifier.height(4.dp))
         HorizontalDivider(color = t.border.copy(alpha = 0.5f))

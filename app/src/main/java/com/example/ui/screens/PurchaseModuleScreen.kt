@@ -54,14 +54,18 @@ import com.example.data.PurchaseLineItem
 import com.example.data.PurchaseValidation
 import com.example.services.PrintAndExportService
 import com.example.services.ShareAndLabelService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.FilterChipStrip
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
 import com.example.ui.components.CloudWindowFooterBar
 import com.example.ui.components.MetricPill
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -630,33 +634,74 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                         Text("Date: ${GvplPurchaseCatalog.formatDateDmy(ind.docDate)} | Qty: ${ErpFormatters.qty(ind.orderQty)} ${ind.uom}", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
                                     }
                                 }
-                                Row {
-                                    IconButton(
-                                        onClick = { historyItemName = ind.itemName },
-                                        modifier = Modifier.testTag("history_indent_${ind.id}")
-                                    ) {
-                                        Icon(Icons.Default.History, contentDescription = "PO and GRN details history", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            val html = PrintAndExportService.buildPurchaseOrderHtml(company, ind, null)
-                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${ind.docNo.replace("/", "_")}", html)
-                                        },
-                                        modifier = Modifier.testTag("print_indent_${ind.id}")
-                                    ) {
-                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print indent PDF", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                    }
-                                    if (canModifyPurchase) {
-                                        IconButton(onClick = { editingIndent = ind }, modifier = Modifier.testTag("edit_indent_${ind.id}")) {
-                                            Icon(GvplIcons.EditPen, contentDescription = "Edit indent", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                AdaptiveRowActions(
+                                    menuTag = "indent_actions_${ind.id}",
+                                    actions = buildList {
+                                        add(
+                                            ErpRowAction(
+                                                id = "history_${ind.id}",
+                                                label = "PO / GRN History",
+                                                icon = Icons.Default.History,
+                                                tone = RowActionTone.PRIMARY,
+                                                iconOnlyInline = true,
+                                                testTag = "history_indent_${ind.id}",
+                                                onClick = { historyItemName = ind.itemName }
+                                            )
+                                        )
+                                        add(
+                                            ErpRowAction(
+                                                id = "print_${ind.id}",
+                                                label = "Print Indent PDF",
+                                                icon = GvplIcons.PrintDoc,
+                                                iconOnlyInline = true,
+                                                testTag = "print_indent_${ind.id}",
+                                                onClick = {
+                                                    val html = PrintAndExportService.buildPurchaseOrderHtml(company, ind, null)
+                                                    PrintAndExportService.printHtmlDocument(context, "GVPL_${ind.docNo.replace("/", "_")}", html)
+                                                }
+                                            )
+                                        )
+                                        if (canModifyPurchase) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_${ind.id}",
+                                                    label = "Edit Indent",
+                                                    icon = GvplIcons.EditPen,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    iconOnlyInline = true,
+                                                    testTag = "edit_indent_${ind.id}",
+                                                    onClick = { editingIndent = ind }
+                                                )
+                                            )
+                                            if (ind.status != "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "reverse_${ind.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        testTag = "reverse_indent_${ind.id}",
+                                                        onClick = { viewModel.reverseWorkflowRecord("purchase_orders", ind.id, ind.docNo) }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        if (canDeletePurchase) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_${ind.id}",
+                                                    label = "Delete Indent",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    iconOnlyInline = true,
+                                                    testTag = "delete_indent_${ind.id}",
+                                                    onClick = { viewModel.deleteRecord("purchase_orders", ind.id, ind.docNo) }
+                                                )
+                                            )
                                         }
                                     }
-                                    if (canDeletePurchase) {
-                                        IconButton(onClick = { viewModel.deleteRecord("purchase_orders", ind.id, ind.docNo) }) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete indent", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
+                                )
                             }
                             if (ind.remark.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
@@ -737,27 +782,63 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                         color = t.textSecondary
                                     )
                                 }
-                                Row {
-                                    IconButton(
-                                        onClick = {
-                                            val html = PrintAndExportService.buildPurchaseOrderHtml(company, rfq, rfqParty)
-                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${rfq.docNo.replace("/", "_")}", html)
-                                        },
-                                        modifier = Modifier.testTag("print_rfq_${rfq.id}")
-                                    ) {
-                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print RFQ PDF", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                    }
-                                    if (canModifyPurchase) {
-                                        IconButton(onClick = { editingRfq = rfq }, modifier = Modifier.testTag("edit_rfq_${rfq.id}")) {
-                                            Icon(GvplIcons.EditPen, contentDescription = "Edit RFQ", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                AdaptiveRowActions(
+                                    menuTag = "rfq_actions_${rfq.id}",
+                                    actions = buildList {
+                                        add(
+                                            ErpRowAction(
+                                                id = "print_${rfq.id}",
+                                                label = "Print RFQ PDF",
+                                                icon = GvplIcons.PrintDoc,
+                                                iconOnlyInline = true,
+                                                testTag = "print_rfq_${rfq.id}",
+                                                onClick = {
+                                                    val html = PrintAndExportService.buildPurchaseOrderHtml(company, rfq, rfqParty)
+                                                    PrintAndExportService.printHtmlDocument(context, "GVPL_${rfq.docNo.replace("/", "_")}", html)
+                                                }
+                                            )
+                                        )
+                                        if (canModifyPurchase) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_${rfq.id}",
+                                                    label = "Edit RFQ",
+                                                    icon = GvplIcons.EditPen,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    iconOnlyInline = true,
+                                                    testTag = "edit_rfq_${rfq.id}",
+                                                    onClick = { editingRfq = rfq }
+                                                )
+                                            )
+                                            if (rfq.status != "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "reverse_${rfq.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        testTag = "reverse_rfq_${rfq.id}",
+                                                        onClick = { viewModel.reverseWorkflowRecord("purchase_orders", rfq.id, rfq.docNo) }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        if (canDeletePurchase) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_${rfq.id}",
+                                                    label = "Delete RFQ",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    iconOnlyInline = true,
+                                                    testTag = "delete_rfq_${rfq.id}",
+                                                    onClick = { viewModel.deleteRecord("purchase_orders", rfq.id, rfq.docNo) }
+                                                )
+                                            )
                                         }
                                     }
-                                    if (canDeletePurchase) {
-                                        IconButton(onClick = { viewModel.deleteRecord("purchase_orders", rfq.id, rfq.docNo) }) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete RFQ", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
+                                )
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -878,30 +959,63 @@ fun PurchaseModuleScreen(viewModel: ErpViewModel) {
                                         color = t.textSecondary
                                     )
                                 }
-                                Row {
-                                    IconButton(
-                                        onClick = {
-                                            val html = PrintAndExportService.buildPurchaseOrderHtml(company, doc, matchedParty)
-                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${doc.docNo.replace("/", "_")}", html)
-                                        },
-                                        modifier = Modifier.testTag("print_po_${row.key}")
-                                    ) {
-                                        Icon(GvplIcons.PrintDoc, contentDescription = "Print official PO PDF", tint = t.textPrimary, modifier = Modifier.size(18.dp))
-                                    }
-                                    if (canModifyPurchase) {
-                                        IconButton(
-                                            onClick = { editingPo = doc },
-                                            modifier = Modifier.testTag("edit_po_${row.key}")
-                                        ) {
-                                            Icon(GvplIcons.EditPen, contentDescription = "Edit PO", tint = t.accentPrimary, modifier = Modifier.size(18.dp))
+                                AdaptiveRowActions(
+                                    menuTag = "po_actions_${row.key}",
+                                    actions = buildList {
+                                        add(
+                                            ErpRowAction(
+                                                id = "print_po_${row.key}",
+                                                label = "Print Official PO PDF",
+                                                icon = GvplIcons.PrintDoc,
+                                                iconOnlyInline = true,
+                                                testTag = "print_po_${row.key}",
+                                                onClick = {
+                                                    val html = PrintAndExportService.buildPurchaseOrderHtml(company, doc, matchedParty)
+                                                    PrintAndExportService.printHtmlDocument(context, "GVPL_${doc.docNo.replace("/", "_")}", html)
+                                                }
+                                            )
+                                        )
+                                        if (canModifyPurchase) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "edit_po_${row.key}",
+                                                    label = "Edit PO",
+                                                    icon = GvplIcons.EditPen,
+                                                    tone = RowActionTone.PRIMARY,
+                                                    iconOnlyInline = true,
+                                                    testTag = "edit_po_${row.key}",
+                                                    onClick = { editingPo = doc }
+                                                )
+                                            )
+                                            if (doc.status != "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "reverse_po_${row.key}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        testTag = "reverse_po_${row.key}",
+                                                        onClick = { viewModel.reverseWorkflowRecord("purchase_orders", doc.id, doc.docNo) }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        if (canDeletePurchase) {
+                                            add(
+                                                ErpRowAction(
+                                                    id = "delete_po_${row.key}",
+                                                    label = "Delete PO",
+                                                    icon = GvplIcons.TrashDelete,
+                                                    group = RowActionGroup.DELETE,
+                                                    iconOnlyInline = true,
+                                                    testTag = "delete_po_${row.key}",
+                                                    onClick = { viewModel.deleteRecord("purchase_orders", doc.id, doc.docNo) }
+                                                )
+                                            )
                                         }
                                     }
-                                    if (canDeletePurchase) {
-                                        IconButton(onClick = { viewModel.deleteRecord("purchase_orders", doc.id, doc.docNo) }) {
-                                            Icon(GvplIcons.TrashDelete, contentDescription = "Delete PO", tint = t.dangerInk, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
+                                )
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

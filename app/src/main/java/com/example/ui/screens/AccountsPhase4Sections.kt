@@ -58,7 +58,11 @@ import com.example.data.GvplSalesCatalog
 import com.example.data.PartyRecord
 import com.example.data.Phase4Engines
 import com.example.services.ShareAndLabelService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.ErpDropdownField
+import com.example.ui.components.ErpRowAction
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.theme.LocalGvplTheme
 import com.example.viewmodel.ErpViewModel
 import java.util.Locale
@@ -304,44 +308,80 @@ fun PdcBankReconTabSection(
                             Text(rec.status, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
                     }
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (!isBounced && rec.status != "CLEARED" && rec.status != "RECONCILED" && (caps.canModify || caps.isAdmin)) {
-                            OutlinedButton(onClick = {
-                                val linked = vouchers.firstOrNull {
-                                    rec.voucherRefNo.isNotBlank() &&
-                                        it.voucherNo.equals(rec.voucherRefNo.trim(), true) &&
-                                        !AccountsGstValidation.isVoucherCancelled(it) &&
-                                        it.balanceAmount > 0.01
-                                }
-                                if (linked != null) {
-                                    clearPrompt = rec to linked
-                                } else {
-                                    viewModel.saveBankingComplianceRecord(rec.copy(status = "CLEARED", clearedDate = GvplSalesCatalog.todayIso()))
-                                }
-                            }) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = "Clear", modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Mark Cleared")
+                    AdaptiveRowActions(
+                        actions = buildList {
+                            if (!isBounced && rec.status != "CLEARED" && rec.status != "RECONCILED" && (caps.canModify || caps.isAdmin)) {
+                                add(
+                                    ErpRowAction(
+                                        id = "clear_pdc_${rec.id}",
+                                        label = "Mark Cleared",
+                                        shortLabel = "Mark Cleared",
+                                        icon = Icons.Default.CheckCircle,
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.SUCCESS,
+                                        testTag = "clear_pdc_${rec.id}",
+                                        onClick = {
+                                            val linked = vouchers.firstOrNull {
+                                                rec.voucherRefNo.isNotBlank() &&
+                                                    it.voucherNo.equals(rec.voucherRefNo.trim(), true) &&
+                                                    !AccountsGstValidation.isVoucherCancelled(it) &&
+                                                    it.balanceAmount > 0.01
+                                            }
+                                            if (linked != null) {
+                                                clearPrompt = rec to linked
+                                            } else {
+                                                viewModel.saveBankingComplianceRecord(rec.copy(status = "CLEARED", clearedDate = GvplSalesCatalog.todayIso()))
+                                            }
+                                        }
+                                    )
+                                )
+                                add(
+                                    ErpRowAction(
+                                        id = "bounce_pdc_${rec.id}",
+                                        label = "Mark Bounced",
+                                        shortLabel = "Mark Bounced",
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.WARNING,
+                                        testTag = "bounce_pdc_${rec.id}",
+                                        onClick = {
+                                            viewModel.saveBankingComplianceRecord(rec.copy(status = "BOUNCED"))
+                                        }
+                                    )
+                                )
                             }
-                            OutlinedButton(onClick = {
-                                viewModel.saveBankingComplianceRecord(rec.copy(status = "BOUNCED"))
-                            }) { Text("Mark Bounced") }
-                        }
-                        if (canEditRec) {
-                            IconButton(onClick = { editingRec = rec }) {
-                                Icon(if (isBounced) Icons.Default.Restore else Icons.Default.Edit, contentDescription = if (isBounced) "Admin Reopen" else "Edit Entry")
+                            if (canEditRec) {
+                                add(
+                                    ErpRowAction(
+                                        id = "edit_pdc_${rec.id}",
+                                        label = if (isBounced) "Admin Reopen" else "Edit Entry",
+                                        shortLabel = if (isBounced) "Reopen" else "Edit",
+                                        icon = if (isBounced) Icons.Default.Restore else Icons.Default.Edit,
+                                        group = if (isBounced) RowActionGroup.REVERSE else RowActionGroup.SAFE,
+                                        tone = RowActionTone.PRIMARY,
+                                        iconOnlyInline = true,
+                                        testTag = "edit_pdc_${rec.id}",
+                                        onClick = { editingRec = rec }
+                                    )
+                                )
                             }
-                        }
-                        if (canDeleteRec) {
-                            IconButton(onClick = { viewModel.deleteBankingComplianceRecord(rec) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete PDC", tint = MaterialTheme.colorScheme.error)
+                            if (canDeleteRec) {
+                                add(
+                                    ErpRowAction(
+                                        id = "delete_pdc_${rec.id}",
+                                        label = "Delete PDC",
+                                        shortLabel = "Delete",
+                                        icon = Icons.Default.Delete,
+                                        group = RowActionGroup.DELETE,
+                                        tone = RowActionTone.DANGER,
+                                        iconOnlyInline = true,
+                                        testTag = "delete_pdc_${rec.id}",
+                                        onClick = { viewModel.deleteBankingComplianceRecord(rec) }
+                                    )
+                                )
                             }
-                        }
-                    }
+                        },
+                        menuTag = "pdc_actions_${rec.id}"
+                    )
                 }
             }
         }
@@ -562,23 +602,54 @@ fun TdsTcsTabSection(
                             Text(rec.status, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (!isFiled && (caps.canModify || caps.isAdmin)) {
-                            OutlinedButton(onClick = { depositTarget = rec }) {
-                                Text("Deposit / Challan")
+                    AdaptiveRowActions(
+                        actions = buildList {
+                            if (!isFiled && (caps.canModify || caps.isAdmin)) {
+                                add(
+                                    ErpRowAction(
+                                        id = "deposit_tds_${rec.id}",
+                                        label = "Deposit / Challan",
+                                        shortLabel = "Deposit / Challan",
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.PRIMARY,
+                                        testTag = "deposit_tds_${rec.id}",
+                                        onClick = { depositTarget = rec }
+                                    )
+                                )
                             }
-                        }
-                        if (canEditRec) {
-                            IconButton(onClick = { editingRec = rec }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit TDS Entry")
+                            if (canEditRec) {
+                                add(
+                                    ErpRowAction(
+                                        id = "edit_tds_${rec.id}",
+                                        label = "Edit TDS Entry",
+                                        shortLabel = "Edit",
+                                        icon = Icons.Default.Edit,
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.PRIMARY,
+                                        iconOnlyInline = true,
+                                        testTag = "edit_tds_${rec.id}",
+                                        onClick = { editingRec = rec }
+                                    )
+                                )
                             }
-                        }
-                        if (canDeleteRec) {
-                            IconButton(onClick = { viewModel.deleteBankingComplianceRecord(rec) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete TDS", tint = MaterialTheme.colorScheme.error)
+                            if (canDeleteRec) {
+                                add(
+                                    ErpRowAction(
+                                        id = "delete_tds_${rec.id}",
+                                        label = "Delete TDS",
+                                        shortLabel = "Delete",
+                                        icon = Icons.Default.Delete,
+                                        group = RowActionGroup.DELETE,
+                                        tone = RowActionTone.DANGER,
+                                        iconOnlyInline = true,
+                                        testTag = "delete_tds_${rec.id}",
+                                        onClick = { viewModel.deleteBankingComplianceRecord(rec) }
+                                    )
+                                )
                             }
-                        }
-                    }
+                        },
+                        menuTag = "tds_actions_${rec.id}"
+                    )
                 }
             }
         }

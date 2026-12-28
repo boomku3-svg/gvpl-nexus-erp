@@ -61,11 +61,15 @@ import com.example.data.MaintenanceValidation
 import com.example.data.Phase3Engines
 import com.example.data.PmDueStatus
 import com.example.services.PrintAndExportService
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KpiTile
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.SectionToolbar
 import com.example.ui.components.StatusBadge
 import com.example.ui.icons.GvplIcons
@@ -413,68 +417,95 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                         Spacer(Modifier.height(10.dp))
                         HorizontalDivider(color = t.border)
                         Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (rec.status != "RESOLVED" && canModify) {
-                                Button(
-                                    onClick = { resolvingBreakdown = rec },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_bd_resolve_$idx"),
-                                    shape = RoundedCornerShape(6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(GvplIcons.Check, contentDescription = "Complete breakdown", modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Complete & Log Spares", style = MaterialTheme.typography.labelMedium)
+                        AdaptiveRowActions(
+                            actions = buildList {
+                                if (rec.status != "RESOLVED" && canModify) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "resolve_bd_${rec.id}",
+                                            label = "Complete & Log Spares",
+                                            shortLabel = "Complete & Log Spares",
+                                            icon = GvplIcons.Check,
+                                            group = RowActionGroup.SAFE,
+                                            tone = RowActionTone.SUCCESS,
+                                            testTag = "mnt_bd_resolve_$idx",
+                                            onClick = { resolvingBreakdown = rec }
+                                        )
+                                    )
                                 }
-                            }
-                            if (canModify) {
-                                OutlinedButton(
-                                    onClick = { issuingSpareFor = rec },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_bd_spare_$idx"),
-                                    shape = RoundedCornerShape(6.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(GvplIcons.Store, contentDescription = "Issue spare from store", modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Issue Spare", style = MaterialTheme.typography.labelMedium)
+                                if (rec.status == "RESOLVED" && canModify) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "reverse_bd_${rec.id}",
+                                            label = "Reverse Stage (Reopen Breakdown)",
+                                            shortLabel = "Reverse Stage",
+                                            icon = GvplIcons.RefreshSync,
+                                            group = RowActionGroup.REVERSE,
+                                            tone = RowActionTone.WARNING,
+                                            testTag = "mnt_bd_reverse_$idx",
+                                            onClick = { viewModel.reverseWorkflowRecord("machine_downtime", rec.id, rec.logNo.ifBlank { rec.machineName }) }
+                                        )
+                                    )
                                 }
-                                OutlinedButton(
-                                    onClick = { editingBreakdown = rec; showBreakdownDialog = true },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_bd_edit_$idx"),
-                                    shape = RoundedCornerShape(6.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(GvplIcons.EditPen, contentDescription = "Edit breakdown", modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Edit", style = MaterialTheme.typography.labelMedium)
+                                if (canModify) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "spare_bd_${rec.id}",
+                                            label = "Issue Spare from Store",
+                                            shortLabel = "Issue Spare",
+                                            icon = GvplIcons.Store,
+                                            group = RowActionGroup.SAFE,
+                                            tone = RowActionTone.DEFAULT,
+                                            testTag = "mnt_bd_spare_$idx",
+                                            onClick = { issuingSpareFor = rec }
+                                        )
+                                    )
+                                    add(
+                                        ErpRowAction(
+                                            id = "edit_bd_${rec.id}",
+                                            label = "Edit Breakdown",
+                                            shortLabel = "Edit",
+                                            icon = GvplIcons.EditPen,
+                                            group = RowActionGroup.SAFE,
+                                            tone = RowActionTone.PRIMARY,
+                                            testTag = "mnt_bd_edit_$idx",
+                                            onClick = { editingBreakdown = rec; showBreakdownDialog = true }
+                                        )
+                                    )
                                 }
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    val html = PrintAndExportService.buildBreakdownSlipHtml(company, rec)
-                                    PrintAndExportService.printHtmlDocument(context, "GVPL_${rec.logNo}", html)
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("mnt_bd_print_$idx"),
-                                shape = RoundedCornerShape(6.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Icon(GvplIcons.PrintDoc, contentDescription = "Print slip", modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Print Slip", style = MaterialTheme.typography.labelMedium)
-                            }
-                            if (canDelete) {
-                                IconButton(
-                                    onClick = { viewModel.deleteMachineDowntime(rec) },
-                                    modifier = Modifier.testTag("mnt_bd_del_$idx")
-                                ) {
-                                    Icon(GvplIcons.TrashDelete, contentDescription = "Delete breakdown", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                add(
+                                    ErpRowAction(
+                                        id = "print_bd_${rec.id}",
+                                        label = "Print Breakdown Slip",
+                                        shortLabel = "Print Slip",
+                                        icon = GvplIcons.PrintDoc,
+                                        group = RowActionGroup.SAFE,
+                                        tone = RowActionTone.DEFAULT,
+                                        testTag = "mnt_bd_print_$idx",
+                                        onClick = {
+                                            val html = PrintAndExportService.buildBreakdownSlipHtml(company, rec)
+                                            PrintAndExportService.printHtmlDocument(context, "GVPL_${rec.logNo}", html)
+                                        }
+                                    )
+                                )
+                                if (canDelete) {
+                                    add(
+                                        ErpRowAction(
+                                            id = "del_bd_${rec.id}",
+                                            label = "Delete Breakdown",
+                                            shortLabel = "Delete",
+                                            icon = GvplIcons.TrashDelete,
+                                            group = RowActionGroup.DELETE,
+                                            tone = RowActionTone.DANGER,
+                                            iconOnlyInline = true,
+                                            testTag = "mnt_bd_del_$idx",
+                                            onClick = { viewModel.deleteMachineDowntime(rec) }
+                                        )
+                                    )
                                 }
-                            }
-                        }
+                            },
+                            menuTag = "mnt_bd_actions_$idx"
+                        )
                     }
                 }
             }
@@ -540,24 +571,41 @@ fun MaintenanceSuiteScreen(viewModel: ErpViewModel) {
                                     )
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (canModify) {
-                                    IconButton(
-                                        onClick = { editingActivity = act; showActivityDialog = true },
-                                        modifier = Modifier.testTag("mnt_act_edit_$idx")
-                                    ) {
-                                        Icon(GvplIcons.EditPen, contentDescription = "Edit activity", tint = t.warningInk, modifier = Modifier.size(18.dp))
+                            AdaptiveRowActions(
+                                actions = buildList {
+                                    if (canModify) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "edit_act_${act.id}",
+                                                label = "Edit Activity",
+                                                shortLabel = "Edit",
+                                                icon = GvplIcons.EditPen,
+                                                group = RowActionGroup.SAFE,
+                                                tone = RowActionTone.WARNING,
+                                                iconOnlyInline = true,
+                                                testTag = "mnt_act_edit_$idx",
+                                                onClick = { editingActivity = act; showActivityDialog = true }
+                                            )
+                                        )
                                     }
-                                }
-                                if (canDelete) {
-                                    IconButton(
-                                        onClick = { viewModel.deleteRecord("config_masters", act.id, act.name) },
-                                        modifier = Modifier.testTag("mnt_act_del_$idx")
-                                    ) {
-                                        Icon(GvplIcons.TrashDelete, contentDescription = "Delete activity", tint = t.dangerInk, modifier = Modifier.size(18.dp))
+                                    if (canDelete) {
+                                        add(
+                                            ErpRowAction(
+                                                id = "del_act_${act.id}",
+                                                label = "Delete Activity",
+                                                shortLabel = "Delete",
+                                                icon = GvplIcons.TrashDelete,
+                                                group = RowActionGroup.DELETE,
+                                                tone = RowActionTone.DANGER,
+                                                iconOnlyInline = true,
+                                                testTag = "mnt_act_del_$idx",
+                                                onClick = { viewModel.deleteRecord("config_masters", act.id, act.name) }
+                                            )
+                                        )
                                     }
-                                }
-                            }
+                                },
+                                menuTag = "mnt_act_actions_$idx"
+                            )
                         }
                         Spacer(Modifier.height(8.dp))
                         FlowRow(

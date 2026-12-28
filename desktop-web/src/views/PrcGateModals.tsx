@@ -373,71 +373,144 @@ export const PrcSetProcessesModal: React.FC<PrcSetProcessesModalProps> = ({ prc,
     >
       <div className="space-y-3">
         <p className="text-xs text-[var(--gvpl-text-sec)]">
-          Choose the Initial Stage where shop-floor execution starts and mark outsourced stages.
+          All standard route steps start enabled. Uncheck to skip a step, reorder, toggle In-House vs Vendor, and set preferred vendor &amp; SLA days.
         </p>
-        <div className="space-y-1.5">
-          {steps.map((step, idx) => (
-            <div
-              key={`${step.processName}_${idx}`}
-              className={`p-2 rounded-lg border flex items-center justify-between gap-2 text-xs ${
-                step.isInitial
-                  ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)]'
-                  : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)]'
-              }`}
-            >
-              <label className="flex items-center gap-2 cursor-pointer flex-1">
-                <input
-                  type="radio"
-                  name="prc_initial_stage"
-                  checked={step.isInitial}
-                  onChange={() => setSteps((prev) => prev.map((s, i) => ({ ...s, isInitial: i === idx })))}
-                />
-                <span className="font-mono text-[11px] text-[var(--gvpl-text-meta)]">#{idx + 1}</span>
-                <span className="font-semibold text-[var(--gvpl-text)]">{step.processName}</span>
-                {step.isInitial && <StatusBadge label="INITIAL" className="bg-sky-500/15 text-sky-700" />}
-              </label>
-              <label className="flex items-center gap-1 text-[11px] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={step.isOutsource}
-                  onChange={(e) =>
-                    setSteps((prev) => prev.map((s, i) => (i === idx ? { ...s, isOutsource: e.target.checked } : s)))
-                  }
-                />
-                Outsource
-              </label>
-              <button
-                type="button"
-                aria-label={`Move up ${step.processName}`}
-                disabled={idx === 0}
-                onClick={() =>
-                  setSteps((prev) => {
-                    const next = [...prev];
-                    const [moved] = next.splice(idx, 1);
-                    next.splice(idx - 1, 0, moved);
-                    return next;
-                  })
-                }
-                className="p-1 rounded border border-[var(--gvpl-border)] disabled:opacity-40"
+        <div className="space-y-2">
+          {steps.map((step, idx) => {
+            const isEnabled = step.enabled !== false;
+            return (
+              <div
+                key={`${step.processName}_${idx}`}
+                className={`p-2.5 rounded-lg border space-y-2 text-xs ${
+                  !isEnabled
+                    ? 'border-dashed border-[var(--gvpl-border)] bg-slate-50/60 dark:bg-slate-900/30 opacity-65'
+                    : step.isInitial
+                      ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)]'
+                      : 'border-[var(--gvpl-border)] bg-[var(--gvpl-card)]'
+                }`}
               >
-                <ArrowUp className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                aria-label={`Remove ${step.processName}`}
-                disabled={steps.length <= 1}
-                onClick={() =>
-                  setSteps((prev) => {
-                    const rem = prev.filter((_, i) => i !== idx);
-                    return rem.some((r) => r.isInitial) ? rem : rem.map((r, i) => ({ ...r, isInitial: i === 0 }));
-                  })
-                }
-                className="p-1 rounded text-rose-600 disabled:opacity-40"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-1 min-w-[180px]">
+                    <input
+                      type="checkbox"
+                      aria-label={`Enable ${step.processName}`}
+                      checked={isEnabled}
+                      onChange={(e) =>
+                        setSteps((prev) =>
+                          prev.map((s, i) =>
+                            i === idx ? { ...s, enabled: e.target.checked, isInitial: e.target.checked ? s.isInitial : false } : s
+                          )
+                        )
+                      }
+                    />
+                    <input
+                      type="radio"
+                      name="prc_initial_stage"
+                      disabled={!isEnabled}
+                      checked={step.isInitial && isEnabled}
+                      onChange={() => setSteps((prev) => prev.map((s, i) => ({ ...s, isInitial: i === idx })))}
+                      title="Set as Initial Stage"
+                    />
+                    <span className="font-mono text-[11px] text-[var(--gvpl-text-meta)]">#{idx + 1}</span>
+                    <span className={`font-semibold text-[var(--gvpl-text)] ${!isEnabled ? 'line-through' : ''}`}>
+                      {step.processName}
+                    </span>
+                    {step.isInitial && isEnabled && <StatusBadge label="INITIAL" className="bg-sky-500/15 text-sky-700" />}
+                    {!isEnabled && <StatusBadge label="SKIPPED" className="bg-slate-500/15 text-slate-600" />}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label={`Execution mode for ${step.processName}`}
+                      value={step.isOutsource ? 'VENDOR' : 'IN_HOUSE'}
+                      onChange={(e) =>
+                        setSteps((prev) =>
+                          prev.map((s, i) => (i === idx ? { ...s, isOutsource: e.target.value === 'VENDOR' } : s))
+                        )
+                      }
+                      className="px-2 py-1 text-[11px] font-semibold rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+                    >
+                      <option value="IN_HOUSE">IN-HOUSE</option>
+                      <option value="VENDOR">VENDOR</option>
+                    </select>
+                    <button
+                      type="button"
+                      aria-label={`Move up ${step.processName}`}
+                      disabled={idx === 0}
+                      onClick={() =>
+                        setSteps((prev) => {
+                          const next = [...prev];
+                          const [moved] = next.splice(idx, 1);
+                          next.splice(idx - 1, 0, moved);
+                          return next;
+                        })
+                      }
+                      className="p-1 rounded border border-[var(--gvpl-border)] disabled:opacity-40"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Move down ${step.processName}`}
+                      disabled={idx === steps.length - 1}
+                      onClick={() =>
+                        setSteps((prev) => {
+                          const next = [...prev];
+                          const [moved] = next.splice(idx, 1);
+                          next.splice(idx + 1, 0, moved);
+                          return next;
+                        })
+                      }
+                      className="p-1 rounded border border-[var(--gvpl-border)] disabled:opacity-40"
+                    >
+                      <ArrowUp className="w-3 h-3 rotate-180" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${step.processName}`}
+                      disabled={steps.length <= 1}
+                      onClick={() =>
+                        setSteps((prev) => {
+                          const rem = prev.filter((_, i) => i !== idx);
+                          return rem.some((r) => r.isInitial) ? rem : rem.map((r, i) => ({ ...r, isInitial: i === 0 }));
+                        })
+                      }
+                      className="p-1 rounded text-rose-600 disabled:opacity-40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                {step.isOutsource && isEnabled && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pl-6">
+                    <div className="sm:col-span-2">
+                      <input
+                        value={step.preferredVendor || ''}
+                        onChange={(e) =>
+                          setSteps((prev) =>
+                            prev.map((s, i) => (i === idx ? { ...s, preferredVendor: e.target.value } : s))
+                          )
+                        }
+                        placeholder="Preferred vendor name..."
+                        className="w-full px-2 py-1 text-[11px] rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+                      />
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      value={step.slaDays || ''}
+                      onChange={(e) =>
+                        setSteps((prev) =>
+                          prev.map((s, i) => (i === idx ? { ...s, slaDays: Math.max(0, Number(e.target.value) || 0) } : s))
+                        )
+                      }
+                      placeholder="SLA days"
+                      className="w-full px-2 py-1 text-[11px] font-mono rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
         <div className="flex items-end gap-2 pt-2 border-t border-[var(--gvpl-border)]">
           <div className="flex-1">

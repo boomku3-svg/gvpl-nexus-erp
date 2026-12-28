@@ -100,7 +100,8 @@ fun DashboardScreen(
     val allFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
     var stageFilter by remember { mutableStateOf("ACTIVE") }
 
-    val onlineUsers = remember(members) { members.count { it.active && it.role != "pending" && it.online } }
+    val onlineUsersList by viewModel.onlineUsers.collectAsStateWithLifecycle()
+    val onlineUsers = onlineUsersList.size
     val pendingApprovals = remember(members) { members.filter { !it.active || it.role == "pending" } }
 
     val syncBadgeTone = when (cloudSync.level) {

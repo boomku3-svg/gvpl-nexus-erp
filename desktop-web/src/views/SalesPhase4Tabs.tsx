@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Edit2, PhoneCall, ShieldCheck, Trash2, TrendingUp, Wrench, XCircle } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
+import { AdaptiveRowActions, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { exportToCsv } from '../lib/csv';
 import { daysUntilDate, fmtInr, todayDisplayDate } from '../lib/phase4Engines';
@@ -386,59 +386,64 @@ export const SalesCrmAndWarrantyTab: React.FC<Props> = ({ mode, search, addTrigg
                       </div>
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        {canModify && mode === 'CRM_FOLLOWUP' && rec.status === 'OPEN' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void quickStatus(rec, 'WON', 'WON')}
-                              className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                            >
-                              <CheckCircle2 className="w-3 h-3" /> Won
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setLostPromptRec(rec);
-                                setLostPromptReason(rec.lostReason || '');
-                                setLostPromptErr(null);
-                              }}
-                              className="inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-semibold bg-rose-600 text-white"
-                            >
-                              <XCircle className="w-3 h-3" /> Lost
-                            </button>
-                          </>
-                        )}
-                        {canModify && mode === 'WARRANTY_SERVICE' && !isClosedCrmStatus(rec.status) && (
-                          <button
-                            type="button"
-                            onClick={() => void quickStatus(rec, 'RESOLVED', 'CLOSED')}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                          >
-                            <CheckCircle2 className="w-3 h-3" /> Resolve
-                          </button>
-                        )}
-                        {canModify && (!isClosedCrmStatus(rec.status) || isAdmin) && (
-                          <button
-                            type="button"
-                            onClick={() => openModal(rec)}
-                            className="p-1.5 rounded bg-[var(--gvpl-header)] text-[var(--gvpl-text)]"
-                            title={isClosedCrmStatus(rec.status) ? 'Admin Override Edit' : 'Edit'}
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {canDelete && (!isClosedCrmStatus(rec.status) || isAdmin) && (
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(rec)}
-                            className="p-1.5 rounded bg-rose-500/15 text-rose-600"
-                            title={isClosedCrmStatus(rec.status) ? 'Admin Override Delete' : 'Delete'}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                      <AdaptiveRowActions
+                        align="right"
+                        actions={[
+                          {
+                            id: 'crm-won',
+                            label: 'Mark Won',
+                            shortLabel: 'Won',
+                            icon: <CheckCircle2 className="w-3 h-3" />,
+                            tone: 'success',
+                            inlineClassName: 'inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white',
+                            hidden: !(canModify && mode === 'CRM_FOLLOWUP' && rec.status === 'OPEN'),
+                            onClick: () => void quickStatus(rec, 'WON', 'WON'),
+                          },
+                          {
+                            id: 'crm-lost',
+                            label: 'Mark Lost',
+                            shortLabel: 'Lost',
+                            icon: <XCircle className="w-3 h-3" />,
+                            tone: 'danger',
+                            inlineClassName: 'inline-flex items-center gap-0.5 px-2 py-1 rounded text-[11px] font-semibold bg-rose-600 text-white',
+                            hidden: !(canModify && mode === 'CRM_FOLLOWUP' && rec.status === 'OPEN'),
+                            onClick: () => {
+                              setLostPromptRec(rec);
+                              setLostPromptReason(rec.lostReason || '');
+                              setLostPromptErr(null);
+                            },
+                          },
+                          {
+                            id: 'crm-resolve',
+                            label: 'Mark Resolved',
+                            shortLabel: 'Resolve',
+                            icon: <CheckCircle2 className="w-3 h-3" />,
+                            tone: 'success',
+                            inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white',
+                            hidden: !(canModify && mode === 'WARRANTY_SERVICE' && !isClosedCrmStatus(rec.status)),
+                            onClick: () => void quickStatus(rec, 'RESOLVED', 'CLOSED'),
+                          },
+                          {
+                            id: 'crm-edit',
+                            label: isClosedCrmStatus(rec.status) ? 'Admin Override Edit' : 'Edit Entry',
+                            icon: <Edit2 className="w-3.5 h-3.5" />,
+                            iconOnlyInline: true,
+                            inlineClassName: 'p-1.5 rounded bg-[var(--gvpl-header)] text-[var(--gvpl-text)]',
+                            hidden: !(canModify && (!isClosedCrmStatus(rec.status) || isAdmin)),
+                            onClick: () => openModal(rec),
+                          },
+                          {
+                            id: 'crm-del',
+                            label: isClosedCrmStatus(rec.status) ? 'Admin Override Delete' : 'Delete Entry',
+                            icon: <Trash2 className="w-3.5 h-3.5" />,
+                            group: 'delete',
+                            iconOnlyInline: true,
+                            inlineClassName: 'p-1.5 rounded bg-rose-500/15 text-rose-600',
+                            hidden: !(canDelete && (!isClosedCrmStatus(rec.status) || isAdmin)),
+                            onClick: () => void handleDelete(rec),
+                          },
+                        ]}
+                      />
                     </td>
                   </tr>
                 );

@@ -913,6 +913,8 @@ fun StoreIssueDialog(
                     qty = StoreValidation.roundQty(q),
                     returnable = if (isMrRequest) false else returnable,
                     issuedTo = issuedTo.trim(),
+                    allocationTarget = if (salesOrderRef.isNotBlank() || prcs.firstOrNull { it.prcNo.equals(prcNo.trim(), true) }?.soNo?.isNotBlank() == true) "SALES_ORDER" else "GENERAL_STOCK",
+                    soNo = salesOrderRef.trim().ifBlank { prcs.firstOrNull { it.prcNo.equals(prcNo.trim(), true) }?.soNo.orEmpty() }.take(60),
                     lineItemsText = whEncoded,
                     status = savedStatus,
                     remark = remark.trim()

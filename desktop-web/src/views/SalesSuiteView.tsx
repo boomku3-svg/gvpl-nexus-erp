@@ -18,6 +18,7 @@ import {
   Printer,
   QrCode,
   ReceiptText,
+  RotateCcw,
   Search,
   ShoppingCart,
   Trash2,
@@ -25,13 +26,28 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
+import { AdaptiveRowActions, KpiCard, Modal, StatusBadge, type RowActionItem } from '../components/UiPrimitives';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import { DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
 import { addDaysDmy, openEmailShare, openWhatsAppShare } from '../lib/enterpriseEngines';
 import { mergeSalesGovernanceMeta, parseSalesGovernanceMeta } from '../lib/enterpriseUpgradeEngine';
+import {
+  SalesOrder360Drawer,
+  WeightedOrderProgressBar,
+} from '../components/SalesOrder360Drawer';
+import {
+  buildSalesOrder360Dossier,
+  type SalesOrder360Dossier,
+} from '../lib/orderTracking360Engine';
+import {
+  buildReservedValveSerialDoc,
+  formatSerialRangeSummary,
+  makeSoLineKey,
+  normalizeSerialMode,
+  parseSerialListText,
+} from '../lib/valveSerialCounterEngine';
 import { matchDispatchIbrStatus, safeLower } from '../lib/cloudSanitizer';
 import type { ThermalLabelPayload } from '../lib/thermalLabelsAndMtcPrint';
 import {
@@ -148,17 +164,24 @@ export const SalesSuiteView: React.FC = () => {
     allStoreTxns,
     prcOrders: prcs,
     allPrcOrders,
+    allOutsourceChallans,
+    allValveSerials,
     allPurchaseDocs,
     qcRecords,
+    allQcRecords,
     allFinanceVouchers,
     saveRecord,
     deleteRecord,
+    reverseWorkflowRecord,
+    reserveValveSerialSequence,
     syncItemOperationalCounters,
     canWriteModule,
     canModifyModule,
     canDeleteModule,
     isAdmin,
     currentMember,
+    members: workspaceMembers,
+    user,
     pendingSalesPrefill,
     setPendingSalesPrefill,
     ibrMtcs,
@@ -170,6 +193,7 @@ export const SalesSuiteView: React.FC = () => {
   } = useErp();
 
   const [crmAddTrigger, setCrmAddTrigger] = useState(0);
+  const [cockpitDossier, setCockpitDossier] = useState<SalesOrder360Dossier | null>(null);
 
   const canWrite = canWriteModule('Packing & Dispatch');
   const canModify = canModifyModule('Packing & Dispatch');
@@ -382,13 +406,127 @@ export const SalesSuiteView: React.FC = () => {
       notify(msg, 'error');
       throw new Error(msg);
     }
+    let finalPayload = payload;
+    const serialDocsToCreate: ReturnType<typeof buildReservedValveSerialDoc>[] = [];
+    if (!existingId && payload.docType === 'SALES_ORDER') {
+      const parsedSoLines = parseSalesLines(payload.itemsJson);
+      const existingSerialSet = new Set(
+        allValveSerials.map((s) => String(s.serialNo || '').trim().toUpperCase()).filter(Boolean)
+      );
+      const seenCustomInOrder = new Set<string>();
+      let totalAutoQty = 0;
+      const customByLine: string[][] = [];
+      for (let idx = 0; idx < parsedSoLines.length; idx += 1) {
+        const ln = parsedSoLines[idx];
+        const sMode = normalizeSerialMode(ln.serialMode);
+        const lineQty = Math.ceil(Math.max(0, Number(ln.qty) || 0));
+        if (sMode === 'AUTO' && lineQty > 0) {
+          totalAutoQty += lineQty;
+          customByLine.push([]);
+        } else if (sMode === 'CUSTOM') {
+          const customList = parseSerialListText(ln.customSerials);
+          const dup = customList.find((sn) => existingSerialSet.has(sn) || seenCustomInOrder.has(sn));
+          if (dup) {
+            const msg = `Duplicate custom valve serial number "${dup}". Please provide unique serial numbers.`;
+            notify(msg, 'error');
+            throw new Error(msg);
+          }
+          customList.forEach((sn) => seenCustomInOrder.add(sn));
+          customByLine.push(customList);
+        } else {
+          customByLine.push([]);
+        }
+      }
+      if (totalAutoQty > 0 && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const msg = 'Cannot reserve AUTO valve serial numbers while offline. Reconnect to cloud or switch line mode to CUSTOM / NONE.';
+        notify(msg, 'error');
+        throw new Error(msg);
+      }
+      const autoBlock = totalAutoQty > 0 ? await reserveValveSerialSequence(totalAutoQty) : [];
+      let autoCursor = 0;
+      const allReserved: string[] = [];
+      let primaryMode: 'AUTO' | 'CUSTOM' | 'NONE' = 'NONE';
+      const uid = user?.uid || currentMember?.uid || '';
+      const activeUids = workspaceMembers.filter((m) => m.active).map((m) => m.uid);
+      const members = activeUids.length ? activeUids : uid ? [uid] : [];
+      for (let idx = 0; idx < parsedSoLines.length; idx += 1) {
+        const ln = parsedSoLines[idx];
+        const sMode = normalizeSerialMode(ln.serialMode);
+        const lineQty = Math.ceil(Math.max(0, Number(ln.qty) || 0));
+        const soLineKey = makeSoLineKey(payload.docNo, idx);
+        if (sMode === 'AUTO' && lineQty > 0) {
+          const seqSerials = autoBlock.slice(autoCursor, autoCursor + lineQty);
+          autoCursor += lineQty;
+          if (seqSerials.length > 0) {
+            primaryMode = 'AUTO';
+            allReserved.push(...seqSerials);
+            seqSerials.forEach((sn) => {
+              serialDocsToCreate.push(
+                buildReservedValveSerialDoc({
+                  serialNo: sn,
+                  soNo: payload.docNo,
+                  soLineKey,
+                  serialMode: 'AUTO',
+                  customerName: payload.customerName,
+                  productName: ln.itemName,
+                  materialGrade: ln.materialGrade,
+                  prcNo: payload.docNo,
+                  memberUids: members,
+                  createdBy: uid,
+                })
+              );
+            });
+          }
+        } else if (sMode === 'CUSTOM') {
+          const customList = customByLine[idx] || [];
+          if (customList.length > 0) {
+            if (primaryMode === 'NONE') primaryMode = 'CUSTOM';
+            allReserved.push(...customList);
+            customList.forEach((sn) => {
+              serialDocsToCreate.push(
+                buildReservedValveSerialDoc({
+                  serialNo: sn,
+                  soNo: payload.docNo,
+                  soLineKey,
+                  serialMode: 'CUSTOM',
+                  customerName: payload.customerName,
+                  productName: ln.itemName,
+                  materialGrade: ln.materialGrade,
+                  prcNo: payload.docNo,
+                  memberUids: members,
+                  createdBy: uid,
+                })
+              );
+            });
+          }
+        }
+      }
+      finalPayload = {
+        ...payload,
+        serialMode: primaryMode,
+        serialSummary: formatSerialRangeSummary(allReserved).slice(0, 120),
+      };
+    }
     await saveRecord(
       FIRESTORE_COLLECTIONS.SALES_DOCS,
       existingId,
-      payload,
-      `Sales ${payload.docType}`,
-      payload.docNo
+      finalPayload,
+      `Sales ${finalPayload.docType}`,
+      finalPayload.docNo
     );
+    if (serialDocsToCreate.length > 0) {
+      for (const vs of serialDocsToCreate) {
+        const { memberUids: _m, createdBy: _cb, ...rest } = vs;
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.VALVE_SERIALS,
+          null,
+          rest as unknown as Record<string, unknown>,
+          'Valve Serials',
+          vs.serialNo
+        ).catch(() => {});
+      }
+      notify(`Reserved ${serialDocsToCreate.length} valve serial(s) for ${finalPayload.docNo}.`, 'success');
+    }
     if (!existingId && payload.sourceDocId) {
       const parentDoc = allSalesDocs.find(
         (d) =>
@@ -1509,40 +1647,58 @@ export const SalesSuiteView: React.FC = () => {
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {canWrite && !isClosedSalesDocStatus(e.status) && (
-                            <button
-                              type="button"
-                              onClick={() => handleConvertEnquiryToQuotation(e)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
-                              title="Convert Enquiry to Sales Quotation"
-                            >
-                              Quote <ArrowRight className="w-3 h-3" />
-                            </button>
-                          )}
-                          {(canModify || canModifyNpd) && (!isClosedSalesDocStatus(e.status) || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingDoc(e);
-                                setDocModalMode('ENQUIRY');
-                              }}
-                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                              title={isClosedSalesDocStatus(e.status) ? 'Admin Override Edit' : 'Edit Enquiry'}
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canDelete && (!isClosedSalesDocStatus(e.status) || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteSalesDoc(e, 'Sales Enquiry')}
-                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title={isClosedSalesDocStatus(e.status) ? 'Admin Override Delete' : 'Delete Enquiry'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                        <div className="inline-flex justify-end">
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'quote-enq',
+                                label: 'Convert Enquiry to Sales Quotation',
+                                shortLabel: 'Quote',
+                                icon: <ArrowRight className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300',
+                                hidden: !(canWrite && !isClosedSalesDocStatus(e.status)),
+                                onClick: () => handleConvertEnquiryToQuotation(e),
+                              },
+                              {
+                                id: 'edit-enq',
+                                label: isClosedSalesDocStatus(e.status) ? 'Admin Override Edit' : 'Edit Enquiry',
+                                icon: <Edit2 className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !((canModify || canModifyNpd) && (!isClosedSalesDocStatus(e.status) || isAdmin)),
+                                onClick: () => {
+                                  setEditingDoc(e);
+                                  setDocModalMode('ENQUIRY');
+                                },
+                              },
+                              {
+                                id: 'reverse-enq',
+                                label: 'Reverse Stage',
+                                shortLabel: 'Reverse',
+                                title: `Reverse ${e.docNo} stage back to PENDING`,
+                                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                group: 'reverse',
+                                tone: 'warning',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !((canModify || canModifyNpd) && e.status !== 'PENDING'),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, e.id, 'Sales Enquiry', e.docNo),
+                              },
+                              {
+                                id: 'delete-enq',
+                                label: isClosedSalesDocStatus(e.status) ? 'Admin Override Delete' : 'Delete Enquiry',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                tone: 'danger',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !(canDelete && (!isClosedSalesDocStatus(e.status) || isAdmin)),
+                                onClick: () => void handleDeleteSalesDoc(e, 'Sales Enquiry'),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -1607,99 +1763,113 @@ export const SalesSuiteView: React.FC = () => {
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {canModify && q.status === 'PENDING' && (
-                            <button
-                              type="button"
-                              onClick={() => handleQuickStatusUpdate(q, 'APPROVED', 'Approve Quotation')}
-                              className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                              title="Approve Quotation"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canWrite && (
-                            <button
-                              type="button"
-                              onClick={() => handleReviseQuotation(q)}
-                              className="p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-                              title="Create Next Revision"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canWrite && q.status !== 'CANCELLED' && (
-                            <button
-                              type="button"
-                              onClick={() => handleConvertQuotationToOrder(q)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
-                              title="Convert to Sales Order"
-                            >
-                              SO <ArrowRight className="w-3 h-3" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!openOfficialSalesQuotationPrint(q, companyInfo, customer)) {
-                                notify('Print popup was blocked by browser. Allow popups to print PDF.', 'error');
-                              }
-                            }}
-                            className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
-                            title="Print Official GVPL Quotation PDF"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openWhatsAppShare(
-                                customer?.mobile,
-                                `GHANSHYAM VALVES PVT LTD - QUOTATION\nQuotation No: ${q.docNo} (Rev ${q.revNo || '00'}) | Date: ${q.docDate}\nCustomer: ${q.customerName}\nTotal: ${q.currency} ${Number(q.netAmount || 0).toFixed(2)}\nStatus: ${q.status}`
-                              )
-                            }
-                            className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                            title="Share Quotation on WhatsApp"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openEmailShare(
-                                customer?.email,
-                                `Sales Quotation ${q.docNo} - GVPL`,
-                                `Dear ${q.customerName},\n\nPlease find Sales Quotation ${q.docNo} (Rev ${q.revNo || '00'}) dated ${q.docDate}.\nTotal Value: ${q.currency} ${Number(q.netAmount || 0).toFixed(2)}\n\nRegards,\nGhanshyam Valves Private Limited`
-                              )
-                            }
-                            className="p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40"
-                            title="Email Quotation"
-                          >
-                            <Mail className="w-3.5 h-3.5" />
-                          </button>
-                          {canModify && (!isClosedSalesDocStatus(q.status) || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingDoc(q);
-                                setDocModalMode('QUOTATION');
-                              }}
-                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                              title={isClosedSalesDocStatus(q.status) ? 'Admin Override Edit' : 'Edit Quotation'}
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canDelete && (!isClosedSalesDocStatus(q.status) || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteSalesDoc(q, 'Sales Quotation')}
-                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title={isClosedSalesDocStatus(q.status) ? 'Admin Override Delete' : 'Delete Quotation'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                        <div className="inline-flex justify-end">
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'approve-sq',
+                                label: 'Approve Quotation',
+                                icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40',
+                                hidden: !(canModify && q.status === 'PENDING'),
+                                onClick: () => handleQuickStatusUpdate(q, 'APPROVED', 'Approve Quotation'),
+                              },
+                              {
+                                id: 'revise-sq',
+                                label: 'Create Next Revision',
+                                icon: <Copy className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40',
+                                hidden: !canWrite,
+                                onClick: () => handleReviseQuotation(q),
+                              },
+                              {
+                                id: 'so-sq',
+                                label: 'Convert to Sales Order',
+                                shortLabel: 'SO',
+                                icon: <ArrowRight className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300',
+                                hidden: !(canWrite && q.status !== 'CANCELLED'),
+                                onClick: () => handleConvertQuotationToOrder(q),
+                              },
+                              {
+                                id: 'print-sq',
+                                label: 'Print Official GVPL Quotation PDF',
+                                icon: <Printer className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]',
+                                onClick: () => {
+                                  if (!openOfficialSalesQuotationPrint(q, companyInfo, customer)) {
+                                    notify('Print popup was blocked by browser. Allow popups to print PDF.', 'error');
+                                  }
+                                },
+                              },
+                              {
+                                id: 'wa-sq',
+                                label: 'Share Quotation on WhatsApp',
+                                icon: <MessageCircle className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40',
+                                onClick: () =>
+                                  openWhatsAppShare(
+                                    customer?.mobile,
+                                    `GHANSHYAM VALVES PVT LTD - QUOTATION\nQuotation No: ${q.docNo} (Rev ${q.revNo || '00'}) | Date: ${q.docDate}\nCustomer: ${q.customerName}\nTotal: ${q.currency} ${Number(q.netAmount || 0).toFixed(2)}\nStatus: ${q.status}`
+                                  ),
+                              },
+                              {
+                                id: 'mail-sq',
+                                label: 'Email Quotation',
+                                icon: <Mail className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40',
+                                onClick: () =>
+                                  openEmailShare(
+                                    customer?.email,
+                                    `Sales Quotation ${q.docNo} - GVPL`,
+                                    `Dear ${q.customerName},\n\nPlease find Sales Quotation ${q.docNo} (Rev ${q.revNo || '00'}) dated ${q.docDate}.\nTotal Value: ${q.currency} ${Number(q.netAmount || 0).toFixed(2)}\n\nRegards,\nGhanshyam Valves Private Limited`
+                                  ),
+                              },
+                              {
+                                id: 'edit-sq',
+                                label: isClosedSalesDocStatus(q.status) ? 'Admin Override Edit' : 'Edit Quotation',
+                                icon: <Edit2 className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !(canModify && (!isClosedSalesDocStatus(q.status) || isAdmin)),
+                                onClick: () => {
+                                  setEditingDoc(q);
+                                  setDocModalMode('QUOTATION');
+                                },
+                              },
+                              {
+                                id: 'reverse-sq',
+                                label: 'Reverse Stage',
+                                shortLabel: 'Reverse',
+                                title: `Reverse ${q.docNo} stage back to PENDING`,
+                                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                group: 'reverse',
+                                tone: 'warning',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !(canModify && q.status !== 'PENDING'),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, q.id, 'Sales Quotation', q.docNo),
+                              },
+                              {
+                                id: 'delete-sq',
+                                label: isClosedSalesDocStatus(q.status) ? 'Admin Override Delete' : 'Delete Quotation',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                tone: 'danger',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !(canDelete && (!isClosedSalesDocStatus(q.status) || isAdmin)),
+                                onClick: () => void handleDeleteSalesDoc(q, 'Sales Quotation'),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -1721,6 +1891,7 @@ export const SalesSuiteView: React.FC = () => {
                 <th className="px-3 py-2.5 text-left">Date</th>
                 <th className="px-3 py-2.5 text-left">Customer &amp; PO</th>
                 <th className="px-3 py-2.5 text-left">Items</th>
+                <th className="px-3 py-2.5 text-left">360° Progress</th>
                 <th className="px-3 py-2.5 text-center">Delivery</th>
                 <th className="px-3 py-2.5 text-right">Net Value</th>
                 <th className="px-3 py-2.5 text-center">Status</th>
@@ -1730,7 +1901,7 @@ export const SalesSuiteView: React.FC = () => {
             <tbody className="divide-y divide-[var(--gvpl-border)]">
               {filteredOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-[var(--gvpl-text-meta)]">
+                  <td colSpan={9} className="px-4 py-10 text-center text-[var(--gvpl-text-meta)]">
                     No Sales Orders found. Click "+ New Sales Order" or import an approved Quotation.
                   </td>
                 </tr>
@@ -1773,6 +1944,40 @@ export const SalesSuiteView: React.FC = () => {
                           );
                         })()}
                       </td>
+                      <td className="px-3 py-2.5">
+                        {(() => {
+                          const d360 = buildSalesOrder360Dossier({
+                            order: o,
+                            storeTxns: allStoreTxns,
+                            prcs: allPrcOrders,
+                            outsourceChallans: allOutsourceChallans,
+                            qcRecords: allQcRecords,
+                            valveSerials: allValveSerials,
+                            dispatches: allDispatchRecords,
+                            financeVouchers: allFinanceVouchers,
+                          });
+                          return (
+                            <button
+                              type="button"
+                              data-testid={`so_360_btn_${o.docNo}`}
+                              onClick={() => setCockpitDossier(d360)}
+                              className="w-full text-left hover:opacity-85"
+                            >
+                              <WeightedOrderProgressBar
+                                pct={d360.breakdown.weightedPct}
+                                bottleneckLabel={d360.bottleneckLabel}
+                                bottleneckTone={d360.bottleneckTone}
+                                compact
+                              />
+                              {o.serialSummary && (
+                                <div className="text-[10px] font-mono text-[var(--gvpl-muted)] mt-0.5 truncate max-w-[170px]">
+                                  SN: {o.serialSummary}
+                                </div>
+                              )}
+                            </button>
+                          );
+                        })()}
+                      </td>
                       <td className="px-3 py-2.5 text-center font-mono">{o.deliveryDate || '-'}</td>
                       <td className="px-3 py-2.5 text-right font-mono font-bold">
                         {o.currency} {computeSalesDocTotals(o).netAmount.toFixed(2)}
@@ -1788,105 +1993,142 @@ export const SalesSuiteView: React.FC = () => {
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {ibrLine && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                navigateToIbr({
-                                  targetTab: 'ORDERS',
-                                  clientName: o.customerName,
-                                  orderNo: o.docNo,
-                                  poNo: o.refNo || '',
-                                  poDate: o.refDate || o.docDate,
-                                  description: ibrLine.itemName || '',
-                                  qty: Number(ibrLine.qty || 0),
-                                  sourceModule: 'SALES_ORDER',
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
-                              title="Check IBR Forging Stock & Allocate MTC"
-                            >
-                              <Flame className="w-3 h-3" /> IBR
-                            </button>
-                          )}
-                          {canModify && o.status === 'PENDING' && (
-                            <button
-                              type="button"
-                              onClick={() => handleQuickStatusUpdate(o, 'APPROVED', 'Approve Sales Order')}
-                              className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                              title="Approve Sales Order"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canModify && o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED' && (
-                            <button
-                              type="button"
-                              onClick={() => handleQuickStatusUpdate(o, 'SHORT_CLOSED', 'Short Close Order')}
-                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title="Short Close Order"
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!openOfficialSalesOrderPrint(o, companyInfo, customer)) {
-                                notify('Print popup was blocked by browser. Allow popups to print PDF.', 'error');
-                              }
-                            }}
-                            className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
-                            title="Print Official GVPL Sales Order PDF"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const msg = `GHANSHYAM VALVES PVT LTD - SALES ORDER\nSO No: ${o.docNo} | Date: ${o.docDate}\nCustomer: ${o.customerName}\nPO Ref: ${o.refNo || '-'}\nDelivery: ${o.deliveryDate || '-'}\nTotal: ${o.currency} ${Number(o.netAmount || 0).toFixed(2)}\nStatus: ${o.status}`;
-                              openWhatsAppShare(customer?.mobile, msg);
-                            }}
-                            className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                            title="Share Sales Order via WhatsApp"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const body = `Dear ${o.customerName},\n\nThank you for your order. Please find Sales Order confirmation details:\nSO No: ${o.docNo} (${o.docDate})\nCustomer PO: ${o.refNo || '-'}\nDelivery Date: ${o.deliveryDate || '-'}\nNet Amount: ${o.currency} ${Number(o.netAmount || 0).toFixed(2)}\n\nRegards,\nGhanshyam Valves Private Limited`;
-                              openEmailShare(customer?.email, `Sales Order Confirmation ${o.docNo}`, body);
-                            }}
-                            className="p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40"
-                            title="Share Sales Order via Email"
-                          >
-                            <Mail className="w-3.5 h-3.5" />
-                          </button>
-                          {canModify && (!isClosedSalesDocStatus(o.status) || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingDoc(o);
-                                setDocModalMode('SALES_ORDER');
-                              }}
-                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                              title={isClosedSalesDocStatus(o.status) ? 'Admin Override Edit' : 'Edit Sales Order'}
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canDelete && (!isClosedSalesDocStatus(o.status) || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteSalesDoc(o, 'Sales Order')}
-                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title={isClosedSalesDocStatus(o.status) ? 'Admin Override Delete' : 'Delete Sales Order'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                        <div className="inline-flex justify-end">
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'cockpit-360',
+                                label: 'Open 360° Order Cockpit',
+                                shortLabel: '360°',
+                                icon: <BarChart3 className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300',
+                                onClick: () =>
+                                  setCockpitDossier(
+                                    buildSalesOrder360Dossier({
+                                      order: o,
+                                      storeTxns: allStoreTxns,
+                                      prcs: allPrcOrders,
+                                      outsourceChallans: allOutsourceChallans,
+                                      qcRecords: allQcRecords,
+                                      valveSerials: allValveSerials,
+                                      dispatches: allDispatchRecords,
+                                      financeVouchers: allFinanceVouchers,
+                                    })
+                                  ),
+                              },
+                              {
+                                id: 'ibr-so',
+                                label: 'Check IBR Forging Stock & Allocate MTC',
+                                shortLabel: 'IBR',
+                                icon: <Flame className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300',
+                                hidden: !ibrLine,
+                                onClick: () => {
+                                  if (!ibrLine) return;
+                                  navigateToIbr({
+                                    targetTab: 'ORDERS',
+                                    clientName: o.customerName,
+                                    orderNo: o.docNo,
+                                    poNo: o.refNo || '',
+                                    poDate: o.refDate || o.docDate,
+                                    description: ibrLine.itemName || '',
+                                    qty: Number(ibrLine.qty || 0),
+                                    sourceModule: 'SALES_ORDER',
+                                  });
+                                },
+                              },
+                              {
+                                id: 'approve-so',
+                                label: 'Approve Sales Order',
+                                icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40',
+                                hidden: !(canModify && o.status === 'PENDING'),
+                                onClick: () => handleQuickStatusUpdate(o, 'APPROVED', 'Approve Sales Order'),
+                              },
+                              {
+                                id: 'short-close-so',
+                                label: 'Short Close Order',
+                                icon: <XCircle className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !(canModify && o.status !== 'COMPLETED' && o.status !== 'SHORT_CLOSED'),
+                                onClick: () => handleQuickStatusUpdate(o, 'SHORT_CLOSED', 'Short Close Order'),
+                              },
+                              {
+                                id: 'print-so',
+                                label: 'Print Official GVPL Sales Order PDF',
+                                icon: <Printer className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]',
+                                onClick: () => {
+                                  if (!openOfficialSalesOrderPrint(o, companyInfo, customer)) {
+                                    notify('Print popup was blocked by browser. Allow popups to print PDF.', 'error');
+                                  }
+                                },
+                              },
+                              {
+                                id: 'wa-so',
+                                label: 'Share Sales Order via WhatsApp',
+                                icon: <MessageCircle className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40',
+                                onClick: () => {
+                                  const msg = `GHANSHYAM VALVES PVT LTD - SALES ORDER\nSO No: ${o.docNo} | Date: ${o.docDate}\nCustomer: ${o.customerName}\nPO Ref: ${o.refNo || '-'}\nDelivery: ${o.deliveryDate || '-'}\nTotal: ${o.currency} ${Number(o.netAmount || 0).toFixed(2)}\nStatus: ${o.status}`;
+                                  openWhatsAppShare(customer?.mobile, msg);
+                                },
+                              },
+                              {
+                                id: 'mail-so',
+                                label: 'Share Sales Order via Email',
+                                icon: <Mail className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40',
+                                onClick: () => {
+                                  const body = `Dear ${o.customerName},\n\nThank you for your order. Please find Sales Order confirmation details:\nSO No: ${o.docNo} (${o.docDate})\nCustomer PO: ${o.refNo || '-'}\nDelivery Date: ${o.deliveryDate || '-'}\nNet Amount: ${o.currency} ${Number(o.netAmount || 0).toFixed(2)}\n\nRegards,\nGhanshyam Valves Private Limited`;
+                                  openEmailShare(customer?.email, `Sales Order Confirmation ${o.docNo}`, body);
+                                },
+                              },
+                              {
+                                id: 'edit-so',
+                                label: isClosedSalesDocStatus(o.status) ? 'Admin Override Edit' : 'Edit Sales Order',
+                                icon: <Edit2 className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !(canModify && (!isClosedSalesDocStatus(o.status) || isAdmin)),
+                                onClick: () => {
+                                  setEditingDoc(o);
+                                  setDocModalMode('SALES_ORDER');
+                                },
+                              },
+                              {
+                                id: 'reverse-so',
+                                label: 'Reverse Stage',
+                                shortLabel: 'Reverse',
+                                title: `Reverse ${o.docNo} stage to previous status`,
+                                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                group: 'reverse',
+                                tone: 'warning',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !(canModify && o.status !== 'PENDING'),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.SALES_DOCS, o.id, 'Sales Order', o.docNo),
+                              },
+                              {
+                                id: 'delete-so',
+                                label: isClosedSalesDocStatus(o.status) ? 'Admin Override Delete' : 'Delete Sales Order',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                tone: 'danger',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !(canDelete && (!isClosedSalesDocStatus(o.status) || isAdmin)),
+                                onClick: () => void handleDeleteSalesDoc(o, 'Sales Order'),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -1969,126 +2211,144 @@ export const SalesSuiteView: React.FC = () => {
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {canWrite && p.status !== 'CANCELLED' && (
-                            <button
-                              type="button"
-                              disabled={fullyDispatched}
-                              onClick={() => {
-                                const dispAll = allDispatchRecords.length > 0 ? allDispatchRecords : dispatches;
-                                const prcAll = allPrcOrders.length > 0 ? allPrcOrders : prcs;
-                                const { prefill, consumption } = buildChallanPrefillFromPacking({
-                                  packing: p,
-                                  allDispatches: dispAll,
-                                  allSalesDocs,
-                                  items,
-                                  prcs: prcAll,
-                                });
-                                if (consumption.remainingQty <= 0) {
-                                  notify(`Packing Slip ${p.dispatchNo} is already fully dispatched.`, 'error');
-                                  return;
-                                }
-                                const cleanCustomer =
-                                  p.customerName === 'SELF STOCK' || p.customerName === 'FG Store Stock'
-                                    ? prefill.customerName || ''
-                                    : p.customerName;
-                                const matchedCust = parties.find((c) => safeLower(c.companyName) === safeLower(cleanCustomer));
-                                setEditingChallan({
-                                  id: '',
-                                  memberUids: [],
-                                  createdBy: '',
-                                  recordType: 'DELIVERY_CHALLAN',
-                                  dispatchNo: nextDispatchDocNo('DC', fyShort, dispAll),
-                                  dispatchDate: prefill.dispatchDate || todayIsoDate(),
-                                  targetDate: prefill.targetDate || todayIsoDate(),
-                                  soNo: prefill.soNo || '',
-                                  prcNo: prefill.prcNo || p.prcNo || '',
-                                  customerName: cleanCustomer === 'SELF STOCK' || cleanCustomer === 'FG Store Stock' ? '' : cleanCustomer,
-                                  customerGstin: matchedCust?.gstin || prefill.customerGstin || '',
-                                  poNo: prefill.poNo || '',
-                                  poDate: prefill.poDate || '',
-                                  shipTo: matchedCust ? [matchedCust.address, matchedCust.city].filter(Boolean).join(', ') : prefill.shipTo || '',
-                                  invoiceNo: '',
-                                  productName: prefill.productName || p.productName || '',
-                                  packingMaterial: prefill.packingMaterial || p.packingMaterial || '',
-                                  packingStandard: prefill.packingStandard || p.packingStandard || '',
-                                  qtyPerBox: prefill.qtyPerBox || p.qtyPerBox || 0,
-                                  boxCount: prefill.boxCount || 1,
-                                  totalQty: prefill.totalQty || consumption.remainingQty,
-                                  netWeightKg: prefill.netWeightKg || 0,
-                                  grossWeightKg: prefill.grossWeightKg || 0,
-                                  transportName: '',
-                                  vehicleNo: '',
-                                  lrNo: '',
-                                  boxDetailsText: prefill.boxDetailsText || '',
-                                  itemsJson: prefill.itemsJson || '',
-                                  batchDetailsJson: prefill.batchDetailsJson || '',
-                                  status: 'READY',
-                                  remark: prefill.remark || `From Packing ${p.dispatchNo}`,
-                                });
-                                setChallanModalOpen(true);
-                              }}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:bg-emerald-950/60 dark:text-emerald-300"
-                              title={fullyDispatched ? 'Packing slip already fully dispatched' : 'Create Delivery Challan from remaining Packing qty'}
-                            >
-                              <Truck className="w-3 h-3" /> {fullyDispatched ? 'Dispatched' : 'Create DC'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!openOfficialPackingListPrint(p, companyInfo, customer)) {
-                                notify('Print popup was blocked by browser. Allow popups to print Official Packing List PDF.', 'error');
-                              }
-                            }}
-                            className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
-                            title="Print Official Packing List PDF"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const count = Math.max(1, Math.min(30, Math.round(Number(p.boxCount || 1))));
-                              const labels: ThermalLabelPayload[] = Array.from({ length: count }, (_, idx) => ({
-                                title: p.productName || p.packingMaterial || 'PACKING BOX',
-                                code: `${p.dispatchNo}-B${String(idx + 1).padStart(2, '0')}`,
-                                subtitle: `Customer: ${p.customerName} | SO: ${p.soNo || '-'}`,
-                                heatOrBatch: `Box ${idx + 1} of ${count} | ${p.packingStandard || 'STD'}`,
-                                qtyOrSpec: `Qty/Box: ${p.qtyPerBox || p.totalQty} | Total: ${Number(p.totalQty || 0).toFixed(0)}`,
-                                dateText: p.dispatchDate,
-                                footerNote: 'GHANSHYAM VALVES PACKING LABEL',
-                              }));
-                              setThermalLabels(labels);
-                            }}
-                            className="p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-                            title="Print Thermal Packing Box Labels (100x50mm / 50x25mm)"
-                          >
-                            <QrCode className="w-3.5 h-3.5" />
-                          </button>
-                          {canModify && (!pkClosed || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingPacking(p);
-                                setPackingModalOpen(true);
-                              }}
-                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                              title={pkClosed ? 'Admin Override Edit' : 'Edit Packing'}
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canDelete && (!pkClosed || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeletePacking(p)}
-                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title={pkClosed ? 'Admin Override Delete' : 'Delete Packing'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                        <div className="inline-flex justify-end">
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'create-dc-from-pk',
+                                label: fullyDispatched ? 'Dispatched' : 'Create Delivery Challan from remaining Packing qty',
+                                shortLabel: fullyDispatched ? 'Dispatched' : 'Create DC',
+                                icon: <Truck className="w-3 h-3" />,
+                                disabled: fullyDispatched,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:bg-emerald-950/60 dark:text-emerald-300',
+                                hidden: !(canWrite && p.status !== 'CANCELLED'),
+                                onClick: () => {
+                                  const dispAll = allDispatchRecords.length > 0 ? allDispatchRecords : dispatches;
+                                  const prcAll = allPrcOrders.length > 0 ? allPrcOrders : prcs;
+                                  const { prefill, consumption } = buildChallanPrefillFromPacking({
+                                    packing: p,
+                                    allDispatches: dispAll,
+                                    allSalesDocs,
+                                    items,
+                                    prcs: prcAll,
+                                  });
+                                  if (consumption.remainingQty <= 0) {
+                                    notify(`Packing Slip ${p.dispatchNo} is already fully dispatched.`, 'error');
+                                    return;
+                                  }
+                                  const cleanCustomer =
+                                    p.customerName === 'SELF STOCK' || p.customerName === 'FG Store Stock'
+                                      ? prefill.customerName || ''
+                                      : p.customerName;
+                                  const matchedCust = parties.find((c) => safeLower(c.companyName) === safeLower(cleanCustomer));
+                                  setEditingChallan({
+                                    id: '',
+                                    memberUids: [],
+                                    createdBy: '',
+                                    recordType: 'DELIVERY_CHALLAN',
+                                    dispatchNo: nextDispatchDocNo('DC', fyShort, dispAll),
+                                    dispatchDate: prefill.dispatchDate || todayIsoDate(),
+                                    targetDate: prefill.targetDate || todayIsoDate(),
+                                    soNo: prefill.soNo || '',
+                                    prcNo: prefill.prcNo || p.prcNo || '',
+                                    customerName: cleanCustomer === 'SELF STOCK' || cleanCustomer === 'FG Store Stock' ? '' : cleanCustomer,
+                                    customerGstin: matchedCust?.gstin || prefill.customerGstin || '',
+                                    poNo: prefill.poNo || '',
+                                    poDate: prefill.poDate || '',
+                                    shipTo: matchedCust ? [matchedCust.address, matchedCust.city].filter(Boolean).join(', ') : prefill.shipTo || '',
+                                    invoiceNo: '',
+                                    productName: prefill.productName || p.productName || '',
+                                    packingMaterial: prefill.packingMaterial || p.packingMaterial || '',
+                                    packingStandard: prefill.packingStandard || p.packingStandard || '',
+                                    qtyPerBox: prefill.qtyPerBox || p.qtyPerBox || 0,
+                                    boxCount: prefill.boxCount || 1,
+                                    totalQty: prefill.totalQty || consumption.remainingQty,
+                                    netWeightKg: prefill.netWeightKg || 0,
+                                    grossWeightKg: prefill.grossWeightKg || 0,
+                                    transportName: '',
+                                    vehicleNo: '',
+                                    lrNo: '',
+                                    boxDetailsText: prefill.boxDetailsText || '',
+                                    itemsJson: prefill.itemsJson || '',
+                                    batchDetailsJson: prefill.batchDetailsJson || '',
+                                    status: 'READY',
+                                    remark: prefill.remark || `From Packing ${p.dispatchNo}`,
+                                  });
+                                  setChallanModalOpen(true);
+                                },
+                              },
+                              {
+                                id: 'print-pk',
+                                label: 'Print Official Packing List PDF',
+                                icon: <Printer className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]',
+                                onClick: () => {
+                                  if (!openOfficialPackingListPrint(p, companyInfo, customer)) {
+                                    notify('Print popup was blocked by browser. Allow popups to print Official Packing List PDF.', 'error');
+                                  }
+                                },
+                              },
+                              {
+                                id: 'label-pk',
+                                label: 'Print Thermal Packing Box Labels',
+                                icon: <QrCode className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40',
+                                onClick: () => {
+                                  const count = Math.max(1, Math.min(30, Math.round(Number(p.boxCount || 1))));
+                                  const labels: ThermalLabelPayload[] = Array.from({ length: count }, (_, idx) => ({
+                                    title: p.productName || p.packingMaterial || 'PACKING BOX',
+                                    code: `${p.dispatchNo}-B${String(idx + 1).padStart(2, '0')}`,
+                                    subtitle: `Customer: ${p.customerName} | SO: ${p.soNo || '-'}`,
+                                    heatOrBatch: `Box ${idx + 1} of ${count} | ${p.packingStandard || 'STD'}`,
+                                    qtyOrSpec: `Qty/Box: ${p.qtyPerBox || p.totalQty} | Total: ${Number(p.totalQty || 0).toFixed(0)}`,
+                                    dateText: p.dispatchDate,
+                                    footerNote: 'GHANSHYAM VALVES PACKING LABEL',
+                                  }));
+                                  setThermalLabels(labels);
+                                },
+                              },
+                              {
+                                id: 'edit-pk',
+                                label: pkClosed ? 'Admin Override Edit' : 'Edit Packing',
+                                icon: <Edit2 className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !(canModify && (!pkClosed || isAdmin)),
+                                onClick: () => {
+                                  setEditingPacking(p);
+                                  setPackingModalOpen(true);
+                                },
+                              },
+                              {
+                                id: 'reverse-pk',
+                                label: 'Reverse Stage',
+                                shortLabel: 'Reverse',
+                                title: `Reverse ${p.dispatchNo} stage`,
+                                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                group: 'reverse',
+                                tone: 'warning',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !(canModify && p.status !== 'PACKING'),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.DISPATCHES, p.id, 'Packing', p.dispatchNo),
+                              },
+                              {
+                                id: 'delete-pk',
+                                label: pkClosed ? 'Admin Override Delete' : 'Delete Packing',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                tone: 'danger',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !(canDelete && (!pkClosed || isAdmin)),
+                                onClick: () => void handleDeletePacking(p),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -2195,129 +2455,141 @@ export const SalesSuiteView: React.FC = () => {
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          {canModify && c.status !== 'CANCELLED' && meta.podStatus !== 'DELIVERED' && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenPodModal(c)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-950/60 dark:text-sky-300"
-                              title="Mark POD Delivered / In-Transit"
-                            >
-                              <CheckCircle2 className="w-3 h-3" /> POD
-                            </button>
-                          )}
-                          {!invNo && c.status !== 'CANCELLED' && (canWriteAccounts || isAdmin) && (
-                            <button
-                              type="button"
-                              onClick={() => void handleCreateInvoiceFromDc(c)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
-                              title="Create GST Tax Invoice from Challan"
-                            >
-                              <ReceiptText className="w-3 h-3" /> Invoice
-                            </button>
-                          )}
-                          {isIbrDc && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                navigateToIbr({
-                                  targetTab: 'DISPATCH',
-                                  clientName: c.customerName,
-                                  orderNo: c.soNo || '',
-                                  invoiceNo: invNo || c.dispatchNo,
-                                  poNo: c.poNo || '',
-                                  poDate: c.poDate || c.dispatchDate,
-                                  sourceModule: 'DELIVERY_CHALLAN',
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
-                              title="Dispatch Physical IBR MTC Custody with Challan"
-                            >
-                              <Flame className="w-3 h-3" /> MTC Dispatch
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!openOfficialDeliveryChallanPrint(c, companyInfo, customer)) {
-                                notify('Print popup was blocked by browser. Allow popups to print Delivery Challan PDF.', 'error');
-                              }
-                            }}
-                            className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
-                            title="Print Official Delivery Challan PDF"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setThermalLabels([
-                                {
-                                  title: c.customerName,
-                                  code: c.dispatchNo,
-                                  subtitle: `SO: ${c.soNo || '-'} | PO: ${c.poNo || '-'}`,
-                                  heatOrBatch: c.transportName || 'DISPATCH',
-                                  qtyOrSpec: `${Number(c.totalQty || 0).toFixed(2)} NOS | ${c.boxCount} Box | Veh: ${c.vehicleNo || '-'}`,
-                                  dateText: c.dispatchDate,
-                                  footerNote: 'GVPL DISPATCH CHALLAN LABEL',
+                        <div className="inline-flex justify-end">
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'pod-dc',
+                                label: 'Mark POD Delivered / In-Transit',
+                                shortLabel: 'POD',
+                                icon: <CheckCircle2 className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-950/60 dark:text-sky-300',
+                                hidden: !(canModify && c.status !== 'CANCELLED' && meta.podStatus !== 'DELIVERED'),
+                                onClick: () => handleOpenPodModal(c),
+                              },
+                              {
+                                id: 'inv-dc',
+                                label: 'Create GST Tax Invoice from Challan',
+                                shortLabel: 'Invoice',
+                                icon: <ReceiptText className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300',
+                                hidden: !(!invNo && c.status !== 'CANCELLED' && (canWriteAccounts || isAdmin)),
+                                onClick: () => void handleCreateInvoiceFromDc(c),
+                              },
+                              {
+                                id: 'mtc-dc',
+                                label: 'Dispatch Physical IBR MTC Custody with Challan',
+                                shortLabel: 'MTC Dispatch',
+                                icon: <Flame className="w-3 h-3" />,
+                                inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300',
+                                hidden: !isIbrDc,
+                                onClick: () =>
+                                  navigateToIbr({
+                                    targetTab: 'DISPATCH',
+                                    clientName: c.customerName,
+                                    orderNo: c.soNo || '',
+                                    invoiceNo: invNo || c.dispatchNo,
+                                    poNo: c.poNo || '',
+                                    poDate: c.poDate || c.dispatchDate,
+                                    sourceModule: 'DELIVERY_CHALLAN',
+                                  }),
+                              },
+                              {
+                                id: 'print-dc',
+                                label: 'Print Official Delivery Challan PDF',
+                                icon: <Printer className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]',
+                                onClick: () => {
+                                  if (!openOfficialDeliveryChallanPrint(c, companyInfo, customer)) {
+                                    notify('Print popup was blocked by browser. Allow popups to print Delivery Challan PDF.', 'error');
+                                  }
                                 },
-                              ])
-                            }
-                            className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                            title="Print Dispatch Box Thermal Label"
-                          >
-                            <QrCode className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openWhatsAppShare(
-                                customer?.mobile,
-                                `GHANSHYAM VALVES PVT LTD - DISPATCH ADVICE\nDC No: ${c.dispatchNo} | Date: ${c.dispatchDate}\nCustomer: ${c.customerName}\nSO: ${c.soNo || '-'} | Qty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport: ${c.transportName || '-'} | Vehicle: ${c.vehicleNo || '-'}`
-                              )
-                            }
-                            className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                            title="Share Dispatch Advice on WhatsApp"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openEmailShare(
-                                customer?.email,
-                                `Dispatch Advice ${c.dispatchNo} - GVPL`,
-                                `Dear ${c.customerName},\n\nYour shipment under Delivery Challan ${c.dispatchNo} dated ${c.dispatchDate} has been dispatched.\nSO: ${c.soNo || '-'}\nQty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport / Vehicle: ${c.transportName || '-'} / ${c.vehicleNo || '-'}\n\nRegards,\nGhanshyam Valves Private Limited`
-                              )
-                            }
-                            className="p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40"
-                            title="Email Dispatch Advice"
-                          >
-                            <Mail className="w-3.5 h-3.5" />
-                          </button>
-                          {canModify && !dcLocked && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingChallan(c);
-                                setChallanModalOpen(true);
-                              }}
-                              className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                              title={dcClosed ? 'Admin Override Edit' : 'Edit Challan'}
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {canDelete && !dcLocked && (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteChallan(c)}
-                              className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              title={dcClosed ? 'Admin Override Delete' : 'Delete Challan'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                              },
+                              {
+                                id: 'label-dc',
+                                label: 'Print Dispatch Box Thermal Label',
+                                icon: <QrCode className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40',
+                                onClick: () =>
+                                  setThermalLabels([
+                                    {
+                                      title: c.customerName,
+                                      code: c.dispatchNo,
+                                      subtitle: `SO: ${c.soNo || '-'} | PO: ${c.poNo || '-'}`,
+                                      heatOrBatch: c.transportName || 'DISPATCH',
+                                      qtyOrSpec: `${Number(c.totalQty || 0).toFixed(2)} NOS | ${c.boxCount} Box | Veh: ${c.vehicleNo || '-'}`,
+                                      dateText: c.dispatchDate,
+                                      footerNote: 'GVPL DISPATCH CHALLAN LABEL',
+                                    },
+                                  ]),
+                              },
+                              {
+                                id: 'wa-dc',
+                                label: 'Share Dispatch Advice on WhatsApp',
+                                icon: <MessageCircle className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40',
+                                onClick: () =>
+                                  openWhatsAppShare(
+                                    customer?.mobile,
+                                    `GHANSHYAM VALVES PVT LTD - DISPATCH ADVICE\nDC No: ${c.dispatchNo} | Date: ${c.dispatchDate}\nCustomer: ${c.customerName}\nSO: ${c.soNo || '-'} | Qty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport: ${c.transportName || '-'} | Vehicle: ${c.vehicleNo || '-'}`
+                                  ),
+                              },
+                              {
+                                id: 'mail-dc',
+                                label: 'Email Dispatch Advice',
+                                icon: <Mail className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40',
+                                onClick: () =>
+                                  openEmailShare(
+                                    customer?.email,
+                                    `Dispatch Advice ${c.dispatchNo} - GVPL`,
+                                    `Dear ${c.customerName},\n\nYour shipment under Delivery Challan ${c.dispatchNo} dated ${c.dispatchDate} has been dispatched.\nSO: ${c.soNo || '-'}\nQty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport / Vehicle: ${c.transportName || '-'} / ${c.vehicleNo || '-'}\n\nRegards,\nGhanshyam Valves Private Limited`
+                                  ),
+                              },
+                              {
+                                id: 'edit-dc',
+                                label: dcClosed ? 'Admin Override Edit' : 'Edit Challan',
+                                icon: <Edit2 className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !(canModify && !dcLocked),
+                                onClick: () => {
+                                  setEditingChallan(c);
+                                  setChallanModalOpen(true);
+                                },
+                              },
+                              {
+                                id: 'reverse-dc',
+                                label: 'Reverse Stage',
+                                shortLabel: 'Reverse',
+                                title: `Reverse ${c.dispatchNo} stage`,
+                                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                group: 'reverse',
+                                tone: 'warning',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !(canModify && c.status !== 'READY' && c.status !== 'PACKING'),
+                                onClick: () =>
+                                  void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.DISPATCHES, c.id, 'Delivery Challan', c.dispatchNo),
+                              },
+                              {
+                                id: 'delete-dc',
+                                label: dcClosed ? 'Admin Override Delete' : 'Delete Challan',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                tone: 'danger',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !(canDelete && !dcLocked),
+                                onClick: () => void handleDeleteChallan(c),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -2637,6 +2909,10 @@ export const SalesSuiteView: React.FC = () => {
           </div>
         )}
       </Modal>
+      <SalesOrder360Drawer
+        dossier={cockpitDossier}
+        onClose={() => setCockpitDossier(null)}
+      />
       </ErrorBoundary>
     </div>
   );

@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { PrHistoryIntelligenceModal } from '../components/PrHistoryIntelligenceModal';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { AdaptiveRowActions, DataGrid, StatusBadge, type ColumnDef, type RowActionItem } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
 import { openOfficialGvplPoPrint } from '../lib/purchasePrint';
 import { openEmailShare, openWhatsAppShare, requiresManagementApproval } from '../lib/enterpriseEngines';
@@ -75,6 +75,7 @@ export const PurchaseView: React.FC = () => {
     user,
     saveRecord,
     deleteRecord,
+    reverseWorkflowRecord,
     approvePurchaseOrder,
     seedSamplePurchaseOrders,
     showSampleAndDefaultLoaders,
@@ -583,89 +584,91 @@ export const PurchaseView: React.FC = () => {
                 f.map((r) => indentCols.filter((c) => c.key !== 'select').map((c) => c.accessor(r)))
               )
             }
-            renderActions={(row) => (
-              <div className="flex items-center gap-1">
-                {canWritePurchase && row.status === 'PENDING' && (
-                  <button
-                    type="button"
-                    title="Convert to RFQ"
-                    onClick={() => {
-                      setEditingRfq(null);
-                      setRfqPrefill({
-                        indentRefNo: row.docNo,
-                        lines: parsePurchaseLineItems(row),
-                        sourceIndentIds: [row.id],
-                      });
-                      setRfqModalOpen(true);
-                    }}
-                    className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
-                  >
-                    <ArrowRightCircle className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {canModifyPurchase && row.status === 'PENDING' && (
-                  <>
-                    <button
-                      type="button"
-                      title="Close Indent"
-                      onClick={() => void updateDocStatus(row, 'CLOSED', 'Purchase Indent')}
-                      className="p-1.5 rounded-full bg-blue-500/15 text-blue-600 hover:bg-blue-500/25"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Edit Indent"
-                      onClick={() => {
-                        setEditingIndent(row);
-                        setIndentModalOpen(true);
-                      }}
-                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                )}
-                {canModifyPurchase && row.status === 'CLOSED' && (
-                  <button
-                    type="button"
-                    title="Reopen Indent"
-                    onClick={() => void updateDocStatus(row, 'PENDING', 'Purchase Indent')}
-                    className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  title="PO / GRN Details History"
-                  onClick={() => setHistoryItemName(row.itemName)}
-                  className="p-1.5 rounded-full bg-violet-500/15 text-violet-600 hover:bg-violet-500/25"
-                >
-                  <History className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  title="Print Purchase Indent"
-                  onClick={() => handlePrintPo(row)}
-                  className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                </button>
-                {canDeletePurchase && (
-                  <button
-                    type="button"
-                    title="Delete Indent"
-                    onClick={() =>
-                      void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.id, 'Purchase Indent', row.docNo)
-                    }
-                    className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
+            renderActions={(row) => {
+              const actions: RowActionItem[] = [
+                {
+                  id: 'convert-rfq',
+                  label: 'Convert to RFQ',
+                  icon: <ArrowRightCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25',
+                  hidden: !(canWritePurchase && row.status === 'PENDING'),
+                  onClick: () => {
+                    setEditingRfq(null);
+                    setRfqPrefill({
+                      indentRefNo: row.docNo,
+                      lines: parsePurchaseLineItems(row),
+                      sourceIndentIds: [row.id],
+                    });
+                    setRfqModalOpen(true);
+                  },
+                },
+                {
+                  id: 'close-indent',
+                  label: 'Close Indent',
+                  icon: <XCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-blue-500/15 text-blue-600 hover:bg-blue-500/25',
+                  hidden: !(canModifyPurchase && row.status === 'PENDING'),
+                  onClick: () => void updateDocStatus(row, 'CLOSED', 'Purchase Indent'),
+                },
+                {
+                  id: 'edit-indent',
+                  label: 'Edit Indent',
+                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600',
+                  hidden: !(canModifyPurchase && row.status === 'PENDING'),
+                  onClick: () => {
+                    setEditingIndent(row);
+                    setIndentModalOpen(true);
+                  },
+                },
+                {
+                  id: 'history-indent',
+                  label: 'PO / GRN Details History',
+                  icon: <History className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-violet-500/15 text-violet-600 hover:bg-violet-500/25',
+                  onClick: () => setHistoryItemName(row.itemName),
+                },
+                {
+                  id: 'print-indent',
+                  label: 'Print Purchase Indent',
+                  icon: <Printer className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25',
+                  onClick: () => handlePrintPo(row),
+                },
+                {
+                  id: 'reverse-indent',
+                  label: 'Reverse Stage',
+                  shortLabel: 'Reverse',
+                  title: `Reverse ${row.docNo} to previous stage`,
+                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                  group: 'reverse',
+                  tone: 'warning',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                  hidden: !(canModifyPurchase && row.status !== 'PENDING'),
+                  onClick: () =>
+                    void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.id, 'Purchase Indent', row.docNo),
+                },
+                {
+                  id: 'delete-indent',
+                  label: 'Delete Indent',
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  group: 'delete',
+                  tone: 'danger',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600',
+                  hidden: !canDeletePurchase,
+                  onClick: () =>
+                    void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.id, 'Purchase Indent', row.docNo),
+                },
+              ];
+              return <AdaptiveRowActions actions={actions} />;
+            }}
           />
         </div>
       )}
@@ -727,84 +730,94 @@ export const PurchaseView: React.FC = () => {
                 f.map((r) => rfqCols.map((c) => c.accessor(r)))
               )
             }
-            renderActions={(row) => (
-              <div className="flex items-center gap-1">
-                {canModifyPurchase && (row.status === 'PENDING' || row.status === 'QUOTATION_RECEIVED') && (
-                  <button
-                    type="button"
-                    title="Record / Update Quotation"
-                    onClick={() => setQuoteTarget(row)}
-                    className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
-                  >
-                    <ClipboardCheck className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {canApprovePurchase && row.status === 'QUOTATION_RECEIVED' && (
-                  <>
-                    <button
-                      type="button"
-                      title="Approve Quotation"
-                      onClick={() => void updateDocStatus(row, 'APPROVED', 'Purchase Desk (RFQ)', true)}
-                      className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Mark Rejected / Not Feasible"
-                      onClick={() => void updateDocStatus(row, 'REJECTED', 'Purchase Desk (RFQ)', true)}
-                      className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                )}
-                {canWritePurchase && row.status === 'APPROVED' && (
-                  <button
-                    type="button"
-                    title="Convert to Purchase Order"
-                    onClick={() => convertRfqToPo(row)}
-                    className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
-                  >
-                    <ArrowRightCircle className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {canModifyPurchase && row.status !== 'COMPLETED' && (
-                  <button
-                    type="button"
-                    title="Edit Enquiry"
-                    onClick={() => {
-                      setEditingRfq(row);
-                      setRfqPrefill(null);
-                      setRfqModalOpen(true);
-                    }}
-                    className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  title="Print Purchase Enquiry (RFQ)"
-                  onClick={() => handlePrintPo(row)}
-                  className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                </button>
-                {canDeletePurchase && (
-                  <button
-                    type="button"
-                    title="Delete Enquiry"
-                    onClick={() =>
-                      void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.id, 'Purchase Desk (RFQ)', row.docNo)
-                    }
-                    className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
+            renderActions={(row) => {
+              const actions: RowActionItem[] = [
+                {
+                  id: 'record-quote',
+                  label: 'Record / Update Quotation',
+                  icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25',
+                  hidden: !(canModifyPurchase && (row.status === 'PENDING' || row.status === 'QUOTATION_RECEIVED')),
+                  onClick: () => setQuoteTarget(row),
+                },
+                {
+                  id: 'approve-quote',
+                  label: 'Approve Quotation',
+                  icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25',
+                  hidden: !(canApprovePurchase && row.status === 'QUOTATION_RECEIVED'),
+                  onClick: () => void updateDocStatus(row, 'APPROVED', 'Purchase Desk (RFQ)', true),
+                },
+                {
+                  id: 'reject-quote',
+                  label: 'Mark Rejected / Not Feasible',
+                  icon: <XCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25',
+                  hidden: !(canApprovePurchase && row.status === 'QUOTATION_RECEIVED'),
+                  onClick: () => void updateDocStatus(row, 'REJECTED', 'Purchase Desk (RFQ)', true),
+                },
+                {
+                  id: 'convert-po',
+                  label: 'Convert to Purchase Order',
+                  icon: <ArrowRightCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25',
+                  hidden: !(canWritePurchase && row.status === 'APPROVED'),
+                  onClick: () => convertRfqToPo(row),
+                },
+                {
+                  id: 'edit-rfq',
+                  label: 'Edit Enquiry',
+                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600',
+                  hidden: !(canModifyPurchase && row.status !== 'COMPLETED'),
+                  onClick: () => {
+                    setEditingRfq(row);
+                    setRfqPrefill(null);
+                    setRfqModalOpen(true);
+                  },
+                },
+                {
+                  id: 'print-rfq',
+                  label: 'Print Purchase Enquiry (RFQ)',
+                  icon: <Printer className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25',
+                  onClick: () => handlePrintPo(row),
+                },
+                {
+                  id: 'reverse-rfq',
+                  label: 'Reverse Stage',
+                  shortLabel: 'Reverse',
+                  title: `Reverse ${row.docNo} to previous stage`,
+                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                  group: 'reverse',
+                  tone: 'warning',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                  hidden: !(canModifyPurchase && row.status !== 'PENDING'),
+                  onClick: () =>
+                    void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.id, 'Purchase Desk (RFQ)', row.docNo),
+                },
+                {
+                  id: 'delete-rfq',
+                  label: 'Delete Enquiry',
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  group: 'delete',
+                  tone: 'danger',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600',
+                  hidden: !canDeletePurchase,
+                  onClick: () =>
+                    void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.id, 'Purchase Desk (RFQ)', row.docNo),
+                },
+              ];
+              return <AdaptiveRowActions actions={actions} />;
+            }}
           />
         </div>
       )}
@@ -867,164 +880,160 @@ export const PurchaseView: React.FC = () => {
               const needsAdmin = requiresManagementApproval(row.doc);
               const canApproveThisPo = needsAdmin ? isAdmin : canApprovePurchase;
               const matchedParty = parties.find((p) => p.companyName.toLowerCase() === row.doc.partyName.toLowerCase());
-              return (
-              <div className="flex items-center gap-1">
-                {poStatus === 'PENDING' && canApproveThisPo && (
-                  <button
-                    type="button"
-                    title={needsAdmin ? 'MD Approve High-Value PO (>50,000 INR)' : 'Approve Purchase Order'}
-                    onClick={() => void approvePurchaseOrder(row.doc)}
-                    className={`p-1.5 rounded-full ${needsAdmin ? 'bg-rose-500/15 text-rose-600 hover:bg-rose-500/25' : 'bg-blue-500/15 text-blue-600 hover:bg-blue-500/25'}`}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {poStatus === 'APPROVED' && (
-                  <>
-                    <button
-                      type="button"
-                      title={isAdmin ? 'Store GRN & Admin Manual Receive Override' : 'View Store GRN Receipt Status'}
-                      onClick={() => setReceiveTarget(row.doc)}
-                      className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
-                    >
-                      <PackageCheck className="w-3.5 h-3.5" />
-                    </button>
-                    {canModifyPurchase && (
-                      <>
-                        <button
-                          type="button"
-                          title={`Short Close Line (${row.line.itemName})`}
-                          onClick={() => {
-                            void (async () => {
-                              const ok = await confirmAction({
-                                title: 'Short Close This PO Line?',
-                                message: `Short close line "${row.line.itemName}" on PO ${row.doc.docNo}?`,
-                                confirmLabel: 'Short Close Line',
-                                cancelLabel: 'Cancel',
-                                tone: 'danger',
-                              });
-                              if (ok) void togglePoLineShortClose(row);
-                            })();
-                          }}
-                          className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Short Close Entire PO"
-                          onClick={() => {
-                            void (async () => {
-                              const ok = await confirmAction({
-                                title: 'Short Close Entire Purchase Order?',
-                                message: `Are you sure you want to short close PO ${row.doc.docNo}?`,
-                                confirmLabel: 'Yes, Short Close PO',
-                                cancelLabel: 'No, Cancel',
-                                tone: 'danger',
-                              });
-                              if (ok) void updateDocStatus(row.doc, 'SHORT_CLOSE', 'Purchase Order');
-                            })();
-                          }}
-                          className="p-1.5 rounded-full bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                        </button>
-                      </>
-                    )}
-                  </>
-                )}
-                {canModifyPurchase && poStatus === 'SHORT_CLOSE' && (
-                  <button
-                    type="button"
-                    title={row.line.shortClosed && row.doc.status !== 'SHORT_CLOSE' ? 'Reopen PO Line' : 'Reopen PO to Approved'}
-                    onClick={() => {
-                      void (async () => {
-                        const isLineOnly = Boolean(row.line.shortClosed) && row.doc.status !== 'SHORT_CLOSE';
-                        const ok = await confirmAction({
-                          title: isLineOnly ? 'Reopen PO Line?' : 'Reopen Purchase Order?',
-                          message: isLineOnly
-                            ? `Reopen line "${row.line.itemName}" on PO ${row.doc.docNo}?`
-                            : `Do you want to reopen PO ${row.doc.docNo} as APPROVED?`,
-                          confirmLabel: 'Yes, Reopen',
-                          cancelLabel: 'No, Cancel',
-                          tone: 'primary',
-                        });
-                        if (!ok) return;
-                        if (isLineOnly) {
-                          void togglePoLineShortClose(row);
-                        } else {
-                          void approvePurchaseOrder(row.doc);
-                        }
-                      })();
-                    }}
-                    className="p-1.5 rounded-full bg-amber-500/15 text-amber-600"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  title="Print Official GVPL Purchase Order PDF"
-                  onClick={() => handlePrintPo(row.doc)}
-                  className="p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  title="Share PO via WhatsApp"
-                  onClick={() =>
+              const canReopenLine = Boolean(row.line.shortClosed) && row.doc.status !== 'SHORT_CLOSE';
+              const actions: RowActionItem[] = [
+                {
+                  id: 'approve-po',
+                  label: needsAdmin ? 'MD Approve High-Value PO (>50,000 INR)' : 'Approve Purchase Order',
+                  icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: `p-1.5 rounded-full ${needsAdmin ? 'bg-rose-500/15 text-rose-600 hover:bg-rose-500/25' : 'bg-blue-500/15 text-blue-600 hover:bg-blue-500/25'}`,
+                  hidden: !(poStatus === 'PENDING' && canApproveThisPo),
+                  onClick: () => void approvePurchaseOrder(row.doc),
+                },
+                {
+                  id: 'grn-receive',
+                  label: isAdmin ? 'Store GRN & Admin Manual Receive Override' : 'View Store GRN Receipt Status',
+                  icon: <PackageCheck className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25',
+                  hidden: poStatus !== 'APPROVED',
+                  onClick: () => setReceiveTarget(row.doc),
+                },
+                {
+                  id: 'short-close-line',
+                  label: `Short Close Line (${row.line.itemName})`,
+                  icon: <XCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25',
+                  hidden: !(poStatus === 'APPROVED' && canModifyPurchase),
+                  onClick: () => {
+                    void (async () => {
+                      const ok = await confirmAction({
+                        title: 'Short Close This PO Line?',
+                        message: `Short close line "${row.line.itemName}" on PO ${row.doc.docNo}?`,
+                        confirmLabel: 'Short Close Line',
+                        cancelLabel: 'Cancel',
+                        tone: 'danger',
+                      });
+                      if (ok) void togglePoLineShortClose(row);
+                    })();
+                  },
+                },
+                {
+                  id: 'short-close-po',
+                  label: 'Short Close Entire PO',
+                  icon: <XCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25',
+                  hidden: !(poStatus === 'APPROVED' && canModifyPurchase),
+                  onClick: () => {
+                    void (async () => {
+                      const ok = await confirmAction({
+                        title: 'Short Close Entire Purchase Order?',
+                        message: `Are you sure you want to short close PO ${row.doc.docNo}?`,
+                        confirmLabel: 'Yes, Short Close PO',
+                        cancelLabel: 'No, Cancel',
+                        tone: 'danger',
+                      });
+                      if (ok) void updateDocStatus(row.doc, 'SHORT_CLOSE', 'Purchase Order');
+                    })();
+                  },
+                },
+                {
+                  id: 'reopen-line',
+                  label: 'Reopen PO Line',
+                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600',
+                  hidden: !(canModifyPurchase && poStatus === 'SHORT_CLOSE' && canReopenLine),
+                  onClick: () => {
+                    void (async () => {
+                      const ok = await confirmAction({
+                        title: 'Reopen PO Line?',
+                        message: `Reopen line "${row.line.itemName}" on PO ${row.doc.docNo}?`,
+                        confirmLabel: 'Yes, Reopen',
+                        cancelLabel: 'No, Cancel',
+                        tone: 'primary',
+                      });
+                      if (ok) void togglePoLineShortClose(row);
+                    })();
+                  },
+                },
+                {
+                  id: 'print-po',
+                  label: 'Print Official GVPL Purchase Order PDF',
+                  icon: <Printer className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-cyan-500/15 text-cyan-600 hover:bg-cyan-500/25',
+                  onClick: () => handlePrintPo(row.doc),
+                },
+                {
+                  id: 'whatsapp-po',
+                  label: 'Share PO via WhatsApp',
+                  icon: <MessageCircle className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25',
+                  onClick: () =>
                     openWhatsAppShare(
                       matchedParty?.mobile,
                       `GHANSHYAM VALVES PVT LTD - PURCHASE ORDER\nPO No: ${row.doc.docNo} | Date: ${row.doc.docDate}\nSupplier: ${row.doc.partyName}\nItem: ${row.doc.itemName}\nNet Payable: INR ${Number(row.doc.netAmount || 0).toFixed(2)}\nStatus: ${row.doc.status}`
-                    )
-                  }
-                  className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  title="Email PO to Supplier"
-                  onClick={() =>
+                    ),
+                },
+                {
+                  id: 'email-po',
+                  label: 'Email PO to Supplier',
+                  icon: <Mail className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25',
+                  onClick: () =>
                     openEmailShare(
                       matchedParty?.email,
                       `Purchase Order ${row.doc.docNo} - GVPL`,
                       `Dear ${row.doc.partyName},\n\nPlease find Purchase Order ${row.doc.docNo} dated ${row.doc.docDate}.\nItem: ${row.doc.itemName}\nNet Payable: INR ${Number(row.doc.netAmount || 0).toFixed(2)}\n\nRegards,\nGhanshyam Valves Private Limited`
-                    )
-                  }
-                  className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
-                >
-                  <Mail className="w-3.5 h-3.5" />
-                </button>
-                {canModifyPurchase && poStatus === 'PENDING' && (
-                  <button
-                    type="button"
-                    title="Edit Purchase Order"
-                    onClick={() => {
-                      setEditingPo(row.doc);
-                      setPoPrefill(null);
-                      setPoModalOpen(true);
-                    }}
-                    className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {canDeletePurchase && poStatus === 'PENDING' && (
-                  <button
-                    type="button"
-                    title="Delete Purchase Order"
-                    onClick={() =>
-                      void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.doc.id, 'Purchase Order', row.doc.docNo)
-                    }
-                    className="p-1.5 rounded-full bg-rose-500/15 text-rose-600"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-              );
+                    ),
+                },
+                {
+                  id: 'edit-po',
+                  label: 'Edit Purchase Order',
+                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25',
+                  hidden: !(canModifyPurchase && poStatus === 'PENDING'),
+                  onClick: () => {
+                    setEditingPo(row.doc);
+                    setPoPrefill(null);
+                    setPoModalOpen(true);
+                  },
+                },
+                {
+                  id: 'reverse-po',
+                  label: 'Reverse Stage',
+                  shortLabel: 'Reverse',
+                  title: `Reverse PO ${row.doc.docNo} to previous stage`,
+                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                  group: 'reverse',
+                  tone: 'warning',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                  hidden: !(canModifyPurchase && row.doc.status !== 'PENDING'),
+                  onClick: () =>
+                    void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.doc.id, 'Purchase Order', row.doc.docNo),
+                },
+                {
+                  id: 'delete-po',
+                  label: 'Delete Purchase Order',
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  group: 'delete',
+                  tone: 'danger',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600',
+                  hidden: !(canDeletePurchase && poStatus === 'PENDING'),
+                  onClick: () =>
+                    void deleteRecord(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, row.doc.id, 'Purchase Order', row.doc.docNo),
+                },
+              ];
+              return <AdaptiveRowActions actions={actions} />;
             }}
           />
         </div>

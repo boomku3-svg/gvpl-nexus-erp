@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Edit2, Lock, Save, Sparkles, Trash2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import {
+  AdaptiveRowActions,
   DataGrid,
   Field,
   InlineFormError,
@@ -12,6 +13,7 @@ import {
 import { SearchableSelect } from '../components/SearchableSelect';
 import { ConfigMasterFormModal } from '../components/ConfigMasterFormModal';
 import { CurrencyMasterPanel } from '../components/CurrencyMasterPanel';
+import { ValveSerialConfigPanel } from '../components/ValveSerialConfigPanel';
 import { COUNTRIES, DEFAULT_COMPANY_INFO, INDIAN_STATES } from '../data/gvplCatalogs';
 import {
   canonicalHsnRates,
@@ -33,6 +35,7 @@ type ConfigTab =
   | 'GROUP'
   | 'TEST_TYPE'
   | 'CURRENCY'
+  | 'VALVE_SERIAL'
   | 'ITEM_CATEGORY'
   | 'MATERIAL_GRADE'
   | 'SCRAP_GROUP'
@@ -55,6 +58,7 @@ const CONFIG_TABS: Array<{ id: ConfigTab; label: string }> = [
   { id: 'GROUP', label: 'Group Master' },
   { id: 'TEST_TYPE', label: 'Test Type' },
   { id: 'CURRENCY', label: 'Currency Master' },
+  { id: 'VALVE_SERIAL', label: 'Valve Serial Numbers' },
 ];
 
 const PLANT_MASTER_TABS: Array<{ id: ConfigTab; label: string }> = [
@@ -700,6 +704,8 @@ export const ConfigurationView: React.FC = () => {
           onSaveBatch={saveCurrencyRatesBatch}
           onRefresh={() => notify('Currency list refreshed from GVPL Cloud.', 'success')}
         />
+      ) : tab === 'VALVE_SERIAL' ? (
+        <ValveSerialConfigPanel />
       ) : (
         <DataGrid
           rows={tabRows}
@@ -714,35 +720,37 @@ export const ConfigurationView: React.FC = () => {
             )
           }
           renderActions={(row) => (
-            <div className="flex items-center gap-1">
-              {canEditConfig && (
-                <button
-                  type="button"
-                  title="Edit"
-                  onClick={() => openModal(row)}
-                  className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25"
-                >
-                  <Edit2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {canDeleteConfig && (
-                <button
-                  type="button"
-                  title="Delete"
-                  onClick={() => {
+            <AdaptiveRowActions
+              align="right"
+              actions={[
+                {
+                  id: 'cfg-edit',
+                  label: 'Edit',
+                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25',
+                  hidden: !canEditConfig,
+                  onClick: () => openModal(row),
+                },
+                {
+                  id: 'cfg-del',
+                  label: 'Delete',
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  group: 'delete',
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500/25',
+                  hidden: !canDeleteConfig,
+                  onClick: () => {
                     void deleteRecord(FIRESTORE_COLLECTIONS.CONFIG_MASTERS, row.id, 'Configuration', row.name);
-                  }}
-                  className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 hover:bg-rose-500/25"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
+                  },
+                },
+              ]}
+            />
           )}
         />
       )}
 
-      {tab !== 'COMPANY_INFO' && tab !== 'CURRENCY' && (
+      {tab !== 'COMPANY_INFO' && tab !== 'CURRENCY' && tab !== 'VALVE_SERIAL' && (
         <ConfigMasterFormModal
           open={modalOpen}
           tab={tab}

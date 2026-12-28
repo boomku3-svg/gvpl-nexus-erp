@@ -15,13 +15,14 @@ import {
   Printer,
   QrCode,
   ReceiptText,
+  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
   Truck,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
+import { AdaptiveRowActions, KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ThermalLabelModal } from '../components/ThermalLabelModal';
 import { DriveRowAttachmentChip } from '../components/DriveAttachmentControl';
@@ -128,6 +129,7 @@ export const PackingDispatchView: React.FC = () => {
     setSalesSubSection,
     saveRecord,
     deleteRecord,
+    reverseWorkflowRecord,
     syncItemOperationalCounters,
     confirmAction,
     currentMember,
@@ -1381,73 +1383,91 @@ export const PackingDispatchView: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {canWrite && p.status !== 'CANCELLED' && (
-                              <button
-                                type="button"
-                                disabled={fullyDispatched}
-                                onClick={() => handleCreateChallanFromPacking(p)}
-                                title={fullyDispatched ? 'Packing slip is fully dispatched' : 'Create Delivery Challan for remaining qty'}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:bg-emerald-950/60 dark:text-emerald-300"
-                              >
-                                <Truck className="w-3 h-3" /> {fullyDispatched ? 'Dispatched' : 'Create DC'}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!openOfficialPackingListPrint(p, companyInfo, cust)) {
-                                  notify('Print popup blocked. Allow popups to print Official Packing List PDF.', 'error');
-                                }
-                              }}
-                              className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
-                              title="Print Official Packing List PDF"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const count = Math.max(1, Math.min(30, Math.round(Number(p.boxCount || 1))));
-                                const labels: ThermalLabelPayload[] = Array.from({ length: count }, (_, idx) => ({
-                                  title: p.productName || p.packingMaterial || 'PACKING BOX',
-                                  code: `${p.dispatchNo}-B${String(idx + 1).padStart(2, '0')}`,
-                                  subtitle: `Customer: ${p.customerName} | SO: ${p.soNo || '-'}`,
-                                  heatOrBatch: `Box ${idx + 1} of ${count} | ${p.packingStandard || 'STD'}`,
-                                  qtyOrSpec: `Qty/Box: ${p.qtyPerBox || p.totalQty} | Total: ${Number(p.totalQty || 0).toFixed(0)}`,
-                                  dateText: p.dispatchDate,
-                                  footerNote: 'GHANSHYAM VALVES PACKING LABEL',
-                                }));
-                                setThermalLabels(labels);
-                              }}
-                              className="p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-                              title="Print Thermal Packing Box Labels"
-                            >
-                              <QrCode className="w-3.5 h-3.5" />
-                            </button>
-                            {canModify && (!pkClosed || isAdmin) && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingPacking(p);
-                                  setPackingModalOpen(true);
-                                }}
-                                className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                                title={pkClosed ? 'Admin Override Edit' : 'Edit Packing'}
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {canDelete && (!pkClosed || isAdmin) && (
-                              <button
-                                type="button"
-                                onClick={() => void handleDeletePacking(p)}
-                                className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                                title={pkClosed ? 'Admin Override Delete' : 'Delete Packing'}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                          <div className="inline-flex justify-end">
+                            <AdaptiveRowActions
+                              align="right"
+                              actions={[
+                                {
+                                  id: 'create-dc',
+                                  label: fullyDispatched ? 'Packing slip is fully dispatched' : 'Create Delivery Challan for remaining qty',
+                                  shortLabel: fullyDispatched ? 'Dispatched' : 'Create DC',
+                                  icon: <Truck className="w-3 h-3" />,
+                                  disabled: fullyDispatched,
+                                  inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:bg-emerald-950/60 dark:text-emerald-300',
+                                  hidden: !(canWrite && p.status !== 'CANCELLED'),
+                                  onClick: () => handleCreateChallanFromPacking(p),
+                                },
+                                {
+                                  id: 'print-pk',
+                                  label: 'Print Official Packing List PDF',
+                                  icon: <Printer className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]',
+                                  onClick: () => {
+                                    if (!openOfficialPackingListPrint(p, companyInfo, cust)) {
+                                      notify('Print popup blocked. Allow popups to print Official Packing List PDF.', 'error');
+                                    }
+                                  },
+                                },
+                                {
+                                  id: 'label-pk',
+                                  label: 'Print Thermal Packing Box Labels',
+                                  icon: <QrCode className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40',
+                                  onClick: () => {
+                                    const count = Math.max(1, Math.min(30, Math.round(Number(p.boxCount || 1))));
+                                    const labels: ThermalLabelPayload[] = Array.from({ length: count }, (_, idx) => ({
+                                      title: p.productName || p.packingMaterial || 'PACKING BOX',
+                                      code: `${p.dispatchNo}-B${String(idx + 1).padStart(2, '0')}`,
+                                      subtitle: `Customer: ${p.customerName} | SO: ${p.soNo || '-'}`,
+                                      heatOrBatch: `Box ${idx + 1} of ${count} | ${p.packingStandard || 'STD'}`,
+                                      qtyOrSpec: `Qty/Box: ${p.qtyPerBox || p.totalQty} | Total: ${Number(p.totalQty || 0).toFixed(0)}`,
+                                      dateText: p.dispatchDate,
+                                      footerNote: 'GHANSHYAM VALVES PACKING LABEL',
+                                    }));
+                                    setThermalLabels(labels);
+                                  },
+                                },
+                                {
+                                  id: 'edit-pk',
+                                  label: pkClosed ? 'Admin Override Edit' : 'Edit Packing',
+                                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                  hidden: !(canModify && (!pkClosed || isAdmin)),
+                                  onClick: () => {
+                                    setEditingPacking(p);
+                                    setPackingModalOpen(true);
+                                  },
+                                },
+                                {
+                                  id: 'reverse-pk',
+                                  label: 'Reverse Stage',
+                                  shortLabel: 'Reverse',
+                                  title: `Reverse ${p.dispatchNo} stage`,
+                                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                  group: 'reverse',
+                                  tone: 'warning',
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                  hidden: !(canModify && p.status !== 'PACKING'),
+                                  onClick: () =>
+                                    void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.DISPATCHES, p.id, 'Packing', p.dispatchNo),
+                                },
+                                {
+                                  id: 'delete-pk',
+                                  label: pkClosed ? 'Admin Override Delete' : 'Delete Packing',
+                                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                                  group: 'delete',
+                                  tone: 'danger',
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                  hidden: !(canDelete && (!pkClosed || isAdmin)),
+                                  onClick: () => void handleDeletePacking(p),
+                                },
+                              ]}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -1580,131 +1600,142 @@ export const PackingDispatchView: React.FC = () => {
                           )}
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {canModify && c.status !== 'CANCELLED' && meta.podStatus !== 'DELIVERED' && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenPodModal(c)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-950/60 dark:text-sky-300"
-                                title="Mark POD Delivered / In-Transit"
-                              >
-                                <CheckCircle2 className="w-3 h-3" /> POD
-                              </button>
-                            )}
-                            {!invNo && c.status !== 'CANCELLED' && (canWriteAccounts || isAdmin) && (
-                              <button
-                                type="button"
-                                disabled={creatingInvoiceDcId !== null}
-                                onClick={() => setConfirmInvoiceDc(c)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-950/60 dark:text-indigo-300"
-                                title="Create GST Tax Invoice from Challan"
-                              >
-                                <ReceiptText className="w-3 h-3" />{' '}
-                                {creatingInvoiceDcId === (c.id || c.dispatchNo) ? 'Creating...' : 'Invoice'}
-                              </button>
-                            )}
-                            {isIbrDc && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  navigateToIbr({
-                                    targetTab: 'DISPATCH',
-                                    clientName: c.customerName,
-                                    orderNo: c.soNo || '',
-                                    invoiceNo: invNo || c.dispatchNo,
-                                    poNo: c.poNo || '',
-                                    poDate: c.poDate || c.dispatchDate,
-                                    sourceModule: 'DELIVERY_CHALLAN',
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-purple-50 text-purple-700 hover:bg-purple-100 dark:bg-purple-950/60 dark:text-purple-300"
-                                title="Dispatch Physical IBR MTC Custody"
-                              >
-                                <Flame className="w-3 h-3" /> MTC
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!openOfficialDeliveryChallanPrint(c, companyInfo, customer)) {
-                                  notify('Print popup blocked. Allow popups to print Delivery Challan PDF.', 'error');
-                                }
-                              }}
-                              className="p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]"
-                              title="Print Official Delivery Challan PDF"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setThermalLabels([
-                                  {
-                                    title: c.customerName,
-                                    code: c.dispatchNo,
-                                    subtitle: `SO: ${c.soNo || '-'} | PO: ${c.poNo || '-'}`,
-                                    heatOrBatch: c.transportName || 'DISPATCH',
-                                    qtyOrSpec: `${Number(c.totalQty || 0).toFixed(2)} NOS | ${c.boxCount} Box | Veh: ${c.vehicleNo || '-'}`,
-                                    dateText: c.dispatchDate,
-                                    footerNote: 'GVPL DISPATCH CHALLAN LABEL',
+                          <div className="inline-flex justify-end">
+                            <AdaptiveRowActions
+                              align="right"
+                              actions={[
+                                {
+                                  id: 'pod-dc',
+                                  label: 'Mark POD Delivered / In-Transit',
+                                  shortLabel: 'POD',
+                                  icon: <CheckCircle2 className="w-3 h-3" />,
+                                  inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-950/60 dark:text-sky-300',
+                                  hidden: !(canModify && c.status !== 'CANCELLED' && meta.podStatus !== 'DELIVERED'),
+                                  onClick: () => handleOpenPodModal(c),
+                                },
+                                {
+                                  id: 'inv-dc',
+                                  label: 'Create GST Tax Invoice from Challan',
+                                  shortLabel: creatingInvoiceDcId === (c.id || c.dispatchNo) ? 'Creating...' : 'Invoice',
+                                  icon: <ReceiptText className="w-3 h-3" />,
+                                  disabled: creatingInvoiceDcId !== null,
+                                  inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:bg-indigo-950/60 dark:text-indigo-300',
+                                  hidden: !(!invNo && c.status !== 'CANCELLED' && (canWriteAccounts || isAdmin)),
+                                  onClick: () => setConfirmInvoiceDc(c),
+                                },
+                                {
+                                  id: 'mtc-dc',
+                                  label: 'Dispatch Physical IBR MTC Custody',
+                                  shortLabel: 'MTC',
+                                  icon: <Flame className="w-3 h-3" />,
+                                  inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-purple-50 text-purple-700 hover:bg-purple-100 dark:bg-purple-950/60 dark:text-purple-300',
+                                  hidden: !isIbrDc,
+                                  onClick: () =>
+                                    navigateToIbr({
+                                      targetTab: 'DISPATCH',
+                                      clientName: c.customerName,
+                                      orderNo: c.soNo || '',
+                                      invoiceNo: invNo || c.dispatchNo,
+                                      poNo: c.poNo || '',
+                                      poDate: c.poDate || c.dispatchDate,
+                                      sourceModule: 'DELIVERY_CHALLAN',
+                                    }),
+                                },
+                                {
+                                  id: 'print-dc',
+                                  label: 'Print Official Delivery Challan PDF',
+                                  icon: <Printer className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-header)]',
+                                  onClick: () => {
+                                    if (!openOfficialDeliveryChallanPrint(c, companyInfo, customer)) {
+                                      notify('Print popup blocked. Allow popups to print Delivery Challan PDF.', 'error');
+                                    }
                                   },
-                                ])
-                              }
-                              className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                              title="Print Dispatch Box Thermal Label"
-                            >
-                              <QrCode className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openWhatsAppShare(
-                                  customer?.mobile,
-                                  `GHANSHYAM VALVES PVT LTD - DISPATCH ADVICE\nDC No: ${c.dispatchNo} | Date: ${c.dispatchDate}\nCustomer: ${c.customerName}\nSO: ${c.soNo || '-'} | Qty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport: ${c.transportName || '-'} | Vehicle: ${c.vehicleNo || '-'} | LR: ${c.lrNo || '-'}${meta.ewayBillNo ? ` | E-Way: ${meta.ewayBillNo}` : ''}`
-                                )
-                              }
-                              className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                              title="Share Dispatch Advice on WhatsApp"
-                            >
-                              <MessageCircle className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openEmailShare(
-                                  customer?.email,
-                                  `Dispatch Advice ${c.dispatchNo} - GVPL`,
-                                  `Dear ${c.customerName},\n\nYour shipment under Delivery Challan ${c.dispatchNo} dated ${c.dispatchDate} has been dispatched.\nSO: ${c.soNo || '-'}\nQty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport / Vehicle / LR: ${c.transportName || '-'} / ${c.vehicleNo || '-'} / ${c.lrNo || '-'}\nE-Way Bill: ${meta.ewayBillNo || '-'}\n\nRegards,\nGhanshyam Valves Private Limited`
-                                )
-                              }
-                              className="p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40"
-                              title="Email Dispatch Advice"
-                            >
-                              <Mail className="w-3.5 h-3.5" />
-                            </button>
-                            {canModify && !dcLocked && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingChallan(c);
-                                  setChallanModalOpen(true);
-                                }}
-                                className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                                title={dcClosed ? 'Admin Override Edit' : 'Edit Challan'}
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {canDelete && !dcLocked && (
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteChallan(c)}
-                                className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                                title={dcClosed ? 'Admin Override Delete' : 'Delete Challan'}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                                },
+                                {
+                                  id: 'label-dc',
+                                  label: 'Print Dispatch Box Thermal Label',
+                                  icon: <QrCode className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40',
+                                  onClick: () =>
+                                    setThermalLabels([
+                                      {
+                                        title: c.customerName,
+                                        code: c.dispatchNo,
+                                        subtitle: `SO: ${c.soNo || '-'} | PO: ${c.poNo || '-'}`,
+                                        heatOrBatch: c.transportName || 'DISPATCH',
+                                        qtyOrSpec: `${Number(c.totalQty || 0).toFixed(2)} NOS | ${c.boxCount} Box | Veh: ${c.vehicleNo || '-'}`,
+                                        dateText: c.dispatchDate,
+                                        footerNote: 'GVPL DISPATCH CHALLAN LABEL',
+                                      },
+                                    ]),
+                                },
+                                {
+                                  id: 'wa-dc',
+                                  label: 'Share Dispatch Advice on WhatsApp',
+                                  icon: <MessageCircle className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40',
+                                  onClick: () =>
+                                    openWhatsAppShare(
+                                      customer?.mobile,
+                                      `GHANSHYAM VALVES PVT LTD - DISPATCH ADVICE\nDC No: ${c.dispatchNo} | Date: ${c.dispatchDate}\nCustomer: ${c.customerName}\nSO: ${c.soNo || '-'} | Qty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport: ${c.transportName || '-'} | Vehicle: ${c.vehicleNo || '-'} | LR: ${c.lrNo || '-'}${meta.ewayBillNo ? ` | E-Way: ${meta.ewayBillNo}` : ''}`
+                                    ),
+                                },
+                                {
+                                  id: 'mail-dc',
+                                  label: 'Email Dispatch Advice',
+                                  icon: <Mail className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40',
+                                  onClick: () =>
+                                    openEmailShare(
+                                      customer?.email,
+                                      `Dispatch Advice ${c.dispatchNo} - GVPL`,
+                                      `Dear ${c.customerName},\n\nYour shipment under Delivery Challan ${c.dispatchNo} dated ${c.dispatchDate} has been dispatched.\nSO: ${c.soNo || '-'}\nQty: ${Number(c.totalQty || 0).toFixed(2)} (${c.boxCount} Box)\nTransport / Vehicle / LR: ${c.transportName || '-'} / ${c.vehicleNo || '-'} / ${c.lrNo || '-'}\nE-Way Bill: ${meta.ewayBillNo || '-'}\n\nRegards,\nGhanshyam Valves Private Limited`
+                                    ),
+                                },
+                                {
+                                  id: 'edit-dc',
+                                  label: dcClosed ? 'Admin Override Edit' : 'Edit Challan',
+                                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                  hidden: !(canModify && !dcLocked),
+                                  onClick: () => {
+                                    setEditingChallan(c);
+                                    setChallanModalOpen(true);
+                                  },
+                                },
+                                {
+                                  id: 'reverse-dc',
+                                  label: 'Reverse Stage',
+                                  shortLabel: 'Reverse',
+                                  title: `Reverse ${c.dispatchNo} stage`,
+                                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                                  group: 'reverse',
+                                  tone: 'warning',
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                  hidden: !(canModify && c.status !== 'READY' && c.status !== 'PACKING'),
+                                  onClick: () =>
+                                    void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.DISPATCHES, c.id, 'Delivery Challan', c.dispatchNo),
+                                },
+                                {
+                                  id: 'delete-dc',
+                                  label: dcClosed ? 'Admin Override Delete' : 'Delete Challan',
+                                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                                  group: 'delete',
+                                  tone: 'danger',
+                                  iconOnlyInline: true,
+                                  inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                  hidden: !(canDelete && !dcLocked),
+                                  onClick: () => void handleDeleteChallan(c),
+                                },
+                              ]}
+                            />
                           </div>
                         </td>
                       </tr>

@@ -457,6 +457,20 @@ export const AppSettingsWebView: React.FC<{
                 onChange={(v) => updateWebAppSettings({ enableAnimations: v })}
               />
               <ToggleRow
+                title="Compact Action Menu (Collapse Row Buttons)"
+                subtitle="Collapse table row actions into a single Actions dropdown menu"
+                checked={webAppSettings.compactActionMenu}
+                onChange={(v) => {
+                  updateWebAppSettings({ compactActionMenu: v });
+                  notify(
+                    v
+                      ? 'Compact Action Menu enabled — row buttons collapsed into Actions menu.'
+                      : 'Compact Action Menu disabled — showing full inline action buttons.',
+                    'info'
+                  );
+                }}
+              />
+              <ToggleRow
                 title="Show Sample & Default Data Loaders"
                 subtitle="Display Load GVPL Defaults and Load Sample buttons across modules"
                 checked={showSampleAndDefaultLoaders}

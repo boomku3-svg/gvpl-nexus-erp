@@ -13,7 +13,9 @@ import {
   Factory,
   FileText,
   Gauge,
+  Globe,
   MessageSquare,
+  Monitor,
   PackageCheck,
   RefreshCw,
   Search,
@@ -21,12 +23,14 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShoppingCart,
+  Smartphone,
   Trash2,
   Truck,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
+import { formatPlatformBadgeLabel } from '../lib/presenceEngine';
 import { useErp } from '../context/ErpContext';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { KpiCard, StatusBadge } from '../components/UiPrimitives';
@@ -95,6 +99,7 @@ export const DashboardView: React.FC<{ onOpenApprovalsInbox?: () => void }> = ({
     shiftAttendance,
     machineDowntime,
     members,
+    onlineUsers: liveOnlineUsers,
     auditLogs,
     smartAlerts,
     isAdmin,
@@ -194,7 +199,12 @@ export const DashboardView: React.FC<{ onOpenApprovalsInbox?: () => void }> = ({
     ]
   );
 
-  const onlineUsers = members.filter((m) => m.active && m.role !== 'pending' && m.online);
+  const onlineUsers = liveOnlineUsers;
+  const onlineByUid = useMemo(() => {
+    const map = new Map<string, (typeof liveOnlineUsers)[number]>();
+    liveOnlineUsers.forEach((u) => map.set(u.uid, u));
+    return map;
+  }, [liveOnlineUsers]);
   const pendingApprovals = members.filter((m) => !m.active || m.role === 'pending');
 
   const activeStageWorkloads = useMemo(
@@ -853,22 +863,45 @@ export const DashboardView: React.FC<{ onOpenApprovalsInbox?: () => void }> = ({
           <div className="space-y-2">
             {members
               .filter((m) => m.active)
+              .sort((a, b) => Number(onlineByUid.has(b.uid || b.id)) - Number(onlineByUid.has(a.uid || a.id)))
               .slice(0, 5)
-              .map((m) => (
+              .map((m) => {
+                const live = onlineByUid.get(m.uid || m.id);
+                const isOnline = Boolean(live);
+                return (
                 <div
                   key={m.id}
-                  className="flex items-center justify-between p-2 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] text-xs"
+                  className="flex items-center justify-between p-2 rounded-md bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] text-xs gap-2"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className={`w-2 h-2 rounded-full ${m.online ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${isOnline ? 'bg-emerald-500' : 'bg-slate-400'}`} />
                     <div className="min-w-0">
                       <div className="font-semibold text-[var(--gvpl-text)] truncate">{m.displayName}</div>
                       <div className="text-[11px] text-[var(--gvpl-text-meta)] truncate">{m.email}</div>
                     </div>
                   </div>
-                  <StatusBadge label={m.role} />
+                  <div className="flex items-center gap-1 shrink-0">
+                    {live?.platforms.map((plat) => (
+                      <span
+                        key={plat}
+                        title={`${formatPlatformBadgeLabel(plat)} Active`}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold"
+                      >
+                        {plat === 'android' ? (
+                          <Smartphone className="w-2.5 h-2.5" />
+                        ) : plat === 'desktop' ? (
+                          <Monitor className="w-2.5 h-2.5" />
+                        ) : (
+                          <Globe className="w-2.5 h-2.5" />
+                        )}
+                        {formatPlatformBadgeLabel(plat)}
+                      </span>
+                    ))}
+                    <StatusBadge label={m.role} />
+                  </div>
                 </div>
-              ))}
+                );
+              })}
           </div>
           <div className="pt-2 border-t border-[var(--gvpl-border)] flex justify-between text-xs text-[var(--gvpl-text-sec)]">
             <span>Open Purchase Orders</span>
@@ -920,6 +953,7 @@ export const TeamChatView: React.FC = () => {
   const {
     teamMessages,
     members,
+    onlineUsers,
     user,
     isAdmin,
     sendTeamMessage,
@@ -980,15 +1014,21 @@ export const TeamChatView: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [activeThreadKey, visibleMessages.length]);
 
+  const onlineByUid = useMemo(() => {
+    const map = new Map<string, (typeof onlineUsers)[number]>();
+    onlineUsers.forEach((u) => map.set(u.uid, u));
+    return map;
+  }, [onlineUsers]);
+
   const activeMembers = useMemo(
     () =>
       members
         .filter((m) => m.active && m.uid !== myUid)
-        .sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online))),
-    [members, myUid]
+        .sort((a, b) => Number(onlineByUid.has(b.uid || b.id)) - Number(onlineByUid.has(a.uid || a.id))),
+    [members, myUid, onlineByUid]
   );
 
-  const onlineCount = members.filter((m) => m.active && m.online).length;
+  const onlineCount = onlineUsers.length;
   const activeChannelInfo = PLANT_CHANNELS.find((c) => c.id === channel);
   const chatSyncError = syncErrors.team_messages;
 
@@ -1077,6 +1117,8 @@ export const TeamChatView: React.FC = () => {
             const dmKey = `DM:${m.uid}`;
             const unread = unreadByThread[dmKey] || 0;
             const isActive = channel === 'DIRECT' && dmTarget?.uid === m.uid && !oversightPair;
+            const live = onlineByUid.get(m.uid || m.id);
+            const isOnline = Boolean(live);
             return (
               <button
                 key={m.id}
@@ -1095,10 +1137,30 @@ export const TeamChatView: React.FC = () => {
                 }`}
               >
                 <span className="flex items-center gap-2 truncate">
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${m.online ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${isOnline ? 'bg-emerald-500' : 'bg-slate-400'}`} />
                   <span className="truncate font-medium">{m.displayName}</span>
                 </span>
                 <span className="flex items-center gap-1.5 shrink-0">
+                  {live?.platforms.map((plat) => (
+                    <span
+                      key={plat}
+                      title={`${formatPlatformBadgeLabel(plat)} Active`}
+                      className={`inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-bold ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {plat === 'android' ? (
+                        <Smartphone className="w-2.5 h-2.5" />
+                      ) : plat === 'desktop' ? (
+                        <Monitor className="w-2.5 h-2.5" />
+                      ) : (
+                        <Globe className="w-2.5 h-2.5" />
+                      )}
+                      {formatPlatformBadgeLabel(plat)}
+                    </span>
+                  ))}
                   {unread > 0 && !isActive && (
                     <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-600 text-white">
                       {unread > 99 ? '99+' : unread}

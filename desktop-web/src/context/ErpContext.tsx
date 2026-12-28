@@ -7,6 +7,8 @@ import { sharedWebObservability } from '../lib/observability';
 import { disposeSearchWorker } from '../lib/erpWorkerClient';
 import { ConfirmDialog, type ConfirmRequestOptions } from '../components/ConfirmDialog';
 import { VerifyPinModalWeb } from '../components/PinLockWebModal';
+import { CompactActionMenuContext } from '../components/UiPrimitives';
+import { planReverseTransition } from '../lib/reverseWorkflowEngine';
 import {
   applyWebDisplaySettingsToDom,
   loadWebAppSettings,
@@ -30,6 +32,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -42,6 +45,15 @@ import {
   type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
+import {
+  VALVE_SERIAL_COUNTER_DOC_ID,
+  clampPadLength,
+  DEFAULT_VALVE_SERIAL_PAD_LENGTH,
+  DEFAULT_VALVE_SERIAL_PREFIX,
+  formatSerialRangeSummary,
+  generateSequentialSerials,
+  sanitizeSerialPrefix,
+} from '../lib/valveSerialCounterEngine';
 import {
   HYPERSCALE_LIMITS,
   effectiveTotalCount,
@@ -186,7 +198,20 @@ import {
   type IbrMoveRecord,
   type IbrOrderRecord,
   type IbrPrefillDraft,
+  type PresenceSessionRecord,
+  type OnlineUserPresenceSummary,
+  type SystemCounterRecord,
 } from '../types/erp';
+import { APP_VERSION } from '../lib/updater';
+import {
+  PRESENCE_HEARTBEAT_MS,
+  aggregateOnlineUsers,
+  buildPresenceDocId,
+  detectWebOrDesktopPlatform,
+  getOrCreatePresenceDeviceId,
+  getOrCreatePresenceSessionId,
+  sendOfflinePresenceKeepalive,
+} from '../lib/presenceEngine';
 import type { QualitySectionKey } from '../lib/qualityHelpers';
 import { effectiveQcModule, parseQualityDetails } from '../lib/qualityHelpers';
 import { requiresManagementApproval } from '../lib/enterpriseEngines';
@@ -555,9 +580,10 @@ interface ErpContextValue {
   reopenNpdEnquiry: (enquiry: SalesDocRecord, reopenReason: string) => Promise<boolean>;
   promoteNewEnquiryItem: (item: ItemRecord) => Promise<boolean>;
 
-  // Delete Integrity Guard
+  // Delete & Reverse Integrity Guard
   deleteBlocker: {
     open: boolean;
+    mode?: 'DELETE' | 'REVERSE';
     collectionName: string;
     id: string;
     moduleLabel: string;
@@ -596,6 +622,9 @@ interface ErpContextValue {
   // Live ERP Data (FY-filtered for transactions, always live for Masters)
   workspace: WorkspaceMeta | null;
   members: WorkspaceMember[];
+  presenceSessions: PresenceSessionRecord[];
+  onlineUsers: OnlineUserPresenceSummary[];
+  systemCounters: SystemCounterRecord[];
   companyInfo: CompanyInfo | null;
   configMasters: ConfigMasterRecord[];
   employees: EmployeeRecord[];
@@ -681,6 +710,8 @@ interface ErpContextValue {
   // Mutations
   saveCompanyInfo: (info: Omit<CompanyInfo, 'id' | 'memberUids' | 'createdBy'>) => Promise<void>;
   saveDriveRelayConfig: (patch: { driveRelayUrl: string; driveRelaySecret: string; driveRelayOwnerEmail: string }) => Promise<void>;
+  saveValveSerialCounterConfig: (config: { prefix: string; padLength: number; lastSeq: number; overrideAuditReason: string }) => Promise<void>;
+  reserveValveSerialSequence: (count: number) => Promise<string[]>;
 
   // Universal Multi-Storage & Private Server Manager
   universalStorageConfig: UniversalStoragePublicConfig;
@@ -769,6 +800,13 @@ interface ErpContextValue {
     docRef: string,
     options?: { onCommit?: () => Promise<void> }
   ) => Promise<boolean>;
+  reverseWorkflowRecord: (
+    collectionName: string,
+    id: string,
+    moduleLabel: string,
+    docRefLabel: string,
+    reason?: string
+  ) => Promise<boolean>;
   deleteStoreTxnWithReversal: (txn: StoreTxnRecord, moduleLabel?: string) => Promise<boolean>;
   approveOrUpdateMember: (
     member: WorkspaceMember,
@@ -826,7 +864,18 @@ const AI_PREFS_KEY = 'gvpl_desktop_ai_prefs_v1';
 const AI_PREFS_SCOPED_PREFIX = 'gvpl_desktop_ai_prefs_u_';
 const AI_PREFS_MIGRATED_KEY = 'gvpl_desktop_ai_prefs_migrated_v1';
 const CHAT_READ_KEY = 'gvpl_chat_last_read_v1';
-const STRICT_INT_FIELDS = new Set(['creditDays', 'leadTimeDays', 'holdTimeSec', 'boxCount', 'downtimeMinutes', 'currentShots', 'maxLifeShots']);
+const STRICT_INT_FIELDS = new Set([
+  'creditDays',
+  'leadTimeDays',
+  'holdTimeSec',
+  'boxCount',
+  'downtimeMinutes',
+  'currentShots',
+  'maxLifeShots',
+  'clientHeartbeatMs',
+  'padLength',
+  'lastSeq',
+]);
 
 // Exact writable field allowlists matching firestore.rules `hasOnly(...)` per collection
 const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
@@ -870,13 +919,15 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
   [FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS]: new Set([
     'txnType', 'docNo', 'txnDate', 'grnType', 'partyName', 'poNo', 'prcNo', 'challanInvNo', 'challanInvDate',
     'itemName', 'itemCategory', 'uom', 'location', 'rack', 'heatBatchNo', 'qty', 'returnQty', 'acceptedQty',
-    'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo', 'lineItemsText', 'status', 'remark',
+    'rejectedQty', 'missedQty', 'scrapQty', 'returnedDate', 'stockBefore', 'price', 'returnable', 'finalStore', 'issuedTo',
+    'allocationTarget', 'soNo', 'soLineKey', 'allocatedSerials',
+    'lineItemsText', 'status', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.PRCS]: new Set([
     'prcNo', 'prcDate', 'targetDate', 'customerName', 'soNo', 'soDate', 'custPoNo', 'productName',
     'valveCategory', 'mfgRoute', 'prcType', 'batchNo', 'heatNo', 'qty', 'completedQty', 'rejectedQty',
     'currentStage', 'pendingQcQty', 'stageStockQty', 'status', 'revisionNo', 'instruction', 'remark', 'orderValue',
-    'requiredMaterialsJson', 'processRouteJson', 'issuedQty',
+    'requiredMaterialsJson', 'processRouteJson', 'issuedQty', 'allocationTarget', 'soLineKey', 'allocatedSerials',
   ]),
   [FIRESTORE_COLLECTIONS.PROCESS_LOGS]: new Set([
     'prcId', 'prcNo', 'productName', 'batchNo', 'stageName', 'processFrom', 'nextStage',
@@ -889,6 +940,9 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'pendingQty', 'rate', 'approxRate', 'materialWeight', 'materialPrice', 'preProcessCost', 'materialValue',
     'nextProcess', 'nextProcessQty', 'netWeightBefore', 'scrapWeight', 'processLost', 'netWeightAfter',
     'transportName', 'vehicleNo', 'status', 'remark',
+    'allocationTarget', 'soNo', 'soLineKey', 'allocatedSerials',
+    'transferType', 'sourceChallanId', 'sourceChallanNo', 'fromVendorName',
+    'nextChallanId', 'nextChallanNo', 'expectedReturnDate', 'carriedMaterialValue',
   ]),
   [FIRESTORE_COLLECTIONS.QC_RECORDS]: new Set([
     'reportNo', 'inspectionDate', 'prcNo', 'batchNo', 'heatNo', 'productName', 'customerName',
@@ -903,7 +957,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'refNo', 'refDate', 'deliveryDate', 'sourceDocId', 'sourceDocNo', 'feasibleStatus', 'status',
     'itemsJson', 'subTotal', 'freightAmount', 'packingAmount', 'cgstAmount', 'sgstAmount',
     'igstAmount', 'roundOffAmount', 'netAmount', 'termsAndConditions', 'approvedBy', 'approvedDate',
-    'createdByName', 'updatedByName', 'remark',
+    'createdByName', 'updatedByName', 'serialMode', 'serialSummary', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.DISPATCHES]: new Set([
     'dispatchNo', 'dispatchDate', 'targetDate', 'prcNo', 'customerName', 'soNo', 'invoiceNo',
@@ -941,7 +995,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'serialNo', 'prcNo', 'soNo', 'customerName', 'productName', 'valveType', 'sizeRating', 'materialGrade',
     'bodyHeatNo', 'bonnetHeatNo', 'trimHeatNo', 'chemicalSpec', 'mechanicalSpec', 'shellTestBar', 'seatTestBar',
     'airTestBar', 'holdTimeSec', 'hydroResult', 'ndtStatus', 'finalResult', 'mtcNo', 'mtcDate', 'packingNo',
-    'dcNo', 'invoiceNo', 'inspectorName', 'remark',
+    'dcNo', 'invoiceNo', 'inspectorName', 'serialMode', 'soLineKey', 'remark',
   ]),
   [FIRESTORE_COLLECTIONS.BOM_DEFINITIONS]: new Set([
     'parentItemId', 'parentItemCode', 'parentItemName', 'drawingNo', 'drawingRev', 'revisionDate',
@@ -1012,6 +1066,12 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
   [FIRESTORE_COLLECTIONS.IBR_ORDERS]: new Set([
     'orderNo', 'srNo', 'orderDate', 'poNo', 'poDate', 'clientName', 'description',
     'qty', 'pending', 'specificClient', 'status',
+  ]),
+  [FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS]: new Set([
+    'uid', 'deviceId', 'sessionId', 'platform', 'status', 'displayName', 'role', 'appVersion', 'clientHeartbeatMs',
+  ]),
+  [FIRESTORE_COLLECTIONS.SYSTEM_COUNTERS]: new Set([
+    'counterType', 'prefix', 'padLength', 'lastSeq', 'updatedByName', 'overrideAuditReason', 'lastReservedRange',
   ]),
 };
 
@@ -1603,6 +1663,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pendingPrcPrefill, setPendingPrcPrefill] = useState<PrcPrefillDraft | null>(null);
   const [deleteBlocker, setDeleteBlocker] = useState<{
     open: boolean;
+    mode?: 'DELETE' | 'REVERSE';
     collectionName: string;
     id: string;
     moduleLabel: string;
@@ -1612,6 +1673,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     onCommit?: () => Promise<void>;
   }>({
     open: false,
+    mode: 'DELETE',
     collectionName: '',
     id: '',
     moduleLabel: '',
@@ -1656,6 +1718,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [workspace, setWorkspace] = useState<WorkspaceMeta | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [rawPresenceSessions, setRawPresenceSessions] = useState<PresenceSessionRecord[]>([]);
+  const [rawSystemCounters, setRawSystemCounters] = useState<SystemCounterRecord[]>([]);
+  const [presenceClockMs, setPresenceClockMs] = useState<number>(() => Date.now());
   const [companyInfo, setCompanyInfo] = useState<CompanyInfo | null>(null);
   const [rawConfigMasters, setRawConfigMasters] = useState<ConfigMasterRecord[]>([]);
   const [rawEmployees, setRawEmployees] = useState<EmployeeRecord[]>([]);
@@ -1697,6 +1762,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastSyncUiUpdateRef = useRef<number>(0);
   const lastPresenceWriteRef = useRef<number>(0);
   const lastPresenceOnlineRef = useRef<boolean | null>(null);
+  const presenceDeviceIdRef = useRef<string>(getOrCreatePresenceDeviceId());
+  const presenceSessionIdRef = useRef<string>(getOrCreatePresenceSessionId());
+  const presenceDocCreatedRef = useRef<boolean>(false);
+  const latestIdTokenRef = useRef<string>('');
   const [globalRollup, setGlobalRollup] = useState<ErpRollupRecord | null>(null);
   const globalRollupRef = useRef<ErpRollupRecord | null>(null);
   const rollupDocExistsRef = useRef<boolean>(false);
@@ -1880,6 +1949,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     collectionMapperRef.current = {};
     globalRollupRef.current = null;
     rollupDocExistsRef.current = false;
+    presenceDocCreatedRef.current = false;
+    latestIdTokenRef.current = '';
+    setRawPresenceSessions([]);
+    setRawSystemCounters([]);
     setGlobalRollup(null);
     setCollectionWindowMeta({});
   };
@@ -2119,6 +2192,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubsRef.current.push(
         onSnapshot(
           doc(wsCol(db, 'erp_rollups'), 'global_counters'),
+          { includeMetadataChanges: true },
           (snap) => {
             if (snap.exists()) {
               rollupDocExistsRef.current = true;
@@ -2293,6 +2367,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubsRef.current.push(
         onSnapshot(
           wsCol(db, FIRESTORE_COLLECTIONS.COMPANY_INFO),
+          { includeMetadataChanges: true },
           (snap) => {
             const preferred =
               snap.docs.find((d) => d.id === FIRESTORE_COLLECTIONS.COMPANY_PRIMARY_DOC_ID) || snap.docs[0];
@@ -2465,6 +2540,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               where('createdBy', '==', u.uid),
               limit(HYPERSCALE_LIMITS.LIVE_WINDOW_TXNS)
             ),
+            { includeMetadataChanges: true },
             (snap) => {
               const normalized = snap.docs.map((d) => {
                 const rawData = (d.data() || {}) as Record<string, unknown>;
@@ -2492,9 +2568,12 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bindCollection<IbrLogRecord>(FIRESTORE_COLLECTIONS.IBR_LOGS, setRawIbrLogs);
       bindCollection<IbrMoveRecord>(FIRESTORE_COLLECTIONS.IBR_MOVES, setRawIbrMoves);
       bindCollection<IbrOrderRecord>(FIRESTORE_COLLECTIONS.IBR_ORDERS, setRawIbrOrders);
+      bindCollection<PresenceSessionRecord>(FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS, setRawPresenceSessions);
+      bindCollection<SystemCounterRecord>(FIRESTORE_COLLECTIONS.SYSTEM_COUNTERS, setRawSystemCounters);
       unsubsRef.current.push(
         onSnapshot(
           wsCol(db, FIRESTORE_COLLECTIONS.AI_LEARNING_MEMORY),
+          { includeMetadataChanges: true },
           (snap) => {
             const cloudList: AiLearningRuleRecord[] = snap.docs.map((d) => {
               const raw = (d.data() || {}) as Record<string, unknown>;
@@ -2531,6 +2610,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubsRef.current.push(
         onSnapshot(
           doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, 'main'),
+          { includeMetadataChanges: true },
           (snap) => {
             if (snap.exists()) {
               const data = snap.data() as Record<string, unknown>;
@@ -2558,6 +2638,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubsRef.current.push(
         onSnapshot(
           doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, STORAGE_CONFIG_COLLECTION, STORAGE_CONFIG_PUBLIC_DOC),
+          { includeMetadataChanges: true },
           (snap) => {
             if (snap.exists()) {
               hasCloudPublicSnapshotRef.current = true;
@@ -2602,57 +2683,186 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [handles]);
 
-  // Periodic & lifecycle online presence heartbeat (throttled to avoid Alt+Tab write storms)
+  // Per-session multi-device presence heartbeat (20s) + instant offline flush + 10s stale expiry ticker + fast 1.5s resume sync
+  useEffect(() => {
+    if (accessStatus !== 'ACTIVE') return;
+    const ticker = window.setInterval(() => setPresenceClockMs(Date.now()), 10_000);
+    return () => window.clearInterval(ticker);
+  }, [accessStatus]);
+
   useEffect(() => {
     if (!handles || !user || accessStatus !== 'ACTIVE') return;
-    const ref = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, user.uid);
-    const markOnline = (online: boolean) => {
+    const deviceId = presenceDeviceIdRef.current;
+    const sessionId = presenceSessionIdRef.current;
+    const platform = detectWebOrDesktopPlatform();
+    const sessionDocId = buildPresenceDocId(user.uid, deviceId, sessionId);
+    const sessionRef = doc(
+      handles.db,
+      'workspaces',
+      ERP_CONSTANTS.WORKSPACE_ID,
+      FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS,
+      sessionDocId
+    );
+    const myMemberSnap = members.find((m) => m.uid === user.uid || m.id === user.uid);
+    const displayName = (myMemberSnap?.displayName || user.displayName || user.email?.split('@')[0] || 'GVPL Staff').slice(0, 120);
+    const role = (myMemberSnap?.role || 'staff').slice(0, 32);
+    const memberList = Array.from(
+      new Set([
+        user.uid,
+        ...(workspace?.memberUids || []),
+        ...members.filter((m) => m.active && m.uid).map((m) => m.uid),
+      ].filter(Boolean))
+    ).slice(0, 200);
+
+    const refreshTokenAndElectronTarget = () => {
+      void user.getIdToken()
+        .then((tok) => {
+          latestIdTokenRef.current = tok;
+          const desktopBridge = (window as unknown as {
+            gvplDesktop?: { setPresenceOfflineTarget?: (target: unknown) => void };
+          }).gvplDesktop;
+          if (desktopBridge?.setPresenceOfflineTarget && handles.config?.projectId) {
+            desktopBridge.setPresenceOfflineTarget({
+              projectId: handles.config.projectId,
+              databaseId: handles.config.databaseId || '(default)',
+              workspaceId: ERP_CONSTANTS.WORKSPACE_ID,
+              sessionDocId,
+              platform,
+              displayName,
+              role,
+              appVersion: APP_VERSION,
+              memberUids: memberList,
+              idToken: tok,
+            });
+          }
+        })
+        .catch(() => {});
+    };
+    refreshTokenAndElectronTarget();
+
+    const writeSessionStatus = async (status: 'online' | 'offline') => {
+      const nowMs = Date.now();
+      lastPresenceWriteRef.current = nowMs;
+      lastPresenceOnlineRef.current = status === 'online';
+      const updatePayload = {
+        platform,
+        status,
+        displayName,
+        role,
+        appVersion: APP_VERSION,
+        lastSeen: serverTimestamp(),
+        clientHeartbeatMs: nowMs,
+        memberUids: memberList,
+        updatedAt: serverTimestamp(),
+      };
+      const createPayload = {
+        uid: user.uid,
+        deviceId,
+        sessionId,
+        ...updatePayload,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+      };
+      try {
+        if (!presenceDocCreatedRef.current) {
+          const snap = await getDoc(sessionRef);
+          presenceDocCreatedRef.current = snap.exists();
+        }
+        if (presenceDocCreatedRef.current) {
+          await updateDoc(sessionRef, updatePayload);
+        } else {
+          await setDoc(sessionRef, createPayload);
+          presenceDocCreatedRef.current = true;
+        }
+      } catch {
+        try {
+          await setDoc(sessionRef, createPayload);
+          presenceDocCreatedRef.current = true;
+        } catch {
+          // ignore offline/unload transient error
+        }
+      }
+    };
+
+    const flushOfflineBeacon = () => {
+      lastPresenceOnlineRef.current = false;
+      sendOfflinePresenceKeepalive({
+        config: handles.config,
+        idToken: latestIdTokenRef.current,
+        sessionDocId,
+        platform,
+        displayName,
+        role,
+        appVersion: APP_VERSION,
+        memberUids: memberList,
+      });
+      void writeSessionStatus('offline');
+    };
+
+    const markOnlineIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshTokenAndElectronTarget();
+      void writeSessionStatus('online');
+      setPresenceClockMs(Date.now());
       const now = Date.now();
-      if (online) {
-        if (lastPresenceOnlineRef.current === true && now - lastPresenceWriteRef.current < 90000) {
-          return;
-        }
-        lastPresenceWriteRef.current = now;
+      if (!isDeviceOffline && now - lastResumeSyncAtRef.current > 1_500) {
+        lastResumeSyncAtRef.current = now;
+        const erroredCols = Object.keys(syncErrorsRef.current);
+        erroredCols.forEach((col) => listenerReattachRef.current[col]?.());
+        void resyncAllRef.current(false);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushOfflineBeacon();
       } else {
-        if (lastPresenceOnlineRef.current === false) return;
-      }
-      lastPresenceOnlineRef.current = online;
-      updateDoc(ref, { online, lastSeenText: nowDisplayTime(), updatedAt: serverTimestamp() }).catch(() => {});
-    };
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        markOnline(true);
-        const now = Date.now();
-        if (!isDeviceOffline && now - lastResumeSyncAtRef.current > 20_000) {
-          lastResumeSyncAtRef.current = now;
-          const erroredCols = Object.keys(syncErrorsRef.current);
-          erroredCols.forEach((col) => listenerReattachRef.current[col]?.());
-          void resyncAllRef.current(false);
-        }
+        markOnlineIfVisible();
       }
     };
+
     const onOnlineResume = () => {
-      markOnline(true);
+      markOnlineIfVisible();
       lastResumeSyncAtRef.current = Date.now();
       Object.keys(syncErrorsRef.current).forEach((col) => listenerReattachRef.current[col]?.());
       void resyncAllRef.current(false);
     };
-    const onPageHide = () => {
-      markOnline(false);
+
+    const onPageUnload = () => {
+      flushOfflineBeacon();
     };
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      void writeSessionStatus('online');
+    }
+
+    window.addEventListener('focus', markOnlineIfVisible);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('online', onOnlineResume);
-    window.addEventListener('pagehide', onPageHide);
-    const timer = window.setInterval(() => markOnline(true), 90000);
+    window.addEventListener('pagehide', onPageUnload);
+    window.addEventListener('beforeunload', onPageUnload);
+
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        refreshTokenAndElectronTarget();
+        void writeSessionStatus('online');
+      }
+    }, PRESENCE_HEARTBEAT_MS);
+
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('focus', markOnlineIfVisible);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('online', onOnlineResume);
-      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pagehide', onPageUnload);
+      window.removeEventListener('beforeunload', onPageUnload);
     };
-  }, [handles, user, accessStatus, isDeviceOffline]);
+  }, [handles, user, accessStatus, isDeviceOffline, members, workspace?.memberUids]);
+
+  const onlineUsers = useMemo(
+    () => aggregateOnlineUsers(rawPresenceSessions, members, presenceClockMs),
+    [rawPresenceSessions, members, presenceClockMs]
+  );
 
   const currentMember = useMemo(
     () => members.find((m) => m.uid === user?.uid || m.id === user?.uid) || null,
@@ -2704,6 +2914,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const keyRef = doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.AI_CONFIG, AI_ADMIN_KEY_DOC_ID);
     const unsub = onSnapshot(
       keyRef,
+      { includeMetadataChanges: true },
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as Record<string, unknown>;
@@ -2743,6 +2954,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
     const unsub = onSnapshot(
       secRef,
+      { includeMetadataChanges: true },
       (snap) => {
         if (snap.exists()) {
           hasCloudSecretsSnapshotRef.current = true;
@@ -2853,11 +3065,31 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     flushPendingDeletes();
     if (user) {
       try {
-        await updateDoc(doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, user.uid), {
-          online: false,
-          lastSeenText: nowDisplayTime(),
-          updatedAt: serverTimestamp(),
-        });
+        const sessionDocId = buildPresenceDocId(
+          user.uid,
+          presenceDeviceIdRef.current,
+          presenceSessionIdRef.current
+        );
+        const desktopBridge = (window as unknown as {
+          gvplDesktop?: { setPresenceOfflineTarget?: (target: unknown) => void };
+        }).gvplDesktop;
+        desktopBridge?.setPresenceOfflineTarget?.(null);
+        await Promise.allSettled([
+          updateDoc(
+            doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS, sessionDocId),
+            {
+              status: 'offline',
+              lastSeen: serverTimestamp(),
+              clientHeartbeatMs: Date.now(),
+              updatedAt: serverTimestamp(),
+            }
+          ),
+          updateDoc(doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.MEMBERS, user.uid), {
+            online: false,
+            lastSeenText: nowDisplayTime(),
+            updatedAt: serverTimestamp(),
+          }),
+        ]);
       } catch {
         // ignore
       }
@@ -3212,6 +3444,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         FIRESTORE_COLLECTIONS.IBR_MOVES,
         FIRESTORE_COLLECTIONS.IBR_ORDERS,
         FIRESTORE_COLLECTIONS.PAYROLL_RECORDS,
+        FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS,
+        FIRESTORE_COLLECTIONS.SYSTEM_COUNTERS,
       ];
       const settled = await Promise.allSettled(
         cols.map(async (c) => {
@@ -3458,6 +3692,131 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify(msg, 'error');
       throw new Error(msg);
     }
+  };
+
+  const saveValveSerialCounterConfig = async (config: {
+    prefix: string;
+    padLength: number;
+    lastSeq: number;
+    overrideAuditReason: string;
+  }) => {
+    if (!handles || !user) {
+      const msg = 'Not connected to GVPL Cloud. Please sign in and retry.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    if (!isAdmin && !canWriteModule('Configuration') && !canModifyModule('Configuration')) {
+      const msg = 'Only Workspace Administrators or Configuration managers can edit Valve Serial numbering.';
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+    const cleanPrefix = sanitizeSerialPrefix(config.prefix);
+    const cleanPad = clampPadLength(config.padLength);
+    const cleanSeq = Math.max(0, Math.floor(Number(config.lastSeq) || 0));
+    const cleanReason = String(config.overrideAuditReason || '').trim().slice(0, 300);
+    const actorName = String(user.displayName || user.email || 'Admin').slice(0, 120);
+    const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+    const ref = doc(
+      handles.db,
+      'workspaces',
+      ERP_CONSTANTS.WORKSPACE_ID,
+      'system_counters',
+      VALVE_SERIAL_COUNTER_DOC_ID
+    );
+    try {
+      await runTransaction(handles.db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (snap.exists()) {
+          tx.update(ref, {
+            prefix: cleanPrefix,
+            padLength: cleanPad,
+            lastSeq: cleanSeq,
+            updatedByName: actorName,
+            overrideAuditReason: cleanReason,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(ref, {
+            counterType: 'VALVE_SERIAL',
+            prefix: cleanPrefix,
+            padLength: cleanPad,
+            lastSeq: cleanSeq,
+            updatedByName: actorName,
+            overrideAuditReason: cleanReason,
+            lastReservedRange: '',
+            memberUids: membersList,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+      await writeAudit(
+        handles.db,
+        user,
+        'Configuration',
+        'UPDATE',
+        'Valve Serial Counter',
+        `Set ${cleanPrefix} pad=${cleanPad} lastSeq=${cleanSeq}${cleanReason ? ` (${cleanReason})` : ''}`
+      );
+      notify(`Valve serial counter updated (${cleanPrefix}, last #${cleanSeq}).`, 'success');
+    } catch (err) {
+      const msg = formatCloudError(err, 'Failed to save Valve Serial counter.');
+      notify(msg, 'error');
+      throw new Error(msg);
+    }
+  };
+
+  const reserveValveSerialSequence = async (count: number): Promise<string[]> => {
+    const qty = Math.max(0, Math.ceil(Number(count) || 0));
+    if (qty <= 0) return [];
+    if (!handles || !user) {
+      throw new Error('Not connected to GVPL Cloud. Sign in to reserve Valve Serial numbers.');
+    }
+    const actorName = String(user.displayName || user.email || 'Staff').slice(0, 120);
+    const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
+    const ref = doc(
+      handles.db,
+      'workspaces',
+      ERP_CONSTANTS.WORKSPACE_ID,
+      'system_counters',
+      VALVE_SERIAL_COUNTER_DOC_ID
+    );
+    const reserved = await runTransaction(handles.db, async (tx) => {
+      const snap = await tx.get(ref);
+      const data = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+      const prefix = sanitizeSerialPrefix(data?.prefix ? String(data.prefix) : DEFAULT_VALVE_SERIAL_PREFIX);
+      const padLength = clampPadLength(data?.padLength !== undefined ? Number(data.padLength) : DEFAULT_VALVE_SERIAL_PAD_LENGTH);
+      const currentSeq = Math.max(0, Math.floor(Number(data?.lastSeq) || 0));
+      const startSeq = currentSeq + 1;
+      const endSeq = currentSeq + qty;
+      const serials = generateSequentialSerials(prefix, startSeq, qty, padLength);
+      const rangeSummary = formatSerialRangeSummary(serials).slice(0, 120);
+      if (snap.exists()) {
+        tx.update(ref, {
+          lastSeq: endSeq,
+          updatedByName: actorName,
+          lastReservedRange: rangeSummary,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(ref, {
+          counterType: 'VALVE_SERIAL',
+          prefix,
+          padLength,
+          lastSeq: endSeq,
+          updatedByName: actorName,
+          overrideAuditReason: '',
+          lastReservedRange: rangeSummary,
+          memberUids: membersList,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return serials;
+    });
+    return reserved;
   };
 
   const saveDriveRelayConfig = async (patch: {
@@ -6948,6 +7307,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const { collectionName, id, moduleLabel, docRefLabel, onCommit } = deleteBlocker;
     setDeleteBlocker({
       open: false,
+      mode: 'DELETE',
       collectionName: '',
       id: '',
       moduleLabel: '',
@@ -6956,6 +7316,160 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       links: [],
     });
     return executeDeleteRecord(collectionName, id, moduleLabel, docRefLabel, true, onCommit);
+  };
+
+  const reverseWorkflowRecord = async (
+    collectionName: string,
+    id: string,
+    moduleLabel: string,
+    docRefLabel: string,
+    reason?: string
+  ): Promise<boolean> => {
+    if (!handles || !user || !id.trim()) return false;
+    const targetMod = collectionToModuleKey(collectionName);
+    const reverseAllowed =
+      canPerformModuleAction(currentMember, isAdmin, targetMod, 'W') ||
+      canPerformModuleAction(currentMember, isAdmin, targetMod, 'D');
+    if (!reverseAllowed) {
+      notify(`Access Denied: Modify or Delete permission required to reverse entries in ${targetMod}.`, 'error');
+      return false;
+    }
+
+    const plan = planReverseTransition(
+      collectionName,
+      id,
+      {
+        salesDocs: rawSalesDocsRef.current,
+        purchaseDocs: rawPurchaseDocsRef.current,
+        storeTxns: rawStoreTxnsRef.current,
+        prcOrders: rawPrcOrdersRef.current,
+        processLogs: rawProcessLogs,
+        outsourceChallans: rawOutsourceChallans,
+        qcRecords: rawQcRecordsRef.current,
+        dispatchRecords: rawDispatchRecordsRef.current,
+        financeVouchers: rawFinanceVouchers,
+        gateAndAuditRecords: rawGateAndAuditRecords,
+        items: rawItemsRef.current,
+        bomDefinitions,
+        machineDowntime: rawMachineDowntime,
+      },
+      { isAdmin, reason }
+    );
+
+    if (!plan.allowed) {
+      if (plan.links.length > 0) {
+        setDeleteBlocker({
+          open: true,
+          mode: 'REVERSE',
+          collectionName,
+          id,
+          moduleLabel,
+          docRefLabel,
+          targetLabel: plan.targetLabel || docRefLabel,
+          links: plan.links,
+        });
+      }
+      notify(plan.blockReason || `Cannot reverse ${docRefLabel}.`, 'error');
+      return false;
+    }
+
+    const ok = await confirmAction({
+      title: `Reverse ${plan.docRef || docRefLabel}?`,
+      message: `Reverse ${plan.docRef || docRefLabel} from ${plan.fromStage} back to ${plan.toStage}? Record data will be kept (not deleted) and stock/linked totals will update automatically.`,
+      confirmLabel: `Reverse to ${plan.toStage}`,
+      cancelLabel: 'Keep Current Stage',
+      tone: 'warning',
+    });
+    if (!ok) return false;
+
+    const db = handles.db;
+    const actor = user;
+    const actorName = currentMember?.displayName || actor.displayName || actor.email || 'GVPL Staff';
+    try {
+      const sanitizedPrimary = sanitizePayloadForCollection(collectionName, plan.primaryPatch);
+      const primarySizeErr = validatePayloadFieldSizes(collectionName, sanitizedPrimary);
+      if (primarySizeErr) {
+        notify(primarySizeErr, 'error');
+        return false;
+      }
+      await updateDoc(doc(wsCol(db, collectionName), id), {
+        ...sanitizedPrimary,
+        updatedByName: actorName,
+        updatedAt: serverTimestamp(),
+      });
+
+      for (const sec of plan.secondaryPatches) {
+        const sanitizedSec = sanitizePayloadForCollection(sec.collectionName, sec.fields);
+        const secSizeErr = validatePayloadFieldSizes(sec.collectionName, sanitizedSec);
+        if (secSizeErr) {
+          notify(secSizeErr, 'error');
+          return false;
+        }
+        await updateDoc(doc(wsCol(db, sec.collectionName), sec.docId), {
+          ...sanitizedSec,
+          updatedByName: actorName,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const patchMap = new Map<string, Record<string, unknown>>();
+      patchMap.set(`${collectionName}:${id}`, sanitizedPrimary);
+      plan.secondaryPatches.forEach((sec) => {
+        patchMap.set(`${sec.collectionName}:${sec.docId}`, sanitizePayloadForCollection(sec.collectionName, sec.fields));
+      });
+      const patchList = <T extends { id: string }>(col: string, rows: T[]): T[] =>
+        rows.map((r) => {
+          const p = patchMap.get(`${col}:${r.id}`);
+          return p ? ({ ...r, ...p } as T) : r;
+        });
+
+      const nextPurchaseDocs = patchList(FIRESTORE_COLLECTIONS.PURCHASE_ORDERS, rawPurchaseDocsRef.current);
+      const nextStoreTxns = patchList(FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS, rawStoreTxnsRef.current);
+      const nextPrcOrders = patchList(FIRESTORE_COLLECTIONS.PRCS, rawPrcOrdersRef.current);
+      const nextQcRecords = patchList(FIRESTORE_COLLECTIONS.QC_RECORDS, rawQcRecordsRef.current);
+      const nextSalesDocs = patchList(FIRESTORE_COLLECTIONS.SALES_DOCS, rawSalesDocsRef.current);
+      const nextDispatchRecords = patchList(FIRESTORE_COLLECTIONS.DISPATCHES, rawDispatchRecordsRef.current);
+
+      for (const poNo of plan.recomputePoNos) {
+        await applyGrnToPurchaseOrder(poNo, [], nextStoreTxns);
+      }
+
+      if (plan.recalculateCounters || plan.affectedItemNames.length > 0) {
+        await syncItemOperationalCounters({
+          purchaseDocs: nextPurchaseDocs,
+          storeTxns: nextStoreTxns,
+          prcOrders: nextPrcOrders,
+          qcRecords: nextQcRecords,
+          salesDocs: nextSalesDocs,
+          dispatchRecords: nextDispatchRecords,
+          reconcileStockItemNames: plan.affectedItemNames,
+        });
+      }
+
+      await writeAudit(
+        db,
+        actor,
+        moduleLabel,
+        'REVERSE',
+        plan.docRef || docRefLabel,
+        plan.auditSummary || `Reversed ${plan.docRef || docRefLabel} from ${plan.fromStage} back to ${plan.toStage}`
+      );
+      setLastServerSyncAt(nowDisplayTime());
+      notify(
+        `${plan.docRef || docRefLabel} reversed from ${plan.fromStage} back to ${plan.toStage}.`,
+        'success'
+      );
+      return true;
+    } catch (err) {
+      const msg = formatCloudError(err, `Failed to reverse ${docRefLabel}.`, {
+        email: actor?.email,
+        role: currentMember?.role,
+        databaseId: firebaseConfig?.databaseId,
+        collectionName,
+      });
+      notify(msg, 'error');
+      return false;
+    }
   };
 
   const deleteStoreTxnWithReversal = async (txn: StoreTxnRecord, moduleLabel = 'Store'): Promise<boolean> => {
@@ -9574,6 +10088,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     closeDeleteBlocker: () =>
       setDeleteBlocker({
         open: false,
+        mode: 'DELETE',
         collectionName: '',
         id: '',
         moduleLabel: '',
@@ -9606,6 +10121,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     markChatThreadRead,
     workspace,
     members,
+    presenceSessions: rawPresenceSessions,
+    onlineUsers,
+    systemCounters: rawSystemCounters,
     companyInfo,
     configMasters,
     employees,
@@ -9676,6 +10194,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     executeFyCarryForward,
     saveCompanyInfo,
     saveDriveRelayConfig,
+    saveValveSerialCounterConfig,
+    reserveValveSerialSequence,
     universalStorageConfig,
     universalStorageSecrets,
     storageConnectionResults,
@@ -9706,6 +10226,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveRecord,
     logAdminAudit,
     deleteRecord,
+    reverseWorkflowRecord,
     deleteStoreTxnWithReversal,
     approveOrUpdateMember,
     isProtectedOwnerMember,
@@ -9728,7 +10249,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   return (
     <ErpContext.Provider value={value}>
-      {children}
+      <CompactActionMenuContext.Provider value={webAppSettings.compactActionMenu}>
+        {children}
+      </CompactActionMenuContext.Provider>
       <ConfirmDialog
         open={confirmState !== null}
         options={confirmState}

@@ -158,6 +158,8 @@ export const SalesLineItemDrawer: React.FC<{
   const [revisionNo, setRevisionNo] = useState('00');
   const [drawingReceipt, setDrawingReceipt] = useState<'YES' | 'NO'>('NO');
   const [deliveryDate, setDeliveryDate] = useState(todayIsoDate());
+  const [serialMode, setSerialMode] = useState<'AUTO' | 'CUSTOM' | 'NONE'>('AUTO');
+  const [customSerials, setCustomSerials] = useState('');
   const [remark, setRemark] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [quickAdd, setQuickAdd] = useState<QuickAddTarget | null>(null);
@@ -198,6 +200,14 @@ export const SalesLineItemDrawer: React.FC<{
       setRevisionNo(initial.revisionNo || '00');
       setDrawingReceipt(initial.drawingReceipt || 'NO');
       setDeliveryDate(initial.deliveryDate || todayIsoDate());
+      setSerialMode(
+        initial.serialMode === 'AUTO' || initial.serialMode === 'CUSTOM' || initial.serialMode === 'NONE'
+          ? initial.serialMode
+          : mode === 'SALES_ORDER'
+            ? 'AUTO'
+            : 'NONE'
+      );
+      setCustomSerials(initial.customSerials || '');
       setRemark(initial.remark || '');
     } else {
       setItemId('');
@@ -218,6 +228,8 @@ export const SalesLineItemDrawer: React.FC<{
       setRevisionNo('00');
       setDrawingReceipt('NO');
       setDeliveryDate(todayIsoDate());
+      setSerialMode(mode === 'SALES_ORDER' ? 'AUTO' : 'NONE');
+      setCustomSerials('');
       setRemark('');
     }
   }, [open, initial, mode]);
@@ -269,6 +281,8 @@ export const SalesLineItemDrawer: React.FC<{
       drawingReceipt,
       deliveryDate: deliveryDate.trim(),
       remark: remark.trim(),
+      serialMode: mode === 'SALES_ORDER' ? serialMode : (initial?.serialMode || 'NONE'),
+      customSerials: mode === 'SALES_ORDER' && serialMode === 'CUSTOM' ? customSerials.trim() : '',
     });
   };
 
@@ -397,6 +411,28 @@ export const SalesLineItemDrawer: React.FC<{
                     {previewTaxable.toFixed(2)}
                   </span>
                 </div>
+                {mode === 'SALES_ORDER' && (
+                  <div className="rounded-lg border border-blue-200 dark:border-blue-800/60 bg-blue-50/50 dark:bg-blue-950/20 p-3 space-y-2">
+                    <SelectField
+                      label="Valve Serial Numbering Mode"
+                      value={serialMode}
+                      onChange={(v) => setSerialMode(v as 'AUTO' | 'CUSTOM' | 'NONE')}
+                      options={[
+                        { value: 'AUTO', label: 'AUTO — Reserve Next Available Cloud Sequence' },
+                        { value: 'CUSTOM', label: 'CUSTOM — Enter Specific Customer Serials' },
+                        { value: 'NONE', label: 'NONE — Unserialized / General Stock' },
+                      ]}
+                    />
+                    {serialMode === 'CUSTOM' && (
+                      <TextAreaField
+                        label="Custom Valve Serial Numbers (comma or newline separated)"
+                        value={customSerials}
+                        onChange={setCustomSerials}
+                        rows={2}
+                      />
+                    )}
+                  </div>
+                )}
               </>
             )}
 

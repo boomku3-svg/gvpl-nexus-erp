@@ -680,7 +680,7 @@ class ErpRepository(
             emitAll(
                 currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
                     .collection("erp_rollups").document("global_counters")
-                    .snapshots()
+                    .snapshots(MetadataChanges.INCLUDE)
                     .map { snap ->
                         if (snap.exists()) {
                             rollupDocExists = true
@@ -1068,7 +1068,7 @@ class ErpRepository(
             val path = "workspaces/${ErpConstants.WORKSPACE_ID}/members/$uid"
             emitAll(
                 currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
-                    .collection("members").document(uid).snapshots()
+                    .collection("members").document(uid).snapshots(MetadataChanges.INCLUDE)
                     .map { snap -> if (snap.exists()) ErpSnapshotMappers.workspaceMember(snap) else null }
                     .catch { error ->
                         val fsError = generateSequence(error) { it.cause }
@@ -1092,7 +1092,7 @@ class ErpRepository(
             val uid = requireUserId()
             val path = "workspaces/${ErpConstants.WORKSPACE_ID}"
             emitAll(
-                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID).snapshots()
+                currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID).snapshots(MetadataChanges.INCLUDE)
                     .map { snap ->
                         if (snap.exists()) {
                             ErpSnapshotMappers.workspaceMeta(snap).also { meta ->
@@ -1381,7 +1381,7 @@ class ErpRepository(
                             .collection("payroll_records")
                             .whereEqualTo("createdBy", uidFilter)
                             .limit(HyperScaleLimits.LIVE_WINDOW_TXNS.toLong())
-                            .snapshots()
+                            .snapshots(MetadataChanges.INCLUDE)
                             .map { snap ->
                                 snap.documents.mapNotNull { doc ->
                                     decodeCollectionDoc("payroll_records", PayrollRecord::class.java, doc).first
@@ -1431,6 +1431,12 @@ class ErpRepository(
     suspend fun deleteAiLearningRule(docId: String): Result<Unit> =
         deleteDocument(ErpConstants.COLLECTION_AI_LEARNING_MEMORY, docId)
 
+    fun observePresenceSessions(): Flow<List<PresenceSessionRecord>> =
+        observeScopedCollection("presence_sessions", PresenceSessionRecord::class.java)
+
+    fun observeSystemCounters(): Flow<List<SystemCounterRecord>> =
+        observeScopedCollection("system_counters", SystemCounterRecord::class.java)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSharedAiConfig(): Flow<SharedAiConfig?> = activeDbFlow.flatMapLatest { currentDb ->
         if (currentDb == null) return@flatMapLatest emptyFlow()
@@ -1439,7 +1445,7 @@ class ErpRepository(
             val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/${AiSettingsEngine.PUBLIC_CONFIG_DOC_ID}"
             emitAll(
                 currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
-                    .collection("ai_config").document(AiSettingsEngine.PUBLIC_CONFIG_DOC_ID).snapshots()
+                    .collection("ai_config").document(AiSettingsEngine.PUBLIC_CONFIG_DOC_ID).snapshots(MetadataChanges.INCLUDE)
                     .map { snap -> if (snap.exists()) ErpSnapshotMappers.sharedAiConfig(snap) else null }
                     .catch { error ->
                         val fsError = generateSequence(error) { it.cause }
@@ -1464,7 +1470,7 @@ class ErpRepository(
             val path = "workspaces/${ErpConstants.WORKSPACE_ID}/ai_config/${AiSettingsEngine.ADMIN_KEY_DOC_ID}"
             emitAll(
                 currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
-                    .collection("ai_config").document(AiSettingsEngine.ADMIN_KEY_DOC_ID).snapshots()
+                    .collection("ai_config").document(AiSettingsEngine.ADMIN_KEY_DOC_ID).snapshots(MetadataChanges.INCLUDE)
                     .map { snap -> snap.getString("sharedApiKey").orEmpty().trim() }
                     .catch { error ->
                         val fsError = generateSequence(error) { it.cause }
@@ -1620,7 +1626,7 @@ class ErpRepository(
                 currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
                     .collection(UniversalStorageEngine.COLLECTION_STORAGE_CONFIG)
                     .document(UniversalStorageEngine.DOC_PUBLIC_MAIN)
-                    .snapshots()
+                    .snapshots(MetadataChanges.INCLUDE)
                     .map { snap ->
                         if (!snap.exists()) {
                             UniversalStoragePublicConfig()
@@ -1695,7 +1701,7 @@ class ErpRepository(
                 currentDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
                     .collection(UniversalStorageEngine.COLLECTION_STORAGE_CONFIG)
                     .document(UniversalStorageEngine.DOC_ADMIN_SECRETS)
-                    .snapshots()
+                    .snapshots(MetadataChanges.INCLUDE)
                     .map { snap ->
                         if (!snap.exists()) {
                             UniversalStorageAdminSecrets()
@@ -1874,10 +1880,103 @@ class ErpRepository(
         }
     }
 
+    suspend fun upsertPresenceSession(
+        deviceId: String,
+        sessionId: String,
+        displayName: String,
+        role: String,
+        appVersion: String,
+        isOnline: Boolean
+    ) {
+        try {
+            val uid = auth.currentUser?.uid ?: return
+            val cleanDeviceId = deviceId.trim().ifBlank { "android_device" }.take(80)
+            val cleanSessionId = sessionId.trim().ifBlank { "session" }.take(80)
+            val docId = PresenceEngine.buildPresenceDocId(uid, cleanDeviceId, cleanSessionId)
+            val docRef = workspaceRef.collection("presence_sessions").document(docId)
+            val members = getActiveMemberUids().ifEmpty { listOf(uid) }
+            val cleanName = displayName.trim().ifBlank {
+                auth.currentUser?.displayName?.ifBlank { null }
+                    ?: auth.currentUser?.email?.substringBefore("@")
+                    ?: "GVPL Staff"
+            }.take(120)
+            val cleanRole = role.trim().ifBlank { "staff" }.take(40)
+            val cleanVersion = appVersion.trim().take(40)
+            val nowMs = System.currentTimeMillis()
+            val existing = runCatching { docRef.get(Source.CACHE).await() }
+                .getOrNull()
+                ?.takeIf { it.exists() }
+                ?: runCatching { docRef.get().await() }.getOrNull()
+            val canUpdate = existing != null && existing.exists() &&
+                !existing.getString("createdBy").isNullOrBlank() &&
+                existing.getTimestamp("createdAt") != null
+            if (canUpdate) {
+                val updates = mutableMapOf<String, Any>(
+                    "platform" to "android",
+                    "status" to if (isOnline) "online" else "offline",
+                    "displayName" to cleanName,
+                    "role" to cleanRole,
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "clientHeartbeatMs" to nowMs,
+                    "memberUids" to members,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanVersion.isNotBlank()) {
+                    updates["appVersion"] = cleanVersion
+                }
+                docRef.update(updates).await()
+            } else {
+                val record = PresenceSessionRecord(
+                    uid = uid,
+                    deviceId = cleanDeviceId,
+                    sessionId = cleanSessionId,
+                    platform = "android",
+                    status = if (isOnline) "online" else "offline",
+                    displayName = cleanName,
+                    role = cleanRole,
+                    appVersion = cleanVersion,
+                    clientHeartbeatMs = nowMs
+                )
+                docRef.set(record.toCreateMap(uid, members)).await()
+            }
+            val nowSeen = SimpleDateFormat("dd-MM HH:mm", Locale.US).format(Date(nowMs))
+            runCatching {
+                workspaceRef.collection("members").document(uid).update(
+                    mapOf(
+                        "online" to isOnline,
+                        "lastSeenText" to nowSeen,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        } catch (_: Exception) {
+            // Non-fatal presence heartbeat
+        }
+    }
+
+    fun launchOfflinePresenceCleanup(
+        deviceId: String,
+        sessionId: String,
+        displayName: String,
+        role: String,
+        appVersion: String
+    ) {
+        repoScope.launch {
+            upsertPresenceSession(
+                deviceId = deviceId,
+                sessionId = sessionId,
+                displayName = displayName,
+                role = role,
+                appVersion = appVersion,
+                isOnline = false
+            )
+        }
+    }
+
     suspend fun updateMyOnlinePresence(isOnline: Boolean) {
         try {
             val uid = auth.currentUser?.uid ?: return
-            val nowSeen = java.text.SimpleDateFormat("dd-MM HH:mm", java.util.Locale.US).format(java.util.Date())
+            val nowSeen = SimpleDateFormat("dd-MM HH:mm", Locale.US).format(Date())
             workspaceRef.collection("members").document(uid).update(
                 mapOf(
                     "online" to isOnline,
@@ -2063,7 +2162,9 @@ class ErpRepository(
                 "ibr_mtcs",
                 "ibr_logs",
                 "ibr_moves",
-                "ibr_orders"
+                "ibr_orders",
+                "presence_sessions",
+                "system_counters"
             )
             val effectiveUid = myUid?.takeIf { it.isNotBlank() } ?: currentUid
             val semaphore = Semaphore(8)
@@ -3196,5 +3297,153 @@ class ErpRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun saveValveSerialCounterConfig(
+        prefix: String,
+        padLength: Int,
+        lastSeq: Long,
+        overrideAuditReason: String,
+        actorName: String,
+        members: List<String>
+    ): Result<ValveSerialCounterConfig> {
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/system_counters/${ValveSerialCounterEngine.COUNTER_DOC_ID}"
+        return try {
+            val uid = requireUserId()
+            val cleanPrefix = ValveSerialCounterEngine.sanitizePrefix(prefix)
+            val cleanPad = ValveSerialCounterEngine.clampPadLength(padLength)
+            val cleanSeq = lastSeq.coerceAtLeast(0L)
+            val cleanReason = overrideAuditReason.trim().take(300)
+            val cleanActor = actorName.trim().take(120)
+            val memberList = members.ifEmpty { listOf(uid) }
+            val counterRef = db.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                .collection("system_counters").document(ValveSerialCounterEngine.COUNTER_DOC_ID)
+
+            db.runTransaction { tx ->
+                val snap = tx.get(counterRef)
+                if (snap.exists()) {
+                    tx.update(
+                        counterRef,
+                        mapOf(
+                            "prefix" to cleanPrefix,
+                            "padLength" to cleanPad,
+                            "lastSeq" to cleanSeq,
+                            "updatedByName" to cleanActor,
+                            "overrideAuditReason" to cleanReason,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    tx.set(
+                        counterRef,
+                        mapOf(
+                            "counterType" to "VALVE_SERIAL",
+                            "prefix" to cleanPrefix,
+                            "padLength" to cleanPad,
+                            "lastSeq" to cleanSeq,
+                            "updatedByName" to cleanActor,
+                            "overrideAuditReason" to cleanReason,
+                            "lastReservedRange" to "",
+                            "memberUids" to memberList,
+                            "createdBy" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }.await()
+
+            Result.success(
+                ValveSerialCounterConfig(
+                    prefix = cleanPrefix,
+                    padLength = cleanPad,
+                    lastSeq = cleanSeq,
+                    updatedByName = cleanActor,
+                    overrideAuditReason = cleanReason
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reserveValveSerialSequence(
+        count: Int,
+        actorName: String,
+        members: List<String>
+    ): Result<List<String>> {
+        if (count <= 0) return Result.success(emptyList())
+        val path = "workspaces/${ErpConstants.WORKSPACE_ID}/system_counters/${ValveSerialCounterEngine.COUNTER_DOC_ID}"
+        return try {
+            val uid = requireUserId()
+            val cleanActor = actorName.trim().take(120)
+            val memberList = members.ifEmpty { listOf(uid) }
+            val counterRef = db.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
+                .collection("system_counters").document(ValveSerialCounterEngine.COUNTER_DOC_ID)
+
+            val allocated = db.runTransaction { tx ->
+                val snap = tx.get(counterRef)
+                val prefix = if (snap.exists()) {
+                    ValveSerialCounterEngine.sanitizePrefix(snap.getString("prefix"))
+                } else {
+                    ValveSerialCounterEngine.DEFAULT_PREFIX
+                }
+                val padLength = if (snap.exists()) {
+                    ValveSerialCounterEngine.clampPadLength((snap.getLong("padLength") ?: 4L).toInt())
+                } else {
+                    ValveSerialCounterEngine.DEFAULT_PAD_LENGTH
+                }
+                val currentSeq = if (snap.exists()) {
+                    (snap.getLong("lastSeq") ?: 0L).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val startSeq = currentSeq + 1L
+                val endSeq = currentSeq + count.toLong()
+                val serials = ValveSerialCounterEngine.generateSequentialSerials(prefix, startSeq, count, padLength)
+                val rangeSummary = ValveSerialCounterEngine.formatSerialRangeSummary(serials).take(120)
+
+                if (snap.exists()) {
+                    tx.update(
+                        counterRef,
+                        mapOf(
+                            "lastSeq" to endSeq,
+                            "updatedByName" to cleanActor,
+                            "lastReservedRange" to rangeSummary,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    tx.set(
+                        counterRef,
+                        mapOf(
+                            "counterType" to "VALVE_SERIAL",
+                            "prefix" to prefix,
+                            "padLength" to padLength,
+                            "lastSeq" to endSeq,
+                            "updatedByName" to cleanActor,
+                            "overrideAuditReason" to "",
+                            "lastReservedRange" to rangeSummary,
+                            "memberUids" to memberList,
+                            "createdBy" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                serials
+            }.await()
+
+            Result.success(allocated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
 }
+
 

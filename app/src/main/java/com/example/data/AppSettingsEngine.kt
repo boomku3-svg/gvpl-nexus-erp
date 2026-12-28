@@ -360,7 +360,8 @@ object AppSettingsEngine {
                 showCompactNumbers = d.showCompactNumbers,
                 showCurrencyDecimals = d.showCurrencyDecimals,
                 showTopBarQuickModeToggle = d.showTopBarQuickModeToggle,
-                enableAnimations = d.enableAnimations
+                enableAnimations = d.enableAnimations,
+                compactActionMenu = d.compactActionMenu
             )
             SettingsResetCategory.UPDATES -> current.copy(
                 githubRepoOwner = d.githubRepoOwner,

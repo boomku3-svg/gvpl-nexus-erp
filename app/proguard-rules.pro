@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve Firestore / JSON serialized ERP model classes & @Keep annotations
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers @androidx.annotation.Keep class * { *; }
+-keep class com.example.data.** { *; }
+-keepclassmembers class com.example.data.** { *; }
+-keepattributes Signature,RuntimeVisibleAnnotations,AnnotationDefault
+

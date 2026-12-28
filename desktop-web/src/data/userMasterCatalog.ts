@@ -438,6 +438,7 @@ const DESTINATION_MODULE_PREFIX: Partial<Record<ErpDestination, { prefix: string
   NPD: { prefix: 'gen:npd:', legacyKey: 'NPD' },
   PACKING_DISPATCH: { prefix: 'gen:sales:', legacyKey: 'Packing & Dispatch' },
   REPORTS: { prefix: 'rpt:' },
+  COMPLETED_ARCHIVE: { prefix: 'rpt:' },
 };
 
 export function hasPermission(
@@ -523,6 +524,7 @@ export function collectionToModuleKey(collectionName: string): string {
   switch (collectionName) {
     case 'company_info':
     case 'config_masters':
+    case 'system_counters':
       return 'Configuration';
     case 'employees':
     case 'members':

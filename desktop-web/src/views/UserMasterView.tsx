@@ -3,17 +3,21 @@ import {
   CheckCircle2,
   Database,
   Edit2,
+  Globe,
   KeyRound,
+  Monitor,
   Shield,
   ShieldAlert,
+  Smartphone,
   Trash2,
   UserCheck,
   Users,
   UserX,
   XCircle,
 } from 'lucide-react';
+import { formatPlatformBadgeLabel } from '../lib/presenceEngine';
 import { useErp } from '../context/ErpContext';
-import { DataGrid, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { AdaptiveRowActions, DataGrid, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
 import { exportToCsv } from '../lib/csv';
 import {
   FIRESTORE_COLLECTIONS,
@@ -41,6 +45,7 @@ export const UserMasterView: React.FC = () => {
     user,
     employees,
     members,
+    onlineUsers,
     configMasters,
     isAdmin,
     userSubSection,
@@ -481,6 +486,8 @@ export const UserMasterView: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {sortedMembers.map((m) => {
                   const isOwner = isProtectedOwnerMember(m);
+                  const live = onlineUsers.find((u) => u.uid === (m.uid || m.id));
+                  const isOnline = Boolean(live);
                   const preAssignedAdmin =
                     !m.active &&
                     employees.some(
@@ -495,19 +502,34 @@ export const UserMasterView: React.FC = () => {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span
                             className={`w-2.5 h-2.5 rounded-full ${
-                              m.online ? 'bg-emerald-500' : 'bg-slate-400'
+                              isOnline ? 'bg-emerald-500' : 'bg-slate-400'
                             }`}
                           />
                           <span className="font-bold text-sm text-[var(--gvpl-text)] truncate">
                             {m.displayName}
                           </span>
+                          {live?.platforms.map((plat) => (
+                            <span
+                              key={plat}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold"
+                            >
+                              {plat === 'android' ? (
+                                <Smartphone className="w-2.5 h-2.5" />
+                              ) : plat === 'desktop' ? (
+                                <Monitor className="w-2.5 h-2.5" />
+                              ) : (
+                                <Globe className="w-2.5 h-2.5" />
+                              )}
+                              {formatPlatformBadgeLabel(plat)}
+                            </span>
+                          ))}
                         </div>
                         <div className="font-mono text-xs text-[var(--gvpl-text-sec)] truncate">{m.email}</div>
                         <div className="text-[11px] text-[var(--gvpl-text-meta)]">
-                          Last seen: {m.lastSeenText || '-'}
+                          Last seen: {isOnline ? 'Active now' : m.lastSeenText || '-'}
                         </div>
                       </div>
                       <div className="flex flex-col items-end gap-1">
@@ -681,67 +703,59 @@ export const UserMasterView: React.FC = () => {
                 ? 'Click Add Employee to register GVPL staff members.'
                 : 'Deactivated employees appear here and can be reactivated anytime.'
             }
-            renderActions={(row) => (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  title="Manage User Permissions"
-                  onClick={() => jumpToPermission(`emp:${row.id}`)}
-                  className="p-1.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 hover:bg-teal-500/25"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                </button>
-                {isAdmin && (() => {
-                  const linkedMem = employeeLinkMeta.get(row.id)?.member || null;
-                  const isOwnerEmp = Boolean(linkedMem && isProtectedOwnerMember(linkedMem));
-                  return (
-                    <>
-                      {!isOwnerEmp && (
-                        <button
-                          type="button"
-                          title={row.active === false ? 'Activate Employee' : 'Deactivate Employee'}
-                          onClick={() => void toggleEmployeeActive(row)}
-                          className={`p-1.5 rounded-full ${
-                            row.active === false
-                              ? 'bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25'
-                              : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25'
-                          }`}
-                        >
-                          {row.active === false ? (
-                            <UserCheck className="w-3.5 h-3.5" />
-                          ) : (
-                            <UserX className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        title="Edit Employee"
-                        onClick={() => {
-                          setEditingEmp(row);
-                          setEmpModalOpen(true);
-                        }}
-                        className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      {!isOwnerEmp && (
-                        <button
-                          type="button"
-                          title="Delete Employee"
-                          onClick={() => {
-                            void deleteRecord(FIRESTORE_COLLECTIONS.EMPLOYEES, row.id, 'User Master', row.name);
-                          }}
-                          className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </>
-                  );
-                })()}
-              </div>
-            )}
+            renderActions={(row) => {
+              const linkedMem = employeeLinkMeta.get(row.id)?.member || null;
+              const isOwnerEmp = Boolean(linkedMem && isProtectedOwnerMember(linkedMem));
+              return (
+                <AdaptiveRowActions
+                  actions={[
+                    {
+                      id: 'emp-perms',
+                      label: 'Manage User Permissions',
+                      icon: <KeyRound className="w-3.5 h-3.5" />,
+                      iconOnlyInline: true,
+                      inlineClassName: 'p-1.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 hover:bg-teal-500/25',
+                      onClick: () => jumpToPermission(`emp:${row.id}`),
+                    },
+                    {
+                      id: 'emp-toggle',
+                      label: row.active === false ? 'Activate Employee' : 'Deactivate Employee',
+                      icon: row.active === false ? <UserCheck className="w-3.5 h-3.5" /> : <UserX className="w-3.5 h-3.5" />,
+                      iconOnlyInline: true,
+                      inlineClassName: `p-1.5 rounded-full ${
+                        row.active === false
+                          ? 'bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25'
+                          : 'bg-slate-500/15 text-slate-600 dark:text-slate-300 hover:bg-slate-500/25'
+                      }`,
+                      hidden: !(isAdmin && !isOwnerEmp),
+                      onClick: () => void toggleEmployeeActive(row),
+                    },
+                    {
+                      id: 'emp-edit',
+                      label: `Edit ${row.name}`,
+                      icon: <Edit2 className="w-3.5 h-3.5" />,
+                      iconOnlyInline: true,
+                      inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                      hidden: !isAdmin,
+                      onClick: () => {
+                        setEditingEmp(row);
+                        setEmpModalOpen(true);
+                      },
+                    },
+                    {
+                      id: 'emp-delete',
+                      label: `Delete ${row.name}`,
+                      icon: <Trash2 className="w-3.5 h-3.5" />,
+                      group: 'delete',
+                      iconOnlyInline: true,
+                      inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25',
+                      hidden: !(isAdmin && !isOwnerEmp),
+                      onClick: () => void deleteRecord(FIRESTORE_COLLECTIONS.EMPLOYEES, row.id, 'User Master', row.name),
+                    },
+                  ]}
+                />
+              );
+            }}
           />
         </div>
       )}
@@ -780,34 +794,36 @@ export const UserMasterView: React.FC = () => {
           renderActions={
             isAdmin
               ? (row) => (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      title="Edit"
-                      onClick={() => {
-                        setEditingCfg(row);
-                        setCfgModalOpen(true);
-                      }}
-                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      title="Delete"
-                      onClick={() => {
-                        void deleteRecord(
-                          FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
-                          row.id,
-                          userSubSection,
-                          row.name
-                        );
-                      }}
-                      className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <AdaptiveRowActions
+                    actions={[
+                      {
+                        id: 'edit-hr',
+                        label: `Edit ${row.name}`,
+                        icon: <Edit2 className="w-3.5 h-3.5" />,
+                        iconOnlyInline: true,
+                        inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                        onClick: () => {
+                          setEditingCfg(row);
+                          setCfgModalOpen(true);
+                        },
+                      },
+                      {
+                        id: 'del-hr',
+                        label: `Delete ${row.name}`,
+                        icon: <Trash2 className="w-3.5 h-3.5" />,
+                        group: 'delete',
+                        iconOnlyInline: true,
+                        inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25',
+                        onClick: () =>
+                          void deleteRecord(
+                            FIRESTORE_COLLECTIONS.CONFIG_MASTERS,
+                            row.id,
+                            userSubSection,
+                            row.name
+                          ),
+                      },
+                    ]}
+                  />
                 )
               : undefined
           }

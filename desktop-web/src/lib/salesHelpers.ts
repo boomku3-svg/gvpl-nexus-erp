@@ -23,6 +23,8 @@ export interface SalesLineItem {
   feasibilityStatus?: 'PENDING' | 'FEASIBLE' | 'NOT_FEASIBLE';
   estLeadTimeDays?: number;
   feasibilityNote?: string;
+  serialMode?: 'AUTO' | 'CUSTOM' | 'NONE';
+  customSerials?: string;
 }
 
 export interface PackingBatchRow {
@@ -149,6 +151,11 @@ export function parseSalesLines(json?: unknown): SalesLineItem[] {
       })(),
       estLeadTimeDays: Number.isFinite(Number(x.estLeadTimeDays)) && Number(x.estLeadTimeDays) >= 0 ? Number(x.estLeadTimeDays) : 0,
       feasibilityNote: String(x.feasibilityNote ?? ''),
+      serialMode: (() => {
+        const sm = String(x.serialMode || 'NONE').trim().toUpperCase();
+        return (sm === 'AUTO' || sm === 'CUSTOM' || sm === 'NONE' ? sm : 'NONE') as 'AUTO' | 'CUSTOM' | 'NONE';
+      })(),
+      customSerials: String(x.customSerials ?? ''),
     }));
 }
 

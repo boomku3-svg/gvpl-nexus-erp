@@ -153,6 +153,7 @@ export const ReportHubView: React.FC = () => {
     configMasters,
     permissionTargetKey,
     setPermissionTargetKey,
+    setDestination,
     notify,
   } = useErp();
 
@@ -621,6 +622,14 @@ export const ReportHubView: React.FC = () => {
             360 Traceability
           </button>
         </div>
+        <button
+          type="button"
+          data-testid="report_hub_open_archive_btn"
+          onClick={() => setDestination('COMPLETED_ARCHIVE')}
+          className="px-3.5 py-2 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-bold hover:bg-blue-500/20 transition"
+        >
+          Open 360 Completed Archive
+        </button>
       </div>
 
       {hubMode === 'TRACE360' ? (

@@ -274,7 +274,7 @@ object StoreCatalog {
                     "OPENING_STOCK" -> addDelta(ln.location, ln.rack, ln.heatBatchNo, ln.qty)
                     "RM_ISSUE", "TOOL_ISSUE", "OUT_CHALLAN" -> {
                         val stUp = t.status.uppercase()
-                        if (stUp in setOf("PENDING", "PENDING_APPROVAL", "REJECTED", "CANCELLED")) return@forEach
+                        if (stUp in setOf("PENDING", "PENDING_APPROVAL", "REJECTED", "CANCELLED", "REVERSED")) return@forEach
                         val netOut = (ln.qty - retHere).coerceAtLeast(0.0)
                         addDelta(ln.location, ln.rack, ln.heatBatchNo, -netOut)
                     }
@@ -366,6 +366,8 @@ object StoreCatalog {
                         "RM/SF Issue"
                     }
                     "TOOL_ISSUE" -> {
+                        val stUp = t.status.uppercase()
+                        if (stUp in setOf("PENDING", "PENDING_APPROVAL", "REJECTED", "CANCELLED", "REVERSED")) return@forEachIndexed
                         outward = ln.qty
                         inward = retHere
                         "Tool Issue"
@@ -375,6 +377,8 @@ object StoreCatalog {
                         "Manual Rejection"
                     }
                     "OUT_CHALLAN" -> {
+                        val stUp = t.status.uppercase()
+                        if (stUp in setOf("PENDING", "PENDING_APPROVAL", "REJECTED", "CANCELLED", "REVERSED")) return@forEachIndexed
                         outward = ln.qty
                         inward = retHere
                         "Out Challan"

@@ -31,7 +31,7 @@ import {
   type IbrMtcRecord,
   type IbrSubTabKey,
 } from '../types/erp';
-import { KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
+import { AdaptiveRowActions, KpiCard, Modal, StatusBadge } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { ItemQuickAddModal, type QuickAddTarget } from './ItemQuickAddModal';
 import { safeLower } from '../lib/cloudSanitizer';
@@ -1435,71 +1435,73 @@ export const IbrSuiteTab: React.FC = () => {
                           {docs.length > 0 ? <DriveRowAttachmentChip value={docs[0]} /> : <span className="text-[var(--gvpl-text-meta)]">-</span>}
                         </td>
                         <td className="px-3 py-2 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {canModify && avail > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'ibr-release',
+                                label: 'Release Stock',
+                                shortLabel: 'Release',
+                                tone: 'success',
+                                inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700',
+                                hidden: !(canModify && avail > 0),
+                                onClick: () => {
                                   setReleaseMtc(m);
                                   setRelClient(m.clientLock || '');
                                   setRelQty('1');
                                   setRelDate(todayIsoDate());
-                                }}
-                                className="px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                              >
-                                Release
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              title={m.pinned ? 'Unpin' : 'Pin'}
-                              onClick={() => void handleTogglePin(m)}
-                              className="p-1.5 rounded hover:bg-[var(--gvpl-header)]"
-                            >
-                              {m.pinned ? <PinOff className="w-3.5 h-3.5 text-amber-500" /> : <Pin className="w-3.5 h-3.5" />}
-                            </button>
-                            <button
-                              type="button"
-                              title="View Traceability"
-                              onClick={() => {
-                                setTraceMtcId(m.id);
-                                setSubTab('TRACEABILITY');
-                              }}
-                              className="p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
-                            >
-                              <GitBranch className="w-3.5 h-3.5" />
-                            </button>
-                            {canModify && (
-                              <button
-                                type="button"
-                                title="Duplicate MTC"
-                                onClick={() => void handleDuplicateMtc(m)}
-                                className="p-1.5 rounded hover:bg-[var(--gvpl-header)]"
-                              >
-                                <Copy className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {canModify && (
-                              <button
-                                type="button"
-                                title="Edit (Locked if used or dispatched)"
-                                onClick={() => void handleOpenEditMtc(m)}
-                                className="p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {canDelete && (
-                              <button
-                                type="button"
-                                title="Delete"
-                                onClick={() => handleDeleteMtc(m)}
-                                className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                                },
+                              },
+                              {
+                                id: 'ibr-pin',
+                                label: m.pinned ? 'Unpin MTC' : 'Pin MTC',
+                                icon: m.pinned ? <PinOff className="w-3.5 h-3.5 text-amber-500" /> : <Pin className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded hover:bg-[var(--gvpl-header)]',
+                                onClick: () => void handleTogglePin(m),
+                              },
+                              {
+                                id: 'ibr-trace',
+                                label: 'View Traceability',
+                                icon: <GitBranch className="w-3.5 h-3.5" />,
+                                tone: 'indigo',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40',
+                                onClick: () => {
+                                  setTraceMtcId(m.id);
+                                  setSubTab('TRACEABILITY');
+                                },
+                              },
+                              {
+                                id: 'ibr-dup',
+                                label: 'Duplicate MTC',
+                                icon: <Copy className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded hover:bg-[var(--gvpl-header)]',
+                                hidden: !canModify,
+                                onClick: () => void handleDuplicateMtc(m),
+                              },
+                              {
+                                id: 'ibr-edit',
+                                label: 'Edit (Locked if used or dispatched)',
+                                icon: <Edit2 className="w-3.5 h-3.5" />,
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40',
+                                hidden: !canModify,
+                                onClick: () => void handleOpenEditMtc(m),
+                              },
+                              {
+                                id: 'ibr-del',
+                                label: 'Delete MTC',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !canDelete,
+                                onClick: () => handleDeleteMtc(m),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -1618,38 +1620,40 @@ export const IbrSuiteTab: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {canModify && o.pending > 0 && match.candidates.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'ibr-alloc',
+                                label: 'Allocate & Consume',
+                                tone: 'success',
+                                inlineClassName: 'px-2.5 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700',
+                                hidden: !(canModify && o.pending > 0 && match.candidates.length > 0),
+                                onClick: () => {
                                   setAllocatingOrder(o);
                                   setAllocMtcId(match.candidates[0].mtc.id);
                                   setAllocQty(String(Math.min(o.pending, match.candidates[0].available)));
                                   setAllocDate(todayIsoDate());
-                                }}
-                                className="px-2.5 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                              >
-                                Allocate & Consume
-                              </button>
-                            )}
-                            {canDelete && o.manualRecord && (
-                              <button
-                                type="button"
-                                onClick={() =>
+                                },
+                              },
+                              {
+                                id: 'ibr-ord-del',
+                                label: 'Delete Manual IBR Order',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !(canDelete && o.manualRecord),
+                                onClick: () =>
                                   void deleteRecord(
                                     FIRESTORE_COLLECTIONS.IBR_ORDERS,
                                     o.manualRecord!.id,
                                     'Quality → IBR Order',
                                     o.orderNo
-                                  )
-                                }
-                                className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                                  ),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -1792,31 +1796,38 @@ export const IbrSuiteTab: React.FC = () => {
                           <StatusBadge label={mv.returned ? 'RETURNED' : 'WITH CLIENT'} />
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              title="Print Returnable Gate Pass"
-                              onClick={() => openBrandedPrintPopup(buildIbrGatePassHtml(companyInfo, mv, mtc), `GatePass_${mv.mtcNo}`)}
-                              className="p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                            </button>
-                            {canModify && !mv.returned && (
-                              <button
-                                type="button"
-                                onClick={() => {
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'ibr-gatepass',
+                                label: 'Print Returnable Gate Pass',
+                                icon: <Printer className="w-3.5 h-3.5" />,
+                                tone: 'primary',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40',
+                                onClick: () => openBrandedPrintPopup(buildIbrGatePassHtml(companyInfo, mv, mtc), `GatePass_${mv.mtcNo}`),
+                              },
+                              {
+                                id: 'ibr-return-office',
+                                label: 'Return to OFFICE',
+                                tone: 'success',
+                                inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white',
+                                hidden: !(canModify && !mv.returned),
+                                onClick: () => {
                                   setReturningMove(mv);
                                   setRetDateInput(todayIsoDate());
-                                }}
-                                className="px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                              >
-                                Return to OFFICE
-                              </button>
-                            )}
-                            {canDelete && (
-                              <button
-                                type="button"
-                                onClick={() =>
+                                },
+                              },
+                              {
+                                id: 'ibr-mv-del',
+                                label: 'Delete Custody Dispatch',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !canDelete,
+                                onClick: () =>
                                   void deleteRecord(FIRESTORE_COLLECTIONS.IBR_MOVES, mv.id, 'Quality → IBR', mv.mtcNo, {
                                     onCommit: async () => {
                                       if (!mv.returned && mtc) {
@@ -1834,14 +1845,10 @@ export const IbrSuiteTab: React.FC = () => {
                                         }
                                       }
                                     },
-                                  })
-                                }
-                                className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                                  }),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );
@@ -1930,39 +1937,42 @@ export const IbrSuiteTab: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            {canModify && l.status === 'INSPECTION PENDING' && (
-                              <button
-                                type="button"
-                                onClick={() => {
+                          <AdaptiveRowActions
+                            align="right"
+                            actions={[
+                              {
+                                id: 'ibr-verify-qc',
+                                label: 'Verify QC',
+                                tone: 'warning',
+                                inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white',
+                                hidden: !(canModify && l.status === 'INSPECTION PENDING'),
+                                onClick: () => {
                                   setInspectingLog(l);
                                   setInsDateInput(todayIsoDate());
                                   setInsNoInput('');
-                                }}
-                                className="px-2 py-1 rounded text-[11px] font-semibold bg-amber-600 text-white"
-                              >
-                                Verify QC
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              title="Print Consumption Slip"
-                              onClick={() => openBrandedPrintPopup(buildIbrConsumptionSlipHtml(companyInfo, l, mtc), `Slip_${l.mtcNo}`)}
-                              className="p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                            </button>
-                            {canDelete && (
-                              <button
-                                type="button"
-                                title="Delete & Reverse Stock Balance"
-                                onClick={() => handleDeleteLogWithReversal(l)}
-                                className="p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                                },
+                              },
+                              {
+                                id: 'ibr-slip',
+                                label: 'Print Consumption Slip',
+                                icon: <Printer className="w-3.5 h-3.5" />,
+                                tone: 'primary',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/40',
+                                onClick: () => openBrandedPrintPopup(buildIbrConsumptionSlipHtml(companyInfo, l, mtc), `Slip_${l.mtcNo}`),
+                              },
+                              {
+                                id: 'ibr-log-del',
+                                label: 'Delete & Reverse Stock Balance',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                group: 'delete',
+                                iconOnlyInline: true,
+                                inlineClassName: 'p-1.5 rounded text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40',
+                                hidden: !canDelete,
+                                onClick: () => handleDeleteLogWithReversal(l),
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );

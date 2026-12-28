@@ -85,7 +85,10 @@ object ProductionCatalog {
         val processName: String = "",
         val isInitial: Boolean = false,
         val isOutsource: Boolean = false,
-        val completedQty: Double = 0.0
+        val completedQty: Double = 0.0,
+        val enabled: Boolean = true,
+        val preferredVendor: String = "",
+        val slaDays: Int = 0
     )
 
     data class StageBoardCard(
@@ -164,7 +167,10 @@ object ProductionCatalog {
                     processName = name,
                     isInitial = o.optBoolean("isInitial", false),
                     isOutsource = o.optBoolean("isOutsource", false),
-                    completedQty = o.optDouble("completedQty", 0.0).coerceAtLeast(0.0)
+                    completedQty = o.optDouble("completedQty", 0.0).coerceAtLeast(0.0),
+                    enabled = o.optBoolean("enabled", true),
+                    preferredVendor = o.optString("preferredVendor", "").trim(),
+                    slaDays = o.optInt("slaDays", 0).coerceAtLeast(0)
                 )
             }.sortedBy { it.seq }
         } catch (_: Exception) {
@@ -182,6 +188,9 @@ object ProductionCatalog {
                     put("isInitial", s.isInitial)
                     put("isOutsource", s.isOutsource)
                     put("completedQty", StoreCatalog.round3(s.completedQty))
+                    put("enabled", s.enabled)
+                    put("preferredVendor", s.preferredVendor.trim())
+                    put("slaDays", s.slaDays.coerceAtLeast(0))
                 }
             )
         }

@@ -9,13 +9,14 @@ import {
   Gauge,
   Plus,
   Printer,
+  RotateCcw,
   Send,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { DataGrid, StatusBadge, type ColumnDef } from '../components/UiPrimitives';
+import { AdaptiveRowActions, DataGrid, StatusBadge, type ColumnDef, type RowActionItem } from '../components/UiPrimitives';
 import { exportToCsv, todayIsoDate } from '../lib/csv';
 import { nextFyScopedDocNo } from '../lib/financialYear';
 import { openOfficialQualitySuitePrint } from '../lib/gvplPrintBrand';
@@ -115,6 +116,7 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     saveRecord,
     logAdminAudit,
     deleteRecord,
+    reverseWorkflowRecord,
     syncItemOperationalCounters,
     notify,
   } = useErp();
@@ -1373,32 +1375,51 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
     { key: 'IBR', label: 'IBR Forging & MTC', badge: ibrMtcs.filter((m) => m.qty - m.used > 0).length },
   ];
 
-  // Shared print/delete actions for QcRecord grids
-  const qcRowActions = (row: QcRecord, extra?: React.ReactNode) => (
-    <div className="flex items-center gap-1">
-      {extra}
-      <button
-        type="button"
-        title={`Print ${row.reportNo}`}
-        onClick={() => openOfficialQualitySuitePrint(row, companyInfo)}
-        className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
-      >
-        <Printer className="w-3.5 h-3.5" />
-      </button>
-      {rbac.canDeleteQuality && (
-        <button
-          type="button"
-          title={`Delete ${row.reportNo}`}
-          onClick={() =>
-            void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality', row.reportNo)
-          }
-          className="p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
-      )}
-    </div>
-  );
+  // Shared print/reverse/delete actions for QcRecord grids
+  const qcRowActions = (row: QcRecord, extraActions: RowActionItem[] = [], inlineLeading?: React.ReactNode) => {
+    const mod = effectiveQcModule(row);
+    const isReversibleStage =
+      mod !== 'GAUGES_STOCK' &&
+      !(String(row.result || 'PENDING').toUpperCase() === 'PENDING' && String(row.subStatus || '').toUpperCase() !== 'COMPLETED');
+    return (
+      <AdaptiveRowActions
+        inlineLeading={inlineLeading}
+        actions={[
+          ...extraActions,
+          {
+            id: 'print-qc',
+            label: `Print ${row.reportNo}`,
+            icon: <Printer className="w-3.5 h-3.5" />,
+            iconOnlyInline: true,
+            inlineClassName: 'p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25',
+            onClick: () => openOfficialQualitySuitePrint(row, companyInfo),
+          },
+          {
+            id: 'reverse-qc',
+            label: `Reverse Stage (${row.reportNo})`,
+            icon: <RotateCcw className="w-3.5 h-3.5" />,
+            group: 'reverse',
+            iconOnlyInline: true,
+            inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+            hidden: !(rbac.canModifyQuality && isReversibleStage),
+            onClick: () =>
+              void reverseWorkflowRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality', row.reportNo),
+          },
+          {
+            id: 'delete-qc',
+            label: `Delete ${row.reportNo}`,
+            icon: <Trash2 className="w-3.5 h-3.5" />,
+            group: 'delete',
+            iconOnlyInline: true,
+            inlineClassName: 'p-1.5 rounded-full bg-rose-500/15 text-rose-600 hover:bg-rose-500/25',
+            hidden: !rbac.canDeleteQuality,
+            onClick: () =>
+              void deleteRecord(FIRESTORE_COLLECTIONS.QC_RECORDS, row.id, 'Quality', row.reportNo),
+          },
+        ]}
+      />
+    );
+  };
 
   // Column definitions
   const pendingInwardCols: ColumnDef<StoreTxnRecord>[] = [
@@ -1574,48 +1595,45 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               columns={pendingInwardCols}
               onExport={(f) => exportToCsv('GVPL_Pending_Inward_QC.csv', pendingInwardCols.map((c) => c.label), f.map((r) => pendingInwardCols.map((c) => c.accessor(r))))}
               renderActions={(row) => (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    title="Print Official Gate Receipt Note"
-                    onClick={() => openOfficialGvplGrnPrint(row, companyInfo, parties)}
-                    className="p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                  </button>
-                  {rbac.canWriteQuality && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setInspectGrn(row)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                      >
-                        <ClipboardCheck className="w-3.5 h-3.5" /> Inspect
-                      </button>
-                      {isStoreOrQcIbr(row.itemName, row.remark, items, row.poNo) && (
-                        <button
-                          type="button"
-                          title="Log this GRN into Quality -> IBR Forging & MTC Vault"
-                          onClick={() =>
-                            navigateToIbr({
-                              targetTab: 'INTAKE',
-                              certDate: row.challanInvDate || row.txnDate,
-                              heatNo: row.heatBatchNo || '',
-                              invoiceNo: row.challanInvNo || row.docNo,
-                              qty: Number(row.qty || 0),
-                              description: row.itemName,
-                              sourceModule: 'INWARD_QC',
-                              docUrl: '',
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
-                        >
-                          <Flame className="w-3.5 h-3.5" /> Log IBR
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
+                <AdaptiveRowActions
+                  align="right"
+                  actions={[
+                    {
+                      id: `print-grn-${row.id}`,
+                      label: 'Print GRN',
+                      icon: <Printer className="w-3.5 h-3.5" />,
+                      onClick: () => openOfficialGvplGrnPrint(row, companyInfo, parties),
+                      inlineClassName: 'p-1.5 rounded-full bg-sky-500/15 text-sky-600 hover:bg-sky-500/25',
+                      iconOnlyInline: true,
+                    },
+                    {
+                      id: `inspect-grn-${row.id}`,
+                      label: 'Inspect',
+                      icon: <ClipboardCheck className="w-3.5 h-3.5" />,
+                      onClick: () => setInspectGrn(row),
+                      hidden: !rbac.canWriteQuality,
+                      inlineClassName: 'inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700',
+                    },
+                    {
+                      id: `log-ibr-${row.id}`,
+                      label: 'Log IBR',
+                      icon: <Flame className="w-3.5 h-3.5" />,
+                      onClick: () =>
+                        navigateToIbr({
+                          targetTab: 'INTAKE',
+                          certDate: row.challanInvDate || row.txnDate,
+                          heatNo: row.heatBatchNo || '',
+                          invoiceNo: row.challanInvNo || row.docNo,
+                          qty: Number(row.qty || 0),
+                          description: row.itemName,
+                          sourceModule: 'INWARD_QC',
+                          docUrl: '',
+                        }),
+                      hidden: !(rbac.canWriteQuality && isStoreOrQcIbr(row.itemName, row.remark, items, row.poNo)),
+                      inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25',
+                    },
+                  ]}
+                />
               )}
             />
           )}
@@ -1626,74 +1644,71 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               columns={inwardDoneCols}
               onExport={(f) => exportToCsv('GVPL_Inward_QC_Done.csv', inwardDoneCols.map((c) => c.label), f.map((r) => inwardDoneCols.map((c) => c.accessor(r))))}
               renderActions={(row) =>
-                qcRowActions(
-                  row,
-                  <>
-                    {rbac.canOverrideCompletedQc && (
-                      <button
-                        type="button"
-                        title="Admin Override Inward QC"
-                        onClick={() => {
-                          const det = parseQualityDetails(row.detailsJson);
-                          const matchedGrn =
-                            allStoreTxns.find(
-                              (s) =>
-                                (det.grnId && s.id === det.grnId) ||
-                                (row.refDocNo && s.docNo.trim().toLowerCase() === row.refDocNo.trim().toLowerCase())
-                            ) ||
-                            ({
-                              id: det.grnId || '',
-                              txnType: 'GRN',
-                              grnType: det.grnType || 'Against PO',
-                              docNo: row.refDocNo || row.reportNo,
-                              txnDate: row.inspectionDate,
-                              partyName: row.partyName || '',
-                              poNo: det.poNo || '',
-                              challanInvNo: det.challanNo || '',
-                              challanInvDate: det.challanDate || '',
-                              itemName: row.productName,
-                              uom: det.uom || 'NOS',
-                              qty: row.inspectedQty,
-                              acceptedQty: row.acceptedQty,
-                              rejectedQty: row.rejectedQty,
-                              price: det.price || 0,
-                              heatBatchNo: row.batchNo || '',
-                              location: det.location || '',
-                              rack: det.location || '',
-                              status: 'VERIFIED',
-                              remark: row.remarks || '',
-                            } as StoreTxnRecord);
-                          setOverrideInwardQc(row);
-                          setInspectGrn(matchedGrn);
-                        }}
-                        className="px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
-                      >
-                        Override
-                      </button>
-                    )}
-                    {rbac.canWriteQuality && isStoreOrQcIbr(row.productName, row.remarks, items, row.refDocNo) && (
-                      <button
-                        type="button"
-                        title="Log inspected material into Quality -> IBR MTC Vault"
-                        onClick={() =>
-                          navigateToIbr({
-                            targetTab: 'INTAKE',
-                            certDate: row.inspectionDate,
-                            heatNo: row.batchNo || row.heatNo || '',
-                            invoiceNo: row.refDocNo || row.reportNo,
-                            qty: Number(row.acceptedQty || row.inspectedQty || 0),
-                            description: row.productName,
-                            sourceModule: 'INWARD_QC',
-                            docUrl: row.photoProofDataUrl || row.reportImageThumb || '',
-                          })
-                        }
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25"
-                      >
-                        <Flame className="w-3 h-3" /> Log IBR
-                      </button>
-                    )}
-                  </>
-                )
+                qcRowActions(row, [
+                  {
+                    id: `override-iqc-${row.id}`,
+                    label: 'Admin Override Inward QC',
+                    shortLabel: 'Override',
+                    tone: 'warning',
+                    hidden: !rbac.canOverrideCompletedQc,
+                    inlineClassName:
+                      'px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20',
+                    onClick: () => {
+                      const det = parseQualityDetails(row.detailsJson);
+                      const matchedGrn =
+                        allStoreTxns.find(
+                          (s) =>
+                            (det.grnId && s.id === det.grnId) ||
+                            (row.refDocNo && s.docNo.trim().toLowerCase() === row.refDocNo.trim().toLowerCase())
+                        ) ||
+                        ({
+                          id: det.grnId || '',
+                          txnType: 'GRN',
+                          grnType: det.grnType || 'Against PO',
+                          docNo: row.refDocNo || row.reportNo,
+                          txnDate: row.inspectionDate,
+                          partyName: row.partyName || '',
+                          poNo: det.poNo || '',
+                          challanInvNo: det.challanNo || '',
+                          challanInvDate: det.challanDate || '',
+                          itemName: row.productName,
+                          uom: det.uom || 'NOS',
+                          qty: row.inspectedQty,
+                          acceptedQty: row.acceptedQty,
+                          rejectedQty: row.rejectedQty,
+                          price: det.price || 0,
+                          heatBatchNo: row.batchNo || '',
+                          location: det.location || '',
+                          rack: det.location || '',
+                          status: 'VERIFIED',
+                          remark: row.remarks || '',
+                        } as StoreTxnRecord);
+                      setOverrideInwardQc(row);
+                      setInspectGrn(matchedGrn);
+                    },
+                  },
+                  {
+                    id: `log-ibr-done-${row.id}`,
+                    label: 'Log inspected material into Quality -> IBR MTC Vault',
+                    shortLabel: 'Log IBR',
+                    icon: <Flame className="w-3 h-3" />,
+                    tone: 'indigo',
+                    hidden: !(rbac.canWriteQuality && isStoreOrQcIbr(row.productName, row.remarks, items, row.refDocNo)),
+                    inlineClassName:
+                      'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/25',
+                    onClick: () =>
+                      navigateToIbr({
+                        targetTab: 'INTAKE',
+                        certDate: row.inspectionDate,
+                        heatNo: row.batchNo || row.heatNo || '',
+                        invoiceNo: row.refDocNo || row.reportNo,
+                        qty: Number(row.acceptedQty || row.inspectedQty || 0),
+                        description: row.productName,
+                        sourceModule: 'INWARD_QC',
+                        docUrl: row.photoProofDataUrl || row.reportImageThumb || '',
+                      }),
+                  },
+                ])
               }
             />
           )}
@@ -1713,39 +1728,33 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               }
               onExport={(f) => exportToCsv('GVPL_TP_QC.csv', tpQcCols.map((c) => c.label), f.map((r) => tpQcCols.map((c) => c.accessor(r))))}
               renderActions={(row) =>
-                qcRowActions(
-                  row,
-                  <>
-                    {rbac.canModifyQuality && row.result === 'PENDING' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleSaveQcDoc(
-                            row.id,
-                            { ...row, subStatus: 'COMPLETED', result: 'PASS', acceptedQty: row.inspectedQty },
-                            'T.P. QC'
-                          )
-                        }
-                        className="px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                      >
-                        Mark Pass
-                      </button>
-                    )}
-                    {rbac.canModifyQuality && (
-                      <button
-                        type="button"
-                        title={`Edit ${row.reportNo}`}
-                        onClick={() => {
-                          setEditingTpQc(row);
-                          setShowTpModal(true);
-                        }}
-                        className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </>
-                )
+                qcRowActions(row, [
+                  {
+                    id: `tp-pass-${row.id}`,
+                    label: 'Mark Pass',
+                    tone: 'success',
+                    hidden: !(rbac.canModifyQuality && row.result === 'PENDING'),
+                    inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white',
+                    onClick: () =>
+                      void handleSaveQcDoc(
+                        row.id,
+                        { ...row, subStatus: 'COMPLETED', result: 'PASS', acceptedQty: row.inspectedQty },
+                        'T.P. QC'
+                      ),
+                  },
+                  {
+                    id: `tp-edit-${row.id}`,
+                    label: `Edit ${row.reportNo}`,
+                    icon: <Edit2 className="w-3.5 h-3.5" />,
+                    iconOnlyInline: true,
+                    hidden: !rbac.canModifyQuality,
+                    inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                    onClick: () => {
+                      setEditingTpQc(row);
+                      setShowTpModal(true);
+                    },
+                  },
+                ])
               }
             />
           )}
@@ -1830,29 +1839,31 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'partyName', label: 'Operator / Supplier', accessor: (r) => r.partyName },
                 { key: 'qty', label: 'Pending Rej Qty', align: 'right', mono: true, accessor: (r) => r.origQty > r.qty ? `${r.qty} / ${r.origQty}` : String(r.qty) },
               ]}
-              renderActions={(row) =>
-                rbac.canWriteQuality ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRejModalSource({
-                        sourceType: row.sourceType,
-                        sourceDocId: row.id,
-                        refDocNo: row.refDocNo,
-                        prcNo: row.prcNo,
-                        itemName: row.itemName,
-                        processName: row.processName,
-                        partyName: row.partyName,
-                        qty: row.qty,
-                        maxAvailableQty: row.qty,
-                      })
-                    }
-                    className="px-2.5 py-1 rounded text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700"
-                  >
-                    Review &amp; Decide
-                  </button>
-                ) : null
-              }
+              renderActions={(row) => (
+                <AdaptiveRowActions
+                  actions={[
+                    {
+                      id: 'review-rej',
+                      label: 'Review & Decide',
+                      shortLabel: 'Review & Decide',
+                      inlineClassName: 'px-2.5 py-1 rounded text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700',
+                      hidden: !rbac.canWriteQuality,
+                      onClick: () =>
+                        setRejModalSource({
+                          sourceType: row.sourceType,
+                          sourceDocId: row.id,
+                          refDocNo: row.refDocNo,
+                          prcNo: row.prcNo,
+                          itemName: row.itemName,
+                          processName: row.processName,
+                          partyName: row.partyName,
+                          qty: row.qty,
+                          maxAvailableQty: row.qty,
+                        }),
+                    },
+                  ]}
+                />
+              )}
             />
           ) : (
             <DataGrid
@@ -1862,50 +1873,48 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               renderActions={(row) =>
                 qcRowActions(
                   row,
-                  <>
-                    {row.consequenceApplied && (
-                      <StatusBadge
-                        label="Locked"
-                        className="bg-slate-500/15 text-slate-600 dark:text-slate-300"
-                      />
-                    )}
-                    {(rbac.canModifyQuality ||
-                      (rbac.canWriteQuality && Boolean(user?.uid) && row.createdBy === user?.uid)) &&
-                      !row.consequenceApplied &&
-                      row.subStatus === 'PARTIAL_PENDING' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRetryRejectionConsequence(row)}
-                        title="Retry pending downstream Rework/Scrap/Challan update"
-                        className="px-2 py-1 rounded text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700"
-                      >
-                        Retry Action
-                      </button>
-                    )}
-                    {rbac.canOverrideCompletedQc && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const det = parseQualityDetails(row.detailsJson);
-                          setRejModalSource({
-                            sourceType: (det.sourceType as 'MANUFACTURING' | 'GRN' | 'MANUAL') || 'MANUAL',
-                            sourceDocId: det.sourceDocId,
-                            refDocNo: row.refDocNo || row.reportNo,
-                            prcNo: row.prcNo,
-                            itemName: row.productName,
-                            processName: row.processName,
-                            partyName: row.partyName,
-                            qty: row.inspectedQty,
-                            existingQc: row,
-                          });
-                        }}
-                        title="Admin Override Rejection Review"
-                        className="px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
-                      >
-                        Override
-                      </button>
-                    )}
-                  </>
+                  [
+                    {
+                      id: 'retry-rej',
+                      label: 'Retry pending downstream Rework/Scrap/Challan update',
+                      shortLabel: 'Retry Action',
+                      inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-700',
+                      hidden: !(
+                        (rbac.canModifyQuality ||
+                          (rbac.canWriteQuality && Boolean(user?.uid) && row.createdBy === user?.uid)) &&
+                        !row.consequenceApplied &&
+                        row.subStatus === 'PARTIAL_PENDING'
+                      ),
+                      onClick: () => void handleRetryRejectionConsequence(row),
+                    },
+                    {
+                      id: 'override-rej',
+                      label: 'Admin Override Rejection Review',
+                      shortLabel: 'Override',
+                      inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20',
+                      hidden: !rbac.canOverrideCompletedQc,
+                      onClick: () => {
+                        const det = parseQualityDetails(row.detailsJson);
+                        setRejModalSource({
+                          sourceType: (det.sourceType as 'MANUFACTURING' | 'GRN' | 'MANUAL') || 'MANUAL',
+                          sourceDocId: det.sourceDocId,
+                          refDocNo: row.refDocNo || row.reportNo,
+                          prcNo: row.prcNo,
+                          itemName: row.productName,
+                          processName: row.processName,
+                          partyName: row.partyName,
+                          qty: row.inspectedQty,
+                          existingQc: row,
+                        });
+                      },
+                    },
+                  ],
+                  row.consequenceApplied ? (
+                    <StatusBadge
+                      label="Locked"
+                      className="bg-slate-500/15 text-slate-600 dark:text-slate-300"
+                    />
+                  ) : undefined
                 )
               }
             />
@@ -1966,26 +1975,28 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'batchNo', label: 'Batch No.', mono: true, accessor: (r) => r.batchNo || '-' },
                 { key: 'qty', label: 'PRC Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
               ]}
-              renderActions={(row) =>
-                rbac.canWriteQuality ? (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setSarModalState({ mode: 'IPR', prc: row })}
-                      className="px-2 py-1 rounded text-xs font-semibold bg-sky-600 text-white hover:bg-sky-700"
-                    >
-                      Line (IPR)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSarModalState({ mode: 'SAR', prc: row })}
-                      className="px-2 py-1 rounded text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700"
-                    >
-                      First Piece (SAR)
-                    </button>
-                  </div>
-                ) : null
-              }
+              renderActions={(row) => (
+                <AdaptiveRowActions
+                  actions={[
+                    {
+                      id: 'sar-ipr',
+                      label: `Line (IPR) - ${row.prcNo}`,
+                      shortLabel: 'Line (IPR)',
+                      inlineClassName: 'px-2 py-1 rounded text-xs font-semibold bg-sky-600 text-white hover:bg-sky-700',
+                      hidden: !rbac.canWriteQuality,
+                      onClick: () => setSarModalState({ mode: 'IPR', prc: row }),
+                    },
+                    {
+                      id: 'sar-first',
+                      label: `First Piece (SAR) - ${row.prcNo}`,
+                      shortLabel: 'First Piece (SAR)',
+                      inlineClassName: 'px-2 py-1 rounded text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700',
+                      hidden: !rbac.canWriteQuality,
+                      onClick: () => setSarModalState({ mode: 'SAR', prc: row }),
+                    },
+                  ]}
+                />
+              )}
             />
           ) : (
             <DataGrid
@@ -1993,23 +2004,21 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
               columns={sarFilledCols}
               onExport={(f) => exportToCsv('GVPL_SAR_IPR_Reports.csv', sarFilledCols.map((c) => c.label), f.map((r) => sarFilledCols.map((c) => c.accessor(r))))}
               renderActions={(row) =>
-                qcRowActions(
-                  row,
-                  rbac.canModifyQuality ? (
-                    <button
-                      type="button"
-                      title={`Edit ${row.reportNo}`}
-                      onClick={() => {
-                        const mod = effectiveQcModule(row) === 'SAR' ? 'SAR' : 'IPR';
-                        const linkedPrc = prcOrders.find((p) => p.prcNo === row.prcNo) || null;
-                        setSarModalState({ mode: mod, prc: linkedPrc, editing: row });
-                      }}
-                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                  ) : null
-                )
+                qcRowActions(row, [
+                  {
+                    id: 'edit-sar',
+                    label: `Edit ${row.reportNo}`,
+                    icon: <Edit2 className="w-3.5 h-3.5" />,
+                    iconOnlyInline: true,
+                    inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                    hidden: !rbac.canModifyQuality,
+                    onClick: () => {
+                      const mod = effectiveQcModule(row) === 'SAR' ? 'SAR' : 'IPR';
+                      const linkedPrc = prcOrders.find((p) => p.prcNo === row.prcNo) || null;
+                      setSarModalState({ mode: mod, prc: linkedPrc, editing: row });
+                    },
+                  },
+                ])
               }
             />
           )}
@@ -2052,20 +2061,23 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'processName', label: 'Process', accessor: (r) => r.processName },
                 { key: 'qty', label: 'Qty', align: 'right', mono: true, accessor: (r) => String(r.challanQty) },
               ]}
-              renderActions={(row) =>
-                rbac.canWriteQuality ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingVendorQc(null);
-                      setVendorInspectTarget(row);
-                    }}
-                    className="px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                  >
-                    Inspect Vendor Lot
-                  </button>
-                ) : null
-              }
+              renderActions={(row) => (
+                <AdaptiveRowActions
+                  actions={[
+                    {
+                      id: 'inspect-vendor',
+                      label: `Inspect Vendor Lot (${row.challanNo})`,
+                      shortLabel: 'Inspect Vendor Lot',
+                      inlineClassName: 'px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700',
+                      hidden: !rbac.canWriteQuality,
+                      onClick: () => {
+                        setEditingVendorQc(null);
+                        setVendorInspectTarget(row);
+                      },
+                    },
+                  ]}
+                />
+              )}
             />
           ) : (
             <DataGrid
@@ -2080,22 +2092,20 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
               ]}
               renderActions={(row) =>
-                qcRowActions(
-                  row,
-                  rbac.canModifyQuality ? (
-                    <button
-                      type="button"
-                      title={`Edit ${row.reportNo}`}
-                      onClick={() => {
-                        setVendorInspectTarget(null);
-                        setEditingVendorQc(row);
-                      }}
-                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                  ) : null
-                )
+                qcRowActions(row, [
+                  {
+                    id: 'edit-vendor-qc',
+                    label: `Edit ${row.reportNo}`,
+                    icon: <Edit2 className="w-3.5 h-3.5" />,
+                    iconOnlyInline: true,
+                    inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                    hidden: !rbac.canModifyQuality,
+                    onClick: () => {
+                      setVendorInspectTarget(null);
+                      setEditingVendorQc(row);
+                    },
+                  },
+                ])
               }
             />
           )}
@@ -2137,20 +2147,24 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'batchNo', label: 'Batch No.', mono: true, accessor: (r) => r.batchNo || '-' },
                 { key: 'qty', label: 'Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
               ]}
-              renderActions={(row) =>
-                rbac.canWriteQuality ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingPdi(null);
-                      setPdiTarget(row);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" /> PDI Inspect
-                  </button>
-                ) : null
-              }
+              renderActions={(row) => (
+                <AdaptiveRowActions
+                  actions={[
+                    {
+                      id: 'pdi-inspect',
+                      label: `PDI Inspect (${row.prcNo})`,
+                      shortLabel: 'PDI Inspect',
+                      icon: <ShieldCheck className="w-3.5 h-3.5" />,
+                      inlineClassName: 'inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700',
+                      hidden: !rbac.canWriteQuality,
+                      onClick: () => {
+                        setEditingPdi(null);
+                        setPdiTarget(row);
+                      },
+                    },
+                  ]}
+                />
+              )}
             />
           ) : (
             <DataGrid
@@ -2165,22 +2179,20 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
               ]}
               renderActions={(row) =>
-                qcRowActions(
-                  row,
-                  rbac.canModifyQuality ? (
-                    <button
-                      type="button"
-                      title={`Edit ${row.reportNo}`}
-                      onClick={() => {
-                        setPdiTarget(null);
-                        setEditingPdi(row);
-                      }}
-                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                  ) : null
-                )
+                qcRowActions(row, [
+                  {
+                    id: 'edit-pdi',
+                    label: `Edit ${row.reportNo}`,
+                    icon: <Edit2 className="w-3.5 h-3.5" />,
+                    iconOnlyInline: true,
+                    inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                    hidden: !rbac.canModifyQuality,
+                    onClick: () => {
+                      setPdiTarget(null);
+                      setEditingPdi(row);
+                    },
+                  },
+                ])
               }
             />
           )}
@@ -2263,29 +2275,31 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'qty', label: 'PRC Qty', align: 'right', mono: true, accessor: (r) => String(r.qty) },
                 { key: 'pending', label: 'Pending Qty', align: 'right', mono: true, accessor: (r) => String(getFirRemainingPending(r)) },
               ]}
-              renderActions={(row) =>
-                rbac.canWriteQuality ? (
-                  <button
-                    type="button"
-                    disabled={!gaugeGate.allowed}
-                    title={!gaugeGate.allowed ? gaugeGate.reason || 'Calibrate a gauge first' : 'Start Final Inspection Lot'}
-                    onClick={() => {
-                      if (!gaugeGate.allowed) {
-                        notify(gaugeGate.reason || 'Calibrated gauge required before starting Final Inspection.', 'error');
-                        return;
-                      }
-                      setFirAddLotPrc(row);
-                    }}
-                    className={`px-2.5 py-1 rounded text-xs font-semibold ${
-                      gaugeGate.allowed
-                        ? 'bg-[var(--gvpl-accent)] text-white'
-                        : 'bg-slate-400/40 text-slate-500 cursor-not-allowed'
-                    }`}
-                  >
-                    + Add Lot [Pending: {getFirRemainingPending(row)}]
-                  </button>
-                ) : null
-              }
+              renderActions={(row) => (
+                <AdaptiveRowActions
+                  actions={[
+                    {
+                      id: 'add-fir-lot',
+                      label: !gaugeGate.allowed ? gaugeGate.reason || 'Calibrate a gauge first' : 'Start Final Inspection Lot',
+                      shortLabel: `+ Add Lot [Pending: ${getFirRemainingPending(row)}]`,
+                      disabled: !gaugeGate.allowed,
+                      hidden: !rbac.canWriteQuality,
+                      inlineClassName: `px-2.5 py-1 rounded text-xs font-semibold ${
+                        gaugeGate.allowed
+                          ? 'bg-[var(--gvpl-accent)] text-white'
+                          : 'bg-slate-400/40 text-slate-500 cursor-not-allowed'
+                      }`,
+                      onClick: () => {
+                        if (!gaugeGate.allowed) {
+                          notify(gaugeGate.reason || 'Calibrated gauge required before starting Final Inspection.', 'error');
+                          return;
+                        }
+                        setFirAddLotPrc(row);
+                      },
+                    },
+                  ]}
+                />
+              )}
             />
           )}
 
@@ -2300,28 +2314,26 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'qty', label: 'Lot Qty', align: 'right', mono: true, accessor: (r) => String(r.inspectedQty) },
               ]}
               renderActions={(row) =>
-                qcRowActions(
-                  row,
-                  rbac.canModifyQuality ? (
-                    <button
-                      type="button"
-                      disabled={!gaugeGate.allowed}
-                      title={!gaugeGate.allowed ? gaugeGate.reason || 'Calibrate a gauge first' : 'Complete Final Inspection Lot'}
-                      onClick={() => {
-                        if (!gaugeGate.allowed) {
-                          notify(gaugeGate.reason || 'Calibrated gauge required before completing Final Inspection.', 'error');
-                          return;
-                        }
-                        setFirCompleteTarget(row);
-                      }}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold ${
-                        gaugeGate.allowed ? 'bg-emerald-600 text-white' : 'bg-slate-400/40 text-slate-500 cursor-not-allowed'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Complete Lot
-                    </button>
-                  ) : null
-                )
+                qcRowActions(row, [
+                  {
+                    id: 'complete-fir',
+                    label: !gaugeGate.allowed ? gaugeGate.reason || 'Calibrate a gauge first' : 'Complete Final Inspection Lot',
+                    shortLabel: 'Complete Lot',
+                    icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                    disabled: !gaugeGate.allowed,
+                    hidden: !rbac.canModifyQuality,
+                    inlineClassName: `inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold ${
+                      gaugeGate.allowed ? 'bg-emerald-600 text-white' : 'bg-slate-400/40 text-slate-500 cursor-not-allowed'
+                    }`,
+                    onClick: () => {
+                      if (!gaugeGate.allowed) {
+                        notify(gaugeGate.reason || 'Calibrated gauge required before completing Final Inspection.', 'error');
+                        return;
+                      }
+                      setFirCompleteTarget(row);
+                    },
+                  },
+                ])
               }
             />
           )}
@@ -2338,19 +2350,16 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
                 { key: 'result', label: 'Result', accessor: (r) => r.result, render: (r) => <StatusBadge label={r.result} /> },
               ]}
               renderActions={(row) =>
-                qcRowActions(
-                  row,
-                  rbac.canOverrideCompletedQc ? (
-                    <button
-                      type="button"
-                      onClick={() => setFirCompleteTarget(row)}
-                      title="Admin Override Final Inspection Lot"
-                      className="px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
-                    >
-                      Override
-                    </button>
-                  ) : null
-                )
+                qcRowActions(row, [
+                  {
+                    id: 'override-fir',
+                    label: 'Admin Override Final Inspection Lot',
+                    shortLabel: 'Override',
+                    hidden: !rbac.canOverrideCompletedQc,
+                    inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold border border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20',
+                    onClick: () => setFirCompleteTarget(row),
+                  },
+                ])
               }
             />
           )}
@@ -2402,34 +2411,29 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             columns={gaugeCols}
             onExport={(f) => exportToCsv('GVPL_Gauges_Stock.csv', gaugeCols.map((c) => c.label), f.map((r) => gaugeCols.map((c) => c.accessor(r))))}
             renderActions={(row) =>
-              qcRowActions(
-                row,
-                <>
-                  {rbac.canWriteQuality && (
-                    <button
-                      type="button"
-                      title="Issue / Send for Calibration (QC Challan)"
-                      onClick={() => setSendGaugeTarget(row)}
-                      className="p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                  {rbac.canModifyQuality && (
-                    <button
-                      type="button"
-                      title="Edit Gauge"
-                      onClick={() => {
-                        setEditingGauge(row);
-                        setGaugeFormOpen(true);
-                      }}
-                      className="p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </>
-              )
+              qcRowActions(row, [
+                {
+                  id: 'send-gauge',
+                  label: 'Issue / Send for Calibration (QC Challan)',
+                  icon: <Send className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-indigo-500/15 text-indigo-600 hover:bg-indigo-500/25',
+                  hidden: !rbac.canWriteQuality,
+                  onClick: () => setSendGaugeTarget(row),
+                },
+                {
+                  id: 'edit-gauge',
+                  label: 'Edit Gauge',
+                  icon: <Edit2 className="w-3.5 h-3.5" />,
+                  iconOnlyInline: true,
+                  inlineClassName: 'p-1.5 rounded-full bg-amber-500/15 text-amber-600 hover:bg-amber-500/25',
+                  hidden: !rbac.canModifyQuality,
+                  onClick: () => {
+                    setEditingGauge(row);
+                    setGaugeFormOpen(true);
+                  },
+                },
+              ])
             }
           />
         </div>
@@ -2464,18 +2468,17 @@ export const QualitySuiteView: React.FC<QualitySuiteViewProps> = ({ hydroNdtTab 
             columns={qcChallanCols}
             onExport={(f) => exportToCsv('GVPL_QC_Challans.csv', qcChallanCols.map((c) => c.label), f.map((r) => qcChallanCols.map((c) => c.accessor(r))))}
             renderActions={(row) =>
-              qcRowActions(
-                row,
-                rbac.canModifyQuality && row.subStatus !== 'COMPLETED' ? (
-                  <button
-                    type="button"
-                    onClick={() => setCompleteChallanTarget(row)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white"
-                  >
-                    <FileText className="w-3.5 h-3.5" /> Receive &amp; Complete
-                  </button>
-                ) : null
-              )
+              qcRowActions(row, [
+                {
+                  id: 'complete-qc-challan',
+                  label: `Receive & Complete (${row.reportNo})`,
+                  shortLabel: 'Receive & Complete',
+                  icon: <FileText className="w-3.5 h-3.5" />,
+                  inlineClassName: 'inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-emerald-600 text-white',
+                  hidden: !(rbac.canModifyQuality && row.subStatus !== 'COMPLETED'),
+                  onClick: () => setCompleteChallanTarget(row),
+                },
+              ])
             }
           />
         </div>

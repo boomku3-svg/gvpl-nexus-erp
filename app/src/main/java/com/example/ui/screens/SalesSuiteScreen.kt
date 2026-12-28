@@ -70,13 +70,17 @@ import com.example.services.PrintAndExportService
 import com.example.services.ShareAndLabelService
 import com.example.services.ThermalLabelPayload
 import com.example.services.ThermalLabelSize
+import com.example.ui.components.AdaptiveRowActions
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DriveAttachmentCardViewer
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErpFormatters
+import com.example.ui.components.ErpRowAction
 import com.example.ui.components.ErpTextField
 import com.example.ui.components.GvplCard
 import com.example.ui.components.KeyValueLine
+import com.example.ui.components.RowActionGroup
+import com.example.ui.components.RowActionTone
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.ThermalLabelQuickDialog
 import com.example.ui.icons.GvplIcons
@@ -111,14 +115,17 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
     val allParties by viewModel.parties.collectAsStateWithLifecycle()
     val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
     val allPurchaseDocs by viewModel.allPurchaseDocs.collectAsStateWithLifecycle()
-    val allQcRecords by viewModel.qcRecords.collectAsStateWithLifecycle()
+    val allQcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
+    val allOutsourceChallans by viewModel.allOutsourceChallans.collectAsStateWithLifecycle()
+    val allStoreTxns by viewModel.allStoreTxns.collectAsStateWithLifecycle()
     val downtimeRecords by viewModel.machineDowntime.collectAsStateWithLifecycle()
     val allConfigs by viewModel.configMasters.collectAsStateWithLifecycle()
     val allFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
     val crmServiceRecords by viewModel.crmServiceRecords.collectAsStateWithLifecycle()
-    val valveSerials by viewModel.valveSerials.collectAsStateWithLifecycle()
+    val valveSerials by viewModel.allValveSerials.collectAsStateWithLifecycle()
     val qaComplianceRecords by viewModel.qaComplianceRecords.collectAsStateWithLifecycle()
     val employees by viewModel.employees.collectAsStateWithLifecycle()
+    var cockpitDossier by remember { mutableStateOf<com.example.data.SalesOrder360Dossier?>(null) }
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val pendingSalesPrefill by viewModel.pendingSalesPrefill.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
@@ -446,47 +453,92 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     if (lines.size > 3) {
                                         Text("+${lines.size - 3} more item(s)", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
                                     }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        val seClosed = SalesValidation.isClosedSalesDocStatus(se.status)
-                                        val seLocked = seClosed && !isAdmin
-                                        if (seClosed) {
-                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
-                                        }
-                                        if (canWrite && se.status == "PENDING") {
-                                            Button(
-                                                onClick = {
-                                                    val elig = SalesValidation.validateConversionEligibility(se, "QUOTATION", allSalesDocs)
-                                                    if (!elig.valid) {
-                                                        viewModel.showMessage(elig.errors.joinToString(" "))
-                                                    } else {
-                                                        openSalesEditor("QUOTATION", null, se)
-                                                    }
-                                                },
-                                                modifier = Modifier.heightIn(min = 48.dp).testTag("se_to_sq_$idx")
-                                            ) {
-                                                Text("Create Quotation")
+                                    val seClosed = SalesValidation.isClosedSalesDocStatus(se.status)
+                                    val seLocked = seClosed && !isAdmin
+                                    AdaptiveRowActions(
+                                        menuTag = "se_actions_$idx",
+                                        leadingInline = if (seClosed) {
+                                            { StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO) }
+                                        } else null,
+                                        actions = buildList {
+                                            if (canWrite && se.status == "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "se_to_sq_$idx",
+                                                        label = "Create Quotation",
+                                                        tone = RowActionTone.PRIMARY,
+                                                        testTag = "se_to_sq_$idx",
+                                                        onClick = {
+                                                            val elig = SalesValidation.validateConversionEligibility(se, "QUOTATION", allSalesDocs)
+                                                            if (!elig.valid) {
+                                                                viewModel.showMessage(elig.errors.joinToString(" "))
+                                                            } else {
+                                                                openSalesEditor("QUOTATION", null, se)
+                                                            }
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                            if (canModify && se.status == "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "se_feas_${se.id}",
+                                                        label = if (se.feasibleStatus == "FEASIBLE") "Feasible OK" else "Mark Feasible",
+                                                        tone = RowActionTone.SUCCESS,
+                                                        onClick = {
+                                                            val nextFeas = if (se.feasibleStatus == "FEASIBLE") "PENDING" else "FEASIBLE"
+                                                            viewModel.saveSalesDoc(se.copy(feasibleStatus = nextFeas))
+                                                        }
+                                                    )
+                                                )
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "se_regret_${se.id}",
+                                                        label = "Regret",
+                                                        tone = RowActionTone.WARNING,
+                                                        onClick = { viewModel.saveSalesDoc(se.copy(status = "REGRETTED")) }
+                                                    )
+                                                )
+                                            }
+                                            if (canModify && !seLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "se_edit_${se.id}",
+                                                        label = "Edit Enquiry",
+                                                        icon = GvplIcons.EditPen,
+                                                        tone = RowActionTone.WARNING,
+                                                        iconOnlyInline = true,
+                                                        onClick = { openSalesEditor("ENQUIRY", se, null) }
+                                                    )
+                                                )
+                                            }
+                                            if (canModify && se.status != "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "se_reverse_${se.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        testTag = "se_reverse_${se.id}",
+                                                        onClick = { viewModel.reverseWorkflowRecord("sales_docs", se.id, se.docNo) }
+                                                    )
+                                                )
+                                            }
+                                            if (canDelete && !seLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "se_del_${se.id}",
+                                                        label = "Delete Enquiry",
+                                                        icon = GvplIcons.TrashDelete,
+                                                        group = RowActionGroup.DELETE,
+                                                        iconOnlyInline = true,
+                                                        onClick = { viewModel.deleteSalesDoc(se) }
+                                                    )
+                                                )
                                             }
                                         }
-                                        if (canModify && se.status == "PENDING") {
-                                            OutlinedButton(onClick = {
-                                                val nextFeas = if (se.feasibleStatus == "FEASIBLE") "PENDING" else "FEASIBLE"
-                                                viewModel.saveSalesDoc(se.copy(feasibleStatus = nextFeas))
-                                            }) { Text(if (se.feasibleStatus == "FEASIBLE") "Feasible OK" else "Mark Feasible") }
-                                            OutlinedButton(onClick = { viewModel.saveSalesDoc(se.copy(status = "REGRETTED")) }) {
-                                                Text("Regret")
-                                            }
-                                        }
-                                        if (canModify && !seLocked) {
-                                            IconButton(onClick = { openSalesEditor("ENQUIRY", se, null) }) {
-                                                Icon(GvplIcons.EditPen, contentDescription = "Edit enquiry", tint = t.warningInk)
-                                            }
-                                        }
-                                        if (canDelete && !seLocked) {
-                                            IconButton(onClick = { viewModel.deleteSalesDoc(se) }) {
-                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete enquiry", tint = t.dangerInk)
-                                            }
-                                        }
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -532,71 +584,131 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     if (sq.approvedBy.isNotBlank()) {
                                         Text("Approved by ${sq.approvedBy} (${sq.approvedDate})", style = MaterialTheme.typography.labelSmall, color = t.successInk)
                                     }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (canModify && sq.status == "PENDING") {
-                                            Button(
-                                                onClick = {
-                                                    viewModel.saveSalesDoc(
-                                                        sq.copy(status = "APPROVED", approvedBy = actorName, approvedDate = GvplSalesCatalog.todayIso())
+                                    val sqClosed = SalesValidation.isClosedSalesDocStatus(sq.status)
+                                    val sqLocked = sqClosed && !isAdmin
+                                    AdaptiveRowActions(
+                                        menuTag = "sq_actions_$idx",
+                                        leadingInline = if (sqClosed) {
+                                            { StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO) }
+                                        } else null,
+                                        actions = buildList {
+                                            if (canModify && sq.status == "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "sq_approve_$idx",
+                                                        label = "Approve",
+                                                        tone = RowActionTone.SUCCESS,
+                                                        testTag = "sq_approve_$idx",
+                                                        onClick = {
+                                                            viewModel.saveSalesDoc(
+                                                                sq.copy(status = "APPROVED", approvedBy = actorName, approvedDate = GvplSalesCatalog.todayIso())
+                                                            )
+                                                        }
                                                     )
-                                                },
-                                                colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                                modifier = Modifier.testTag("sq_approve_$idx")
-                                            ) { Text("Approve") }
-                                        }
-                                        val sqClosed = SalesValidation.isClosedSalesDocStatus(sq.status)
-                                        val sqLocked = sqClosed && !isAdmin
-                                        if (sqClosed) {
-                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
-                                        }
-                                        if (canWrite && sq.status in listOf("PENDING", "APPROVED")) {
-                                            Button(
-                                                onClick = {
-                                                    val elig = SalesValidation.validateConversionEligibility(sq, "SALES_ORDER", allSalesDocs)
-                                                    if (!elig.valid) {
-                                                        viewModel.showMessage(elig.errors.joinToString(" "))
-                                                    } else if (sq.status.equals("APPROVED", ignoreCase = true)) {
-                                                        openSalesEditor("SALES_ORDER", null, sq)
-                                                    } else {
-                                                        pendingApprovalQuoteForSo = sq
+                                                )
+                                            }
+                                            if (canWrite && sq.status in listOf("PENDING", "APPROVED")) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "sq_to_so_$idx",
+                                                        label = "Create Order",
+                                                        tone = RowActionTone.PRIMARY,
+                                                        testTag = "sq_to_so_$idx",
+                                                        onClick = {
+                                                            val elig = SalesValidation.validateConversionEligibility(sq, "SALES_ORDER", allSalesDocs)
+                                                            if (!elig.valid) {
+                                                                viewModel.showMessage(elig.errors.joinToString(" "))
+                                                            } else if (sq.status.equals("APPROVED", ignoreCase = true)) {
+                                                                openSalesEditor("SALES_ORDER", null, sq)
+                                                            } else {
+                                                                pendingApprovalQuoteForSo = sq
+                                                            }
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                            add(
+                                                ErpRowAction(
+                                                    id = "sq_print_${sq.id}",
+                                                    label = "Print PDF",
+                                                    icon = GvplIcons.PrintDoc,
+                                                    onClick = {
+                                                        val html = PrintAndExportService.buildSalesQuotationHtml(company ?: CompanyInfo(), sq, matchedCust)
+                                                        PrintAndExportService.printHtmlDocument(context, "Quotation ${sq.docNo}", html)
                                                     }
-                                                },
-                                                modifier = Modifier.heightIn(min = 48.dp).testTag("sq_to_so_$idx")
-                                            ) { Text("Create Order") }
-                                        }
-                                        OutlinedButton(onClick = {
-                                            val html = PrintAndExportService.buildSalesQuotationHtml(company ?: CompanyInfo(), sq, matchedCust)
-                                            PrintAndExportService.printHtmlDocument(context, "Quotation ${sq.docNo}", html)
-                                        }) {
-                                            Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(15.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Print PDF")
-                                        }
-                                        OutlinedButton(onClick = {
-                                            val msg = "GHANSHYAM VALVES PVT LTD - QUOTATION\nQuotation No: ${sq.docNo} (Rev ${sq.revNo.ifBlank { "00" }}) | Date: ${sq.docDate}\nCustomer: ${sq.customerName}\nTotal Value: ${sq.currency} ${String.format(Locale.US, "%.2f", sq.netAmount)}\nStatus: ${sq.status}"
-                                            ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
-                                        }) { Text("WhatsApp") }
-                                        OutlinedButton(onClick = {
-                                            val body = "Dear ${sq.customerName},\n\nPlease find Quotation ${sq.docNo} (Rev ${sq.revNo.ifBlank { "00" }}) dated ${sq.docDate}.\nTotal Value: ${sq.currency} ${String.format(Locale.US, "%.2f", sq.netAmount)}\n\nRegards,\nGhanshyam Valves Private Limited"
-                                            ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Quotation ${sq.docNo} - GVPL", body)
-                                        }) { Text("Email") }
-                                        if (canModify && sq.status != "CANCELLED") {
-                                            OutlinedButton(onClick = {
-                                                val nextRev = GvplSalesCatalog.nextRevisionNo(sq.revNo)
-                                                openSalesEditor("QUOTATION", sq.copy(id = "", revNo = nextRev, docDate = GvplSalesCatalog.todayIso(), status = "PENDING", approvedBy = "", approvedDate = ""), null)
-                                            }) { Text("Revise") }
-                                        }
-                                        if (canModify && !sqLocked) {
-                                            IconButton(onClick = { openSalesEditor("QUOTATION", sq, null) }) {
-                                                Icon(GvplIcons.EditPen, contentDescription = "Edit quotation", tint = t.warningInk)
+                                                )
+                                            )
+                                            add(
+                                                ErpRowAction(
+                                                    id = "sq_wa_${sq.id}",
+                                                    label = "WhatsApp",
+                                                    onClick = {
+                                                        val msg = "GHANSHYAM VALVES PVT LTD - QUOTATION\nQuotation No: ${sq.docNo} (Rev ${sq.revNo.ifBlank { "00" }}) | Date: ${sq.docDate}\nCustomer: ${sq.customerName}\nTotal Value: ${sq.currency} ${String.format(Locale.US, "%.2f", sq.netAmount)}\nStatus: ${sq.status}"
+                                                        ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
+                                                    }
+                                                )
+                                            )
+                                            add(
+                                                ErpRowAction(
+                                                    id = "sq_email_${sq.id}",
+                                                    label = "Email",
+                                                    onClick = {
+                                                        val body = "Dear ${sq.customerName},\n\nPlease find Quotation ${sq.docNo} (Rev ${sq.revNo.ifBlank { "00" }}) dated ${sq.docDate}.\nTotal Value: ${sq.currency} ${String.format(Locale.US, "%.2f", sq.netAmount)}\n\nRegards,\nGhanshyam Valves Private Limited"
+                                                        ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Quotation ${sq.docNo} - GVPL", body)
+                                                    }
+                                                )
+                                            )
+                                            if (canModify && sq.status != "CANCELLED") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "sq_revise_${sq.id}",
+                                                        label = "Revise",
+                                                        onClick = {
+                                                            val nextRev = GvplSalesCatalog.nextRevisionNo(sq.revNo)
+                                                            openSalesEditor("QUOTATION", sq.copy(id = "", revNo = nextRev, docDate = GvplSalesCatalog.todayIso(), status = "PENDING", approvedBy = "", approvedDate = ""), null)
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                            if (canModify && !sqLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "sq_edit_${sq.id}",
+                                                        label = "Edit Quotation",
+                                                        icon = GvplIcons.EditPen,
+                                                        tone = RowActionTone.WARNING,
+                                                        iconOnlyInline = true,
+                                                        onClick = { openSalesEditor("QUOTATION", sq, null) }
+                                                    )
+                                                )
+                                            }
+                                            if (canModify && sq.status != "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "sq_reverse_${sq.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        testTag = "sq_reverse_${sq.id}",
+                                                        onClick = { viewModel.reverseWorkflowRecord("sales_docs", sq.id, sq.docNo) }
+                                                    )
+                                                )
+                                            }
+                                            if (canDelete && !sqLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "sq_del_${sq.id}",
+                                                        label = "Delete Quotation",
+                                                        icon = GvplIcons.TrashDelete,
+                                                        group = RowActionGroup.DELETE,
+                                                        iconOnlyInline = true,
+                                                        onClick = { viewModel.deleteSalesDoc(sq) }
+                                                    )
+                                                )
                                             }
                                         }
-                                        if (canDelete && !sqLocked) {
-                                            IconButton(onClick = { viewModel.deleteSalesDoc(sq) }) {
-                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete quotation", tint = t.dangerInk)
-                                            }
-                                        }
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -623,6 +735,47 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             Text("${so.customerName}${if (so.refNo.isNotBlank()) " | PO: ${so.refNo}" else ""}", style = MaterialTheme.typography.bodySmall, color = t.accentPrimary)
                                         }
                                         Text("${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}", fontWeight = FontWeight.Bold)
+                                    }
+                                    val so360 = remember(so, allStoreTxns, allPrcs, allOutsourceChallans, allQcRecords, valveSerials, allDispatches, allFinanceVouchers) {
+                                        com.example.data.OrderTracking360Engine.buildSalesOrder360Dossier(
+                                            order = so,
+                                            storeTxns = allStoreTxns,
+                                            prcs = allPrcs,
+                                            outsourceChallans = allOutsourceChallans,
+                                            qcRecords = allQcRecords,
+                                            valveSerials = valveSerials,
+                                            dispatches = allDispatches,
+                                            financeVouchers = allFinanceVouchers
+                                        )
+                                    }
+                                    com.example.ui.components.WeightedOrderProgressBar(
+                                        pct = so360.breakdown.weightedPct,
+                                        bottleneckLabel = so360.bottleneckLabel,
+                                        bottleneckTone = so360.bottleneckTone
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (so.serialSummary.isNotBlank()) {
+                                            Text(
+                                                "SN: ${so.serialSummary}",
+                                                style = com.example.ui.theme.MonoCodeStyle,
+                                                color = t.textSecondary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        } else {
+                                            Spacer(Modifier.weight(1f))
+                                        }
+                                        TextButton(
+                                            onClick = { cockpitDossier = so360 },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("so_360_btn_${so.docNo}")
+                                        ) {
+                                            Text("360° Cockpit", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                     soMon.forEach { ml ->
                                         Surface(
@@ -702,80 +855,134 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             }
                                         }
                                     }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (canModify && so.status == "PENDING") {
-                                            Button(
-                                                onClick = {
-                                                    val today = GvplSalesCatalog.todayIso()
-                                                    val gov = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(so)
-                                                    val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
-                                                        so.termsAndConditions,
-                                                        gov.copy(
-                                                            approvalState = ApprovalStateValues.APPROVED,
-                                                            approvedBy = actorName,
-                                                            approvedAt = today
-                                                        )
+                                    val soClosed = SalesValidation.isClosedSalesDocStatus(so.status)
+                                    val soLocked = soClosed && !isAdmin
+                                    AdaptiveRowActions(
+                                        menuTag = "so_actions_$idx",
+                                        leadingInline = if (soClosed) {
+                                            { StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO) }
+                                        } else null,
+                                        actions = buildList {
+                                            if (canModify && so.status == "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "so_approve_$idx",
+                                                        label = "Approve",
+                                                        tone = RowActionTone.SUCCESS,
+                                                        testTag = "so_approve_$idx",
+                                                        onClick = {
+                                                            val today = GvplSalesCatalog.todayIso()
+                                                            val gov = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(so)
+                                                            val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
+                                                                so.termsAndConditions,
+                                                                gov.copy(
+                                                                    approvalState = ApprovalStateValues.APPROVED,
+                                                                    approvedBy = actorName,
+                                                                    approvedAt = today
+                                                                )
+                                                            )
+                                                            viewModel.saveSalesDoc(so.copy(status = "APPROVED", approvedBy = actorName, approvedDate = today, termsAndConditions = nextTerms))
+                                                        }
                                                     )
-                                                    viewModel.saveSalesDoc(so.copy(status = "APPROVED", approvedBy = actorName, approvedDate = today, termsAndConditions = nextTerms))
-                                                },
-                                                colors = ButtonDefaults.buttonColors(containerColor = t.successInk),
-                                                modifier = Modifier.testTag("so_approve_$idx")
-                                            ) { Text("Approve") }
-                                        }
-                                        OutlinedButton(onClick = {
-                                            val html = PrintAndExportService.buildSalesOrderHtml(company ?: CompanyInfo(), so, matchedCust)
-                                            PrintAndExportService.printHtmlDocument(context, "Sales Order ${so.docNo}", html)
-                                        }) {
-                                            Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(15.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Print PDF")
-                                        }
-                                        OutlinedButton(onClick = {
-                                            val msg = "GHANSHYAM VALVES PVT LTD - SALES ORDER\nSO No: ${so.docNo} | Date: ${so.docDate}\nCustomer: ${so.customerName}\nPO Ref: ${so.refNo.ifBlank { "-" }}\nNet Value: ${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}"
-                                            ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
-                                        }) { Text("WhatsApp") }
-                                        OutlinedButton(onClick = {
-                                            val body = "Dear ${so.customerName},\n\nOrder Confirmation for Sales Order ${so.docNo} (PO Ref: ${so.refNo.ifBlank { "-" }}).\nNet Value: ${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}\n\nRegards,\nGhanshyam Valves Private Limited"
-                                            ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Sales Order Confirmation ${so.docNo} - GVPL", body)
-                                        }) { Text("Email") }
-                                        if (canModify && so.status in listOf("PENDING", "APPROVED")) {
-                                            OutlinedButton(onClick = {
-                                                viewModel.requestConfirm(
-                                                    title = "Short Close Sales Order?",
-                                                    message = "Are you sure you want to short close Sales Order ${so.docNo}?",
-                                                    confirmLabel = "Yes, Short Close",
-                                                    cancelLabel = "No, Cancel",
-                                                    tone = com.example.viewmodel.ConfirmTone.DANGER,
-                                                    onConfirm = {
-                                                        val gov = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(so)
-                                                        val orderQty = GvplSalesCatalog.parseSalesLines(so.itemsJson).sumOf { it.qty }
-                                                        val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
-                                                            so.termsAndConditions,
-                                                            gov.copy(closeShortQty = maxOf(gov.closeShortQty, orderQty))
-                                                        )
-                                                        viewModel.saveSalesDoc(so.copy(status = "SHORT_CLOSED", termsAndConditions = nextTerms))
+                                                )
+                                            }
+                                            add(
+                                                ErpRowAction(
+                                                    id = "so_print_${so.id}",
+                                                    label = "Print PDF",
+                                                    icon = GvplIcons.PrintDoc,
+                                                    onClick = {
+                                                        val html = PrintAndExportService.buildSalesOrderHtml(company ?: CompanyInfo(), so, matchedCust)
+                                                        PrintAndExportService.printHtmlDocument(context, "Sales Order ${so.docNo}", html)
                                                     }
                                                 )
-                                            }) {
-                                                Text("Short Close")
+                                            )
+                                            add(
+                                                ErpRowAction(
+                                                    id = "so_wa_${so.id}",
+                                                    label = "WhatsApp",
+                                                    onClick = {
+                                                        val msg = "GHANSHYAM VALVES PVT LTD - SALES ORDER\nSO No: ${so.docNo} | Date: ${so.docDate}\nCustomer: ${so.customerName}\nPO Ref: ${so.refNo.ifBlank { "-" }}\nNet Value: ${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}"
+                                                        ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
+                                                    }
+                                                )
+                                            )
+                                            add(
+                                                ErpRowAction(
+                                                    id = "so_email_${so.id}",
+                                                    label = "Email",
+                                                    onClick = {
+                                                        val body = "Dear ${so.customerName},\n\nOrder Confirmation for Sales Order ${so.docNo} (PO Ref: ${so.refNo.ifBlank { "-" }}).\nNet Value: ${so.currency} ${String.format(Locale.US, "%.2f", so.netAmount)}\n\nRegards,\nGhanshyam Valves Private Limited"
+                                                        ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Sales Order Confirmation ${so.docNo} - GVPL", body)
+                                                    }
+                                                )
+                                            )
+                                            if (canModify && so.status in listOf("PENDING", "APPROVED")) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "so_sc_${so.id}",
+                                                        label = "Short Close",
+                                                        tone = RowActionTone.WARNING,
+                                                        onClick = {
+                                                            viewModel.requestConfirm(
+                                                                title = "Short Close Sales Order?",
+                                                                message = "Are you sure you want to short close Sales Order ${so.docNo}?",
+                                                                confirmLabel = "Yes, Short Close",
+                                                                cancelLabel = "No, Cancel",
+                                                                tone = com.example.viewmodel.ConfirmTone.DANGER,
+                                                                onConfirm = {
+                                                                    val gov = EnterpriseUpgradeEngine.parseSalesGovernanceMeta(so)
+                                                                    val orderQty = GvplSalesCatalog.parseSalesLines(so.itemsJson).sumOf { it.qty }
+                                                                    val nextTerms = EnterpriseUpgradeEngine.mergeSalesGovernanceMeta(
+                                                                        so.termsAndConditions,
+                                                                        gov.copy(closeShortQty = maxOf(gov.closeShortQty, orderQty))
+                                                                    )
+                                                                    viewModel.saveSalesDoc(so.copy(status = "SHORT_CLOSED", termsAndConditions = nextTerms))
+                                                                }
+                                                            )
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                            if (canModify && !soLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "so_edit_${so.id}",
+                                                        label = "Edit Order",
+                                                        icon = GvplIcons.EditPen,
+                                                        tone = RowActionTone.WARNING,
+                                                        iconOnlyInline = true,
+                                                        onClick = { openSalesEditor("SALES_ORDER", so, null) }
+                                                    )
+                                                )
+                                            }
+                                            if (canModify && so.status != "PENDING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "so_reverse_${so.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        testTag = "so_reverse_${so.id}",
+                                                        onClick = { viewModel.reverseWorkflowRecord("sales_docs", so.id, so.docNo) }
+                                                    )
+                                                )
+                                            }
+                                            if (canDelete && !soLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "so_del_${so.id}",
+                                                        label = "Delete Order",
+                                                        icon = GvplIcons.TrashDelete,
+                                                        group = RowActionGroup.DELETE,
+                                                        iconOnlyInline = true,
+                                                        onClick = { viewModel.deleteSalesDoc(so) }
+                                                    )
+                                                )
                                             }
                                         }
-                                        val soClosed = SalesValidation.isClosedSalesDocStatus(so.status)
-                                        val soLocked = soClosed && !isAdmin
-                                        if (soClosed) {
-                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
-                                        }
-                                        if (canModify && !soLocked) {
-                                            IconButton(onClick = { openSalesEditor("SALES_ORDER", so, null) }) {
-                                                Icon(GvplIcons.EditPen, contentDescription = "Edit order", tint = t.warningInk)
-                                            }
-                                        }
-                                        if (canDelete && !soLocked) {
-                                            IconButton(onClick = { viewModel.deleteSalesDoc(so) }) {
-                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete order", tint = t.dangerInk)
-                                            }
-                                        }
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -824,91 +1031,127 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                     if (cons.linkedChallanNos.isNotEmpty()) {
                                         KeyValueLine("Challans", cons.linkedChallanNos.joinToString(", "))
                                     }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (canWrite) {
-                                            Button(
-                                                enabled = cons.remainingQty > 0.001 && !pk.status.equals("CANCELLED", true),
-                                                onClick = {
-                                                    val res = PackingDispatchEngine.buildChallanPrefillFromPacking(
-                                                        packing = pk,
-                                                        allDispatches = dispPool,
-                                                        allSalesDocs = allSalesDocs,
-                                                        items = allItems,
-                                                        prcs = allPrcs
+                                    AdaptiveRowActions(
+                                        menuTag = "pk_actions_${pk.id}",
+                                        leadingInline = if (pkClosed) {
+                                            { StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO) }
+                                        } else null,
+                                        actions = buildList {
+                                            if (canWrite) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "pk_to_dc_${pk.id}",
+                                                        label = if (cons.remainingQty > 0.001) "Create DC" else "Dispatched",
+                                                        tone = RowActionTone.PRIMARY,
+                                                        enabled = cons.remainingQty > 0.001 && !pk.status.equals("CANCELLED", true),
+                                                        testTag = "packing_to_dc_${pk.dispatchNo}",
+                                                        onClick = {
+                                                            val res = PackingDispatchEngine.buildChallanPrefillFromPacking(
+                                                                packing = pk,
+                                                                allDispatches = dispPool,
+                                                                allSalesDocs = allSalesDocs,
+                                                                items = allItems,
+                                                                prcs = allPrcs
+                                                            )
+                                                            val cleanCust = if (pk.customerName == "FG Store Stock" || pk.customerName == "SELF STOCK") {
+                                                                res.prefill.customerName
+                                                            } else {
+                                                                pk.customerName
+                                                            }
+                                                            val custMatch = customers.firstOrNull { it.companyName.equals(cleanCust, true) }
+                                                            editingChallan = res.prefill.copy(
+                                                                dispatchNo = GvplSalesCatalog.nextDispatchDocNo("DC", fyShort, dispPool),
+                                                                customerName = if (cleanCust == "FG Store Stock" || cleanCust == "SELF STOCK") "" else cleanCust,
+                                                                customerGstin = custMatch?.gstin ?: res.prefill.customerGstin,
+                                                                shipTo = custMatch?.let { c ->
+                                                                    listOfNotNull(c.address.takeIf { it.isNotBlank() }, c.city.takeIf { it.isNotBlank() }).joinToString(", ")
+                                                                } ?: res.prefill.shipTo
+                                                            )
+                                                            showChallanDialog = true
+                                                        }
                                                     )
-                                                    val cleanCust = if (pk.customerName == "FG Store Stock" || pk.customerName == "SELF STOCK") {
-                                                        res.prefill.customerName
-                                                    } else {
-                                                        pk.customerName
+                                                )
+                                            }
+                                            add(
+                                                ErpRowAction(
+                                                    id = "pk_print_${pk.id}",
+                                                    label = "Print PDF",
+                                                    icon = GvplIcons.PrintDoc,
+                                                    testTag = "packing_print_${pk.dispatchNo}",
+                                                    onClick = {
+                                                        val html = PrintAndExportService.buildPackingDispatchHtml(company ?: CompanyInfo(), pk, matchedCust)
+                                                        PrintAndExportService.printHtmlDocument(context, "Packing List ${pk.dispatchNo}", html)
                                                     }
-                                                    val custMatch = customers.firstOrNull { it.companyName.equals(cleanCust, true) }
-                                                    editingChallan = res.prefill.copy(
-                                                        dispatchNo = GvplSalesCatalog.nextDispatchDocNo("DC", fyShort, dispPool),
-                                                        customerName = if (cleanCust == "FG Store Stock" || cleanCust == "SELF STOCK") "" else cleanCust,
-                                                        customerGstin = custMatch?.gstin ?: res.prefill.customerGstin,
-                                                        shipTo = custMatch?.let { c ->
-                                                            listOfNotNull(c.address.takeIf { it.isNotBlank() }, c.city.takeIf { it.isNotBlank() }).joinToString(", ")
-                                                        } ?: res.prefill.shipTo
+                                                )
+                                            )
+                                            add(
+                                                ErpRowAction(
+                                                    id = "pk_labels_${pk.id}",
+                                                    label = "Box Labels",
+                                                    onClick = {
+                                                        val boxes = pk.boxCount.coerceIn(1, 50)
+                                                        thermalLabels = (1..boxes).map { bIdx ->
+                                                            ThermalLabelPayload(
+                                                                title = pk.productName.ifBlank { pk.customerName },
+                                                                code = "${pk.dispatchNo}-B$bIdx",
+                                                                subtitle = "Customer: ${pk.customerName} | SO: ${pk.soNo.ifBlank { "-" }}",
+                                                                heatOrBatch = "Box $bIdx of $boxes",
+                                                                qtyOrSpec = "Qty/Box: ${ErpFormatters.qty(pk.qtyPerBox)} | Total: ${ErpFormatters.qty(pk.totalQty)}",
+                                                                dateText = pk.dispatchDate,
+                                                                footerNote = "GVPL PACKING BOX LABEL"
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                            )
+                                            if (canModify && !pkClosed) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "pk_complete_${pk.id}",
+                                                        label = "Mark Completed",
+                                                        tone = RowActionTone.SUCCESS,
+                                                        onClick = { viewModel.saveDispatch(pk.copy(status = "COMPLETED")) }
                                                     )
-                                                    showChallanDialog = true
-                                                },
-                                                modifier = Modifier.heightIn(min = 48.dp).testTag("packing_to_dc_${pk.dispatchNo}")
-                                            ) {
-                                                Text(if (cons.remainingQty > 0.001) "Create DC" else "Dispatched")
+                                                )
                                             }
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val html = PrintAndExportService.buildPackingDispatchHtml(company ?: CompanyInfo(), pk, matchedCust)
-                                                PrintAndExportService.printHtmlDocument(context, "Packing List ${pk.dispatchNo}", html)
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("packing_print_${pk.dispatchNo}")
-                                        ) {
-                                            Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(15.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Print PDF")
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val boxes = pk.boxCount.coerceIn(1, 50)
-                                                thermalLabels = (1..boxes).map { idx ->
-                                                    ThermalLabelPayload(
-                                                        title = pk.productName.ifBlank { pk.customerName },
-                                                        code = "${pk.dispatchNo}-B$idx",
-                                                        subtitle = "Customer: ${pk.customerName} | SO: ${pk.soNo.ifBlank { "-" }}",
-                                                        heatOrBatch = "Box $idx of $boxes",
-                                                        qtyOrSpec = "Qty/Box: ${ErpFormatters.qty(pk.qtyPerBox)} | Total: ${ErpFormatters.qty(pk.totalQty)}",
-                                                        dateText = pk.dispatchDate,
-                                                        footerNote = "GVPL PACKING BOX LABEL"
+                                            if (canModify && !pkLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "pk_edit_${pk.id}",
+                                                        label = "Edit Packing",
+                                                        icon = GvplIcons.EditPen,
+                                                        tone = RowActionTone.WARNING,
+                                                        iconOnlyInline = true,
+                                                        onClick = { editingPacking = pk; showPackingDialog = true }
                                                     )
-                                                }
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            Text("Box Labels")
-                                        }
-                                        if (pkClosed) {
-                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
-                                        }
-                                        if (canModify && !pkClosed) {
-                                            OutlinedButton(
-                                                onClick = { viewModel.saveDispatch(pk.copy(status = "COMPLETED")) },
-                                                modifier = Modifier.heightIn(min = 48.dp)
-                                            ) {
-                                                Text("Mark Completed")
+                                                )
+                                            }
+                                            if (canModify && pk.status != "PACKING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "pk_reverse_${pk.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        onClick = { viewModel.reverseWorkflowRecord("dispatches", pk.id, pk.dispatchNo) }
+                                                    )
+                                                )
+                                            }
+                                            if (canDelete && !pkLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "pk_del_${pk.id}",
+                                                        label = "Delete Packing",
+                                                        icon = GvplIcons.TrashDelete,
+                                                        group = RowActionGroup.DELETE,
+                                                        iconOnlyInline = true,
+                                                        onClick = { viewModel.deleteDispatchWithReversal(pk) }
+                                                    )
+                                                )
                                             }
                                         }
-                                        if (canModify && !pkLocked) {
-                                            IconButton(onClick = { editingPacking = pk; showPackingDialog = true }) {
-                                                Icon(GvplIcons.EditPen, contentDescription = "Edit packing", tint = t.warningInk)
-                                            }
-                                        }
-                                        if (canDelete && !pkLocked) {
-                                            IconButton(onClick = { viewModel.deleteDispatchWithReversal(pk) }) {
-                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete packing", tint = t.dangerInk)
-                                            }
-                                        }
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -1017,93 +1260,141 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
                                             }
                                         }
                                     }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (canModify && meta.podStatus != PodStatus.DELIVERED && !dc.status.equals("CANCELLED", true)) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    podDialogDc = dc
-                                                    podDateInput = meta.podDate.ifBlank { GvplSalesCatalog.todayIso() }
-                                                    podReceiverInput = meta.receivedBy
-                                                },
-                                                modifier = Modifier.heightIn(min = 48.dp)
-                                            ) { Text("Mark POD") }
-                                        }
-                                        if (invNo.isBlank() && !dc.status.equals("CANCELLED", true) && canCreateInvoice) {
-                                            Button(
-                                                onClick = { viewModel.createSalesInvoiceFromChallan(dc) },
-                                                modifier = Modifier.heightIn(min = 48.dp)
-                                            ) { Text("Create Invoice") }
-                                        }
-                                        if (isIbrDc && viewModel.canCurrentUserAccessIbrWrite()) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    viewModel.navigateToIbr(
-                                                        IbrPrefillDraft(
-                                                            subTab = IbrSubTab.DISPATCH,
-                                                            sourceModule = "PACKING_DISPATCH",
-                                                            clientName = dc.customerName,
-                                                            orderNo = dc.soNo
-                                                        )
-                                                    )
-                                                },
-                                                modifier = Modifier.heightIn(min = 48.dp)
-                                            ) { Text("MTC Dispatch") }
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val html = PrintAndExportService.buildDeliveryChallanHtml(company ?: CompanyInfo(), dc, matchedCust)
-                                                PrintAndExportService.printHtmlDocument(context, "Delivery Challan ${dc.dispatchNo}", html)
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            Icon(GvplIcons.PrintDoc, contentDescription = null, modifier = Modifier.size(15.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Print PDF")
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                thermalLabels = listOf(
-                                                    ThermalLabelPayload(
-                                                        title = dc.customerName,
-                                                        code = dc.dispatchNo,
-                                                        subtitle = "SO: ${dc.soNo.ifBlank { "-" }} | PO: ${dc.poNo.ifBlank { "-" }}",
-                                                        heatOrBatch = dc.transportName.ifBlank { "DISPATCH" },
-                                                        qtyOrSpec = "${ErpFormatters.qty(dc.totalQty)} NOS | ${dc.boxCount} Box | Veh: ${dc.vehicleNo.ifBlank { "-" }}",
-                                                        dateText = dc.dispatchDate,
-                                                        footerNote = "GVPL DISPATCH CHALLAN LABEL"
+                                    AdaptiveRowActions(
+                                        menuTag = "dc_actions_${dc.id}",
+                                        leadingInline = if (dcClosed) {
+                                            { StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO) }
+                                        } else null,
+                                        actions = buildList {
+                                            if (canModify && meta.podStatus != PodStatus.DELIVERED && !dc.status.equals("CANCELLED", true)) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "dc_pod_${dc.id}",
+                                                        label = "Mark POD",
+                                                        onClick = {
+                                                            podDialogDc = dc
+                                                            podDateInput = meta.podDate.ifBlank { GvplSalesCatalog.todayIso() }
+                                                            podReceiverInput = meta.receivedBy
+                                                        }
                                                     )
                                                 )
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) { Text("Box Label") }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val msg = "GHANSHYAM VALVES PVT LTD - DISPATCH UPDATE\nDC No: ${dc.dispatchNo} | Date: ${dc.dispatchDate}\nCustomer: ${dc.customerName}\nSO: ${dc.soNo.ifBlank { "-" }} | Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Box)\nTransport: ${dc.transportName.ifBlank { "-" }} | Vehicle: ${dc.vehicleNo.ifBlank { "-" }} | LR: ${dc.lrNo.ifBlank { "-" }}\nE-Way Bill: ${meta.ewayBillNo.ifBlank { "-" }}"
-                                                ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) { Text("WhatsApp") }
-                                        OutlinedButton(
-                                            onClick = {
-                                                val body = "Dear ${dc.customerName},\n\nYour shipment under Delivery Challan ${dc.dispatchNo} dated ${dc.dispatchDate} has been dispatched.\nSO No: ${dc.soNo.ifBlank { "-" }}\nTotal Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Boxes)\nTransport / Vehicle / LR: ${dc.transportName.ifBlank { "-" }} / ${dc.vehicleNo.ifBlank { "-" }} / ${dc.lrNo.ifBlank { "-" }}\nE-Way Bill: ${meta.ewayBillNo.ifBlank { "-" }}\n\nRegards,\nGhanshyam Valves Private Limited"
-                                                ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Dispatch Advice ${dc.dispatchNo} - GVPL", body)
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) { Text("Email") }
-                                        if (dcClosed) {
-                                            StatusBadge(if (isAdmin) "ADMIN OVERRIDE" else "LOCKED", if (isAdmin) BadgeTone.WARNING else BadgeTone.INFO)
-                                        }
-                                        if (canModify && !dcLocked) {
-                                            IconButton(onClick = { editingChallan = dc; showChallanDialog = true }) {
-                                                Icon(GvplIcons.EditPen, contentDescription = "Edit challan", tint = t.warningInk)
+                                            }
+                                            if (invNo.isBlank() && !dc.status.equals("CANCELLED", true) && canCreateInvoice) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "dc_inv_${dc.id}",
+                                                        label = "Create Invoice",
+                                                        tone = RowActionTone.PRIMARY,
+                                                        onClick = { viewModel.createSalesInvoiceFromChallan(dc) }
+                                                    )
+                                                )
+                                            }
+                                            if (isIbrDc && viewModel.canCurrentUserAccessIbrWrite()) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "dc_ibr_${dc.id}",
+                                                        label = "MTC Dispatch",
+                                                        onClick = {
+                                                            viewModel.navigateToIbr(
+                                                                IbrPrefillDraft(
+                                                                    subTab = IbrSubTab.DISPATCH,
+                                                                    sourceModule = "PACKING_DISPATCH",
+                                                                    clientName = dc.customerName,
+                                                                    orderNo = dc.soNo
+                                                                )
+                                                            )
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                            add(
+                                                ErpRowAction(
+                                                    id = "dc_print_${dc.id}",
+                                                    label = "Print PDF",
+                                                    icon = GvplIcons.PrintDoc,
+                                                    onClick = {
+                                                        val html = PrintAndExportService.buildDeliveryChallanHtml(company ?: CompanyInfo(), dc, matchedCust)
+                                                        PrintAndExportService.printHtmlDocument(context, "Delivery Challan ${dc.dispatchNo}", html)
+                                                    }
+                                                )
+                                            )
+                                            add(
+                                                ErpRowAction(
+                                                    id = "dc_label_${dc.id}",
+                                                    label = "Box Label",
+                                                    onClick = {
+                                                        thermalLabels = listOf(
+                                                            ThermalLabelPayload(
+                                                                title = dc.customerName,
+                                                                code = dc.dispatchNo,
+                                                                subtitle = "SO: ${dc.soNo.ifBlank { "-" }} | PO: ${dc.poNo.ifBlank { "-" }}",
+                                                                heatOrBatch = dc.transportName.ifBlank { "DISPATCH" },
+                                                                qtyOrSpec = "${ErpFormatters.qty(dc.totalQty)} NOS | ${dc.boxCount} Box | Veh: ${dc.vehicleNo.ifBlank { "-" }}",
+                                                                dateText = dc.dispatchDate,
+                                                                footerNote = "GVPL DISPATCH CHALLAN LABEL"
+                                                            )
+                                                        )
+                                                    }
+                                                )
+                                            )
+                                            add(
+                                                ErpRowAction(
+                                                    id = "dc_wa_${dc.id}",
+                                                    label = "WhatsApp",
+                                                    onClick = {
+                                                        val msg = "GHANSHYAM VALVES PVT LTD - DISPATCH UPDATE\nDC No: ${dc.dispatchNo} | Date: ${dc.dispatchDate}\nCustomer: ${dc.customerName}\nSO: ${dc.soNo.ifBlank { "-" }} | Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Box)\nTransport: ${dc.transportName.ifBlank { "-" }} | Vehicle: ${dc.vehicleNo.ifBlank { "-" }} | LR: ${dc.lrNo.ifBlank { "-" }}\nE-Way Bill: ${meta.ewayBillNo.ifBlank { "-" }}"
+                                                        ShareAndLabelService.shareViaWhatsApp(context, matchedCust?.mobile.orEmpty(), msg)
+                                                    }
+                                                )
+                                            )
+                                            add(
+                                                ErpRowAction(
+                                                    id = "dc_email_${dc.id}",
+                                                    label = "Email",
+                                                    onClick = {
+                                                        val body = "Dear ${dc.customerName},\n\nYour shipment under Delivery Challan ${dc.dispatchNo} dated ${dc.dispatchDate} has been dispatched.\nSO No: ${dc.soNo.ifBlank { "-" }}\nTotal Qty: ${ErpFormatters.qty(dc.totalQty)} (${dc.boxCount} Boxes)\nTransport / Vehicle / LR: ${dc.transportName.ifBlank { "-" }} / ${dc.vehicleNo.ifBlank { "-" }} / ${dc.lrNo.ifBlank { "-" }}\nE-Way Bill: ${meta.ewayBillNo.ifBlank { "-" }}\n\nRegards,\nGhanshyam Valves Private Limited"
+                                                        ShareAndLabelService.shareViaEmail(context, matchedCust?.email.orEmpty(), "Dispatch Advice ${dc.dispatchNo} - GVPL", body)
+                                                    }
+                                                )
+                                            )
+                                            if (canModify && !dcLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "dc_edit_${dc.id}",
+                                                        label = "Edit Challan",
+                                                        icon = GvplIcons.EditPen,
+                                                        tone = RowActionTone.WARNING,
+                                                        iconOnlyInline = true,
+                                                        onClick = { editingChallan = dc; showChallanDialog = true }
+                                                    )
+                                                )
+                                            }
+                                            if (canModify && dc.status != "PACKING") {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "dc_reverse_${dc.id}",
+                                                        label = "Reverse Stage",
+                                                        icon = GvplIcons.RotateBack,
+                                                        group = RowActionGroup.REVERSE,
+                                                        iconOnlyInline = true,
+                                                        onClick = { viewModel.reverseWorkflowRecord("dispatches", dc.id, dc.dispatchNo) }
+                                                    )
+                                                )
+                                            }
+                                            if (canDelete && !dcLocked) {
+                                                add(
+                                                    ErpRowAction(
+                                                        id = "dc_del_${dc.id}",
+                                                        label = "Delete Challan",
+                                                        icon = GvplIcons.TrashDelete,
+                                                        group = RowActionGroup.DELETE,
+                                                        iconOnlyInline = true,
+                                                        onClick = { viewModel.deleteDispatchWithReversal(dc) }
+                                                    )
+                                                )
                                             }
                                         }
-                                        if (canDelete && !dcLocked) {
-                                            IconButton(onClick = { viewModel.deleteDispatchWithReversal(dc) }) {
-                                                Icon(GvplIcons.TrashDelete, contentDescription = "Delete challan", tint = t.dangerInk)
-                                            }
-                                        }
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -1478,6 +1769,11 @@ fun SalesSuiteScreen(viewModel: ErpViewModel) {
             }
         )
     }
+
+    com.example.ui.components.SalesOrder360Dialog(
+        dossier = cockpitDossier,
+        onDismiss = { cockpitDossier = null }
+    )
 }
 
 @Composable

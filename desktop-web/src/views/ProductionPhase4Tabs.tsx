@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Calendar, Edit2, Plus, RotateCcw, Trash2, Wrench } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
+import { AdaptiveRowActions, Field, InlineFormError, Modal, SaveActionButton, SelectField, StatusBadge } from '../components/UiPrimitives';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { fmtInr, todayDisplayDate } from '../lib/phase4Engines';
 import { GVPL_STAGE_ORDER } from '../data/productionCatalog';
@@ -338,45 +338,49 @@ export const ProductionToolingAndDiesTab: React.FC = () => {
                   <td className="px-3 py-2 text-center">
                     <StatusBadge label={a.status} />
                   </td>
-                  <td className="px-3 py-2 text-right space-x-1">
-                    {prodRbac.canWriteProduction && !isTool && (
-                      <button
-                        type="button"
-                        onClick={() => void addShots(a, 100)}
-                        className="px-2 py-1 rounded text-[11px] font-semibold bg-[var(--gvpl-accent)] text-white"
-                      >
-                        +100 Shots
-                      </button>
-                    )}
-                    {prodRbac.canModifyProduction && !isTool && a.status !== 'ACTIVE' && (
-                      <button
-                        type="button"
-                        onClick={() => void resetShots(a)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white"
-                      >
-                        <RotateCcw className="w-3 h-3" /> Reset
-                      </button>
-                    )}
-                    {prodRbac.canModifyProduction && (
-                      <button
-                        type="button"
-                        onClick={() => openModal(a)}
-                        className="p-1.5 rounded bg-amber-500/15 text-amber-600"
-                        title="Edit"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    {prodRbac.canDeleteProduction && (
-                      <button
-                        type="button"
-                        onClick={() => void deleteRecord(FIRESTORE_COLLECTIONS.TOOLING_ASSETS, a.id, 'Tooling', a.assetCode)}
-                        className="p-1.5 rounded bg-rose-500/15 text-rose-600"
-                        title="Delete"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                  <td className="px-3 py-2 text-right">
+                    <AdaptiveRowActions
+                      align="right"
+                      actions={[
+                        {
+                          id: 'tool-shots',
+                          label: '+100 Shots',
+                          tone: 'primary',
+                          inlineClassName: 'px-2 py-1 rounded text-[11px] font-semibold bg-[var(--gvpl-accent)] text-white',
+                          hidden: !(prodRbac.canWriteProduction && !isTool),
+                          onClick: () => void addShots(a, 100),
+                        },
+                        {
+                          id: 'tool-reset',
+                          label: 'Reset Counter',
+                          shortLabel: 'Reset',
+                          icon: <RotateCcw className="w-3 h-3" />,
+                          tone: 'success',
+                          inlineClassName: 'inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-600 text-white',
+                          hidden: !(prodRbac.canModifyProduction && !isTool && a.status !== 'ACTIVE'),
+                          onClick: () => void resetShots(a),
+                        },
+                        {
+                          id: 'tool-edit',
+                          label: 'Edit Tooling',
+                          icon: <Edit2 className="w-3.5 h-3.5" />,
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded bg-amber-500/15 text-amber-600',
+                          hidden: !prodRbac.canModifyProduction,
+                          onClick: () => openModal(a),
+                        },
+                        {
+                          id: 'tool-del',
+                          label: 'Delete Tooling',
+                          icon: <Trash2 className="w-3.5 h-3.5" />,
+                          group: 'delete',
+                          iconOnlyInline: true,
+                          inlineClassName: 'p-1.5 rounded bg-rose-500/15 text-rose-600',
+                          hidden: !prodRbac.canDeleteProduction,
+                          onClick: () => void deleteRecord(FIRESTORE_COLLECTIONS.TOOLING_ASSETS, a.id, 'Tooling', a.assetCode),
+                        },
+                      ]}
+                    />
                   </td>
                 </tr>
               );
