@@ -315,7 +315,79 @@ object AppSettingsEngine {
         return backgroundedDurationMs >= clampedMinutes * 60_000L
     }
 
-    fun isValidPinDigits(pin: String): Boolean = pin.length == 4 && pin.all { it.isDigit() }
+    fun isValidPinDigits(pin: String): Boolean = pin.length in 4..6 && pin.all { it.isDigit() }
+
+    private val WEAK_PIN_SET: Set<String> = setOf(
+        "0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999",
+        "1234", "4321", "1212", "2121", "1122", "2211", "2580", "0852", "1004", "2000",
+        "00000", "11111", "12345", "54321",
+        "000000", "111111", "222222", "333333", "444444", "555555", "666666", "777777",
+        "888888", "999999", "123456", "654321", "121212", "112233", "123123"
+    )
+
+    fun isWeakPin(pin: String): Boolean {
+        val clean = pin.trim()
+        if (!isValidPinDigits(clean)) return true
+        if (clean in WEAK_PIN_SET) return true
+        if (clean.all { it == clean[0] }) return true
+        var asc = true
+        var desc = true
+        for (i in 1 until clean.length) {
+            val diff = clean[i] - clean[i - 1]
+            if (diff != 1) asc = false
+            if (diff != -1) desc = false
+        }
+        return asc || desc
+    }
+
+    fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) {
+            diff = diff or (a[i].code xor b[i].code)
+        }
+        return diff == 0
+    }
+
+    const val PIN_LOCKOUT_FREE_ATTEMPTS = 5
+    const val PIN_PBKDF2_ITERATIONS = 120_000
+
+    data class PinLockoutState(
+        val failedAttempts: Int = 0,
+        val lockoutUntilMs: Long = 0L
+    )
+
+    fun computePinLockoutCooldownMs(failedAttempts: Int): Long {
+        if (failedAttempts < PIN_LOCKOUT_FREE_ATTEMPTS) return 0L
+        val over = failedAttempts - PIN_LOCKOUT_FREE_ATTEMPTS
+        val schedule = longArrayOf(30_000L, 60_000L, 120_000L, 300_000L, 600_000L)
+        return schedule[over.coerceIn(0, schedule.lastIndex)]
+    }
+
+    fun recordPinFailure(prev: PinLockoutState, nowMs: Long): PinLockoutState {
+        val nextAttempts = prev.failedAttempts.coerceAtLeast(0) + 1
+        val cooldown = computePinLockoutCooldownMs(nextAttempts)
+        return PinLockoutState(
+            failedAttempts = nextAttempts,
+            lockoutUntilMs = if (cooldown > 0L) nowMs + cooldown else 0L
+        )
+    }
+
+    fun recordPinSuccess(): PinLockoutState = PinLockoutState(0, 0L)
+
+    fun getPinLockoutRemainingMs(state: PinLockoutState, nowMs: Long): Long =
+        (state.lockoutUntilMs - nowMs).coerceAtLeast(0L)
+
+    fun formatLockoutRemaining(remainingMs: Long): String {
+        val totalSec = ((remainingMs + 999L) / 1000L).coerceAtLeast(0L)
+        return if (totalSec >= 60L) {
+            val mins = totalSec / 60L
+            val secs = totalSec % 60L
+            if (secs > 0L) "${mins}m ${secs}s" else "${mins}m"
+        } else {
+            "${totalSec}s"
+        }
+    }
 
     fun formatBytes(bytes: Long): String {
         if (bytes <= 0L) return "0 KB"

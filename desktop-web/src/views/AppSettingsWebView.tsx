@@ -44,9 +44,10 @@ import {
   DEFAULT_GITHUB_REPO,
   formatCurrencySetting,
   formatExportFilename,
-  hashPinWeb,
+  hashPinHardenedWeb,
   isQuietHoursActive,
   isValidPinDigits,
+  isWeakPin,
   parseBackupPreview,
   QUIET_HOUR_PRESETS,
   validateGithubRepo,
@@ -272,20 +273,24 @@ export const AppSettingsWebView: React.FC<{
   const handleSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isValidPinDigits(newPin)) {
-      setPinError('PIN must be exactly 4 digits.');
+      setPinError('PIN must be 4 to 6 numeric digits.');
+      return;
+    }
+    if (isWeakPin(newPin)) {
+      setPinError('PIN is too predictable (avoid 1234, 0000, repeated, or sequential digits).');
       return;
     }
     if (newPin !== confirmPin) {
       setPinError('Confirmation PIN does not match.');
       return;
     }
-    const hashed = await hashPinWeb(newPin);
+    const hashed = await hashPinHardenedWeb(newPin);
     updateWebAppSettings({ pinLockEnabled: true, pinHash: hashed });
     setPinModalOpen(false);
     setNewPin('');
     setConfirmPin('');
     setPinError(null);
-    notify('4-Digit App Lock PIN enabled.', 'success');
+    notify(`${newPin.length}-Digit App Lock PIN enabled with PBKDF2-SHA256 protection.`, 'success');
   };
 
   const doExportBackup = () => {
@@ -753,8 +758,14 @@ export const AppSettingsWebView: React.FC<{
           </div>
 
           <ToggleRow
-            title="Enable 4-Digit App Lock PIN"
-            subtitle={webAppSettings.pinHash ? 'PIN is configured and salted with SHA-256' : 'Set a 4-digit PIN before enabling'}
+            title="Enable Hardened App Lock PIN (4–6 Digits)"
+            subtitle={
+              webAppSettings.pinHash
+                ? webAppSettings.pinHash.startsWith('v3_pbkdf2:')
+                  ? 'PIN is protected with salted PBKDF2-SHA256 + brute-force lockout + Google re-auth'
+                  : 'Legacy SHA-256 PIN active — Change PIN anytime to upgrade to PBKDF2-SHA256'
+                : 'Set a 4 to 6 digit non-trivial PIN before enabling'
+            }
             checked={webAppSettings.pinLockEnabled}
             onChange={(enable) => {
               if (enable && !webAppSettings.pinHash) {
@@ -799,7 +810,7 @@ export const AppSettingsWebView: React.FC<{
               }}
               className="min-h-[40px] px-4 rounded-md border border-[var(--gvpl-accent)] text-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] text-xs font-semibold"
             >
-              {webAppSettings.pinHash ? 'Change PIN' : 'Set 4-Digit PIN'}
+              {webAppSettings.pinHash ? 'Change PIN' : 'Set Security PIN'}
             </button>
             {webAppSettings.pinLockEnabled && webAppSettings.pinHash && (
               <button
@@ -1407,34 +1418,37 @@ export const AppSettingsWebView: React.FC<{
         </div>
       )}
 
-      {/* Set / Change 4-Digit PIN Modal */}
+      {/* Set / Change Hardened 4-6 Digit PIN Modal */}
       <Modal
         open={pinModalOpen}
         onClose={() => setPinModalOpen(false)}
-        title="Set 4-Digit Security PIN"
+        title="Set Security PIN (4–6 Digits)"
         maxWidthClass="max-w-sm"
       >
         <form onSubmit={(e) => void handleSavePin(e)} className="space-y-3">
           <Field
-            label="New 4-Digit PIN"
+            label="New Security PIN (4 to 6 digits)"
             value={newPin}
             onChange={(v) => {
-              setNewPin(v.replace(/\D/g, '').slice(0, 4));
+              setNewPin(v.replace(/\D/g, '').slice(0, 6));
               setPinError(null);
             }}
             type="password"
-            placeholder="e.g. 2486"
+            placeholder="e.g. 294716"
           />
           <Field
-            label="Confirm 4-Digit PIN"
+            label="Confirm Security PIN"
             value={confirmPin}
             onChange={(v) => {
-              setConfirmPin(v.replace(/\D/g, '').slice(0, 4));
+              setConfirmPin(v.replace(/\D/g, '').slice(0, 6));
               setPinError(null);
             }}
             type="password"
-            placeholder="Re-enter 4 digits"
+            placeholder="Re-enter 4 to 6 digits"
           />
+          <p className="text-[11px] text-[var(--gvpl-text-meta)]">
+            Stored with salted PBKDF2-SHA256 (120,000 rounds). Repeated or sequential PINs like 1234 or 0000 are blocked.
+          </p>
           {pinError && <div className="text-xs font-medium text-rose-600 dark:text-rose-400">{pinError}</div>}
           <div className="flex justify-end gap-2 pt-2">
             <button

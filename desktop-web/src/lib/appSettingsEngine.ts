@@ -259,7 +259,118 @@ export function shouldAutoLockOnResume(
 }
 
 export function isValidPinDigits(pin: string): boolean {
-  return /^\d{4}$/.test(pin);
+  return /^\d{4,6}$/.test(pin);
+}
+
+const WEAK_PIN_SET: ReadonlySet<string> = new Set([
+  '0000', '1111', '2222', '3333', '4444', '5555', '6666', '7777', '8888', '9999',
+  '1234', '4321', '1212', '2121', '1122', '2211', '2580', '0852', '1004', '2000',
+  '00000', '11111', '12345', '54321',
+  '000000', '111111', '222222', '333333', '444444', '555555', '666666', '777777',
+  '888888', '999999', '123456', '654321', '121212', '112233', '123123',
+]);
+
+export function isWeakPin(pin: string): boolean {
+  const clean = (pin || '').trim();
+  if (!isValidPinDigits(clean)) return true;
+  if (WEAK_PIN_SET.has(clean)) return true;
+  // All identical digits
+  if (/^(\d)\1+$/.test(clean)) return true;
+  // Strictly ascending or descending by 1
+  let asc = true;
+  let desc = true;
+  for (let i = 1; i < clean.length; i += 1) {
+    const diff = clean.charCodeAt(i) - clean.charCodeAt(i - 1);
+    if (diff !== 1) asc = false;
+    if (diff !== -1) desc = false;
+  }
+  return asc || desc;
+}
+
+export function constantTimeEquals(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export const PIN_LOCKOUT_FREE_ATTEMPTS = 5;
+export const PIN_LOCKOUT_STORAGE_KEY = 'gvpl_pin_lockout_v1';
+export const PIN_PBKDF2_ITERATIONS = 120_000;
+
+export interface PinLockoutState {
+  failedAttempts: number;
+  lockoutUntilMs: number;
+}
+
+export const EMPTY_PIN_LOCKOUT: PinLockoutState = {
+  failedAttempts: 0,
+  lockoutUntilMs: 0,
+};
+
+export function computePinLockoutCooldownMs(failedAttempts: number): number {
+  if (failedAttempts < PIN_LOCKOUT_FREE_ATTEMPTS) return 0;
+  const over = failedAttempts - PIN_LOCKOUT_FREE_ATTEMPTS;
+  const schedule = [30_000, 60_000, 120_000, 300_000, 600_000];
+  return schedule[Math.min(over, schedule.length - 1)];
+}
+
+export function recordPinFailure(prev: PinLockoutState, nowMs: number = Date.now()): PinLockoutState {
+  const nextAttempts = Math.max(0, prev.failedAttempts) + 1;
+  const cooldownMs = computePinLockoutCooldownMs(nextAttempts);
+  return {
+    failedAttempts: nextAttempts,
+    lockoutUntilMs: cooldownMs > 0 ? nowMs + cooldownMs : 0,
+  };
+}
+
+export function recordPinSuccess(): PinLockoutState {
+  return { failedAttempts: 0, lockoutUntilMs: 0 };
+}
+
+export function getPinLockoutRemainingMs(state: PinLockoutState, nowMs: number = Date.now()): number {
+  if (state.lockoutUntilMs <= nowMs) return 0;
+  return state.lockoutUntilMs - nowMs;
+}
+
+export function formatLockoutRemaining(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  if (totalSec >= 60) {
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  return `${totalSec}s`;
+}
+
+export function loadPinLockoutState(): PinLockoutState {
+  if (typeof window === 'undefined') return EMPTY_PIN_LOCKOUT;
+  try {
+    const raw = window.localStorage.getItem(PIN_LOCKOUT_STORAGE_KEY);
+    if (!raw) return EMPTY_PIN_LOCKOUT;
+    const p = JSON.parse(raw) as Partial<PinLockoutState>;
+    return {
+      failedAttempts: typeof p.failedAttempts === 'number' && Number.isFinite(p.failedAttempts) ? Math.max(0, Math.floor(p.failedAttempts)) : 0,
+      lockoutUntilMs: typeof p.lockoutUntilMs === 'number' && Number.isFinite(p.lockoutUntilMs) ? Math.max(0, p.lockoutUntilMs) : 0,
+    };
+  } catch {
+    return EMPTY_PIN_LOCKOUT;
+  }
+}
+
+export function savePinLockoutState(state: PinLockoutState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (state.failedAttempts === 0 && state.lockoutUntilMs === 0) {
+      window.localStorage.removeItem(PIN_LOCKOUT_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(PIN_LOCKOUT_STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export function normalizeSha1(raw: string): string {
@@ -276,15 +387,28 @@ export function verifyChecksum(expectedSha1: string, actualSha1: string): Checks
   return exp === act ? 'MATCH' : 'MISMATCH';
 }
 
-/** Deterministic salted SHA-256 hash using Web Crypto when available. */
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+
+/** Deterministic salted SHA-256 hash using Web Crypto when available (kept for legacy v2 parity). */
 export async function hashPinWeb(pin: string): Promise<string> {
   const payload = `gvpl_nexus_erp_pin_v2:${pin}`;
   if (typeof globalThis !== 'undefined' && globalThis.crypto?.subtle) {
     const encoded = new TextEncoder().encode(payload);
     const digest = await globalThis.crypto.subtle.digest('SHA-256', encoded.slice().buffer);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+    return bytesToHex(new Uint8Array(digest));
   }
   // Fallback deterministic FNV-style 64-hex expansion for non-WebCrypto test runtimes
   let h1 = 0x811c9dc5;
@@ -293,6 +417,62 @@ export async function hashPinWeb(pin: string): Promise<string> {
     h1 = Math.imul(h1, 0x01000193);
   }
   return (h1 >>> 0).toString(16).padStart(8, '0').repeat(8);
+}
+
+/** Hardened salted PBKDF2-HMAC-SHA256 PIN hash (`v3_pbkdf2:<saltHex>:<iterations>:<hashHex>`). */
+export async function hashPinHardenedWeb(
+  pin: string,
+  saltHexOverride?: string,
+  iterations: number = PIN_PBKDF2_ITERATIONS
+): Promise<string> {
+  const cleanPin = (pin || '').trim();
+  if (typeof globalThis === 'undefined' || !globalThis.crypto?.subtle) {
+    return hashPinWeb(cleanPin);
+  }
+  const safeIter = Math.max(10_000, Math.min(300_000, Math.floor(iterations)));
+  const saltBytes = saltHexOverride
+    ? hexToBytes(saltHexOverride)
+    : globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const saltCopy = new Uint8Array(saltBytes.byteLength);
+  saltCopy.set(saltBytes);
+  const keyMaterial = await globalThis.crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(cleanPin).slice().buffer,
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derived = await globalThis.crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltCopy.buffer, iterations: safeIter, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return `v3_pbkdf2:${bytesToHex(saltCopy)}:${safeIter}:${bytesToHex(new Uint8Array(derived))}`;
+}
+
+/** Verifies both new `v3_pbkdf2:...` hashes and legacy `v2` SHA-256 hashes in constant time. */
+export async function verifyPinHashWeb(pin: string, storedHash: string): Promise<boolean> {
+  const cleanPin = (pin || '').trim();
+  const expected = (storedHash || '').trim();
+  if (!cleanPin || !expected) return false;
+  if (expected.startsWith('v3_pbkdf2:')) {
+    const parts = expected.split(':');
+    if (parts.length !== 4) return false;
+    const saltHex = parts[1];
+    const iterRaw = parts[2];
+    const iter = Number.parseInt(iterRaw, 10);
+    if (!/^[0-9a-fA-F]{16,128}$/.test(saltHex) || saltHex.length % 2 !== 0) return false;
+    if (!/^\d+$/.test(iterRaw) || !Number.isFinite(iter) || iter < 10_000 || iter > 300_000) return false;
+    if (!/^[0-9a-fA-F]{64}$/.test(parts[3])) return false;
+    try {
+      const actual = await hashPinHardenedWeb(cleanPin, saltHex, iter);
+      return constantTimeEquals(actual, expected.toLowerCase().replace(/^v3_pbkdf2:/, 'v3_pbkdf2:'));
+    } catch {
+      return false;
+    }
+  }
+  const legacyActual = await hashPinWeb(cleanPin);
+  return constantTimeEquals(legacyActual, expected);
 }
 
 export function parseBackupPreview(rawJson: string): BackupPreview {

@@ -1546,23 +1546,27 @@ fun AppSettingsScreen(
         var confirmPin by remember { mutableStateOf("") }
         var pinErr by remember { mutableStateOf<String?>(null) }
         ErpFormDialog(
-            title = "Set 4-Digit Security PIN",
+            title = "Set Security PIN (4–6 Digits)",
             confirmLabel = "Save PIN",
             onDismiss = { showPinDialog = false },
             onConfirm = {
                 val p1 = newPin.filter { it.isDigit() }
                 val p2 = confirmPin.filter { it.isDigit() }
                 when {
-                    p1.length != 4 -> pinErr = "PIN must be exactly 4 digits."
+                    !AppSettingsEngine.isValidPinDigits(p1) -> pinErr = "PIN must be 4 to 6 numeric digits."
+                    AppSettingsEngine.isWeakPin(p1) -> pinErr = "PIN is too predictable (avoid 1234, 0000, repeated, or sequential digits)."
                     p1 != p2 -> pinErr = "Confirmation PIN does not match."
                     else -> {
+                        val hashed = AppSettingsRepository.hashPinHardened(p1)
                         onUpdateSettings {
                             it.copy(
                                 pinLockEnabled = true,
-                                pinHash = AppSettingsRepository.hashPin(p1)
+                                pinHash = hashed,
+                                pinFailedAttempts = 0,
+                                pinLockoutUntilMs = 0L
                             )
                         }
-                        viewModel.showMessage("4-Digit App Lock PIN enabled.")
+                        viewModel.showMessage("${p1.length}-Digit App Lock PIN enabled with PBKDF2-SHA256 protection.")
                         showPinDialog = false
                     }
                 }
@@ -1570,15 +1574,20 @@ fun AppSettingsScreen(
         ) {
             ErpTextField(
                 value = newPin,
-                onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) { newPin = it; pinErr = null } },
-                label = "New 4-Digit PIN",
-                placeholder = "e.g. 2486"
+                onValueChange = { if (it.length <= 6 && it.all { c -> c.isDigit() }) { newPin = it; pinErr = null } },
+                label = "New Security PIN (4 to 6 digits)",
+                placeholder = "e.g. 294716"
             )
             ErpTextField(
                 value = confirmPin,
-                onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) { confirmPin = it; pinErr = null } },
-                label = "Confirm 4-Digit PIN",
-                placeholder = "Re-enter 4 digits"
+                onValueChange = { if (it.length <= 6 && it.all { c -> c.isDigit() }) { confirmPin = it; pinErr = null } },
+                label = "Confirm Security PIN",
+                placeholder = "Re-enter 4 to 6 digits"
+            )
+            Text(
+                text = "Protected with salted PBKDF2-SHA256 (120,000 rounds) and brute-force lockout.",
+                style = MaterialTheme.typography.bodySmall,
+                color = t.textMeta
             )
             if (pinErr != null) {
                 Text(pinErr.orEmpty(), style = MaterialTheme.typography.bodySmall, color = t.dangerInk)
@@ -1610,6 +1619,11 @@ fun AppSettingsScreen(
             title = title,
             description = desc,
             expectedPinHash = settings.pinHash,
+            failedAttempts = settings.pinFailedAttempts,
+            lockoutUntilMs = settings.pinLockoutUntilMs,
+            onLockoutChanged = { tries, until ->
+                onUpdateSettings { it.copy(pinFailedAttempts = tries, pinLockoutUntilMs = until) }
+            },
             confirmLabel = "Verify",
             onDismiss = { pendingPinVerify = null },
             onVerified = {

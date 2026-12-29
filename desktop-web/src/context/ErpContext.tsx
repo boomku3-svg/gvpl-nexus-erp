@@ -227,6 +227,7 @@ import {
   getSavedGoogleDriveLink,
   getStoredGoogleDriveToken,
   initFirebaseHandles,
+  reauthenticateWithGooglePopup,
   resolveActiveFirebaseConfig,
   saveStoredFirebaseConfig,
   signInWithGooglePopup,
@@ -490,6 +491,7 @@ interface ErpContextValue {
   lockAppNow: () => void;
   unlockApp: () => void;
   verifyPinOrRun: (title: string, description: string, action: () => void) => void;
+  reauthenticateCurrentUser: () => Promise<{ ok: boolean; error?: string }>;
   pendingDeletes: PendingDeleteNotice[];
   undoPendingDelete: (token: string) => void;
   toasts: ToastMessage[];
@@ -3142,6 +3144,20 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDriveLink(null);
     notify('Signed out of GVPL Nexus ERP.', 'info');
   };
+
+  const reauthenticateCurrentUser = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!handles?.auth?.currentUser) {
+      return { ok: false, error: 'No active Google session found. Please sign in again.' };
+    }
+    try {
+      await reauthenticateWithGooglePopup(handles.auth);
+      notify('Google identity re-verified.', 'success');
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google re-authentication was cancelled or failed.';
+      return { ok: false, error: msg };
+    }
+  }, [handles, notify]);
 
   const connectGoogleDrive = async (forceConsent = false): Promise<GoogleDriveTokenSession> => {
     if (!handles?.auth) {
@@ -10114,6 +10130,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lockAppNow,
     unlockApp,
     verifyPinOrRun,
+    reauthenticateCurrentUser,
     pendingDeletes,
     undoPendingDelete,
     toasts: EMPTY_TOASTS,
@@ -10386,6 +10403,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPinVerifyState(null);
           if (act) act();
         }}
+        onReauthVerify={reauthenticateCurrentUser}
       />
     </ErpContext.Provider>
   );

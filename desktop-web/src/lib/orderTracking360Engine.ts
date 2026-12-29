@@ -10,6 +10,7 @@ import type {
 } from '../types/erp';
 import { effectiveDispatchType, parseSalesLines, type SalesLineItem } from './salesHelpers';
 import { makeSoLineKey, parseSerialListText } from './valveSerialCounterEngine';
+import { evaluateOrderArchiveStatus, type OrderArchiveEvaluation } from './phase2PerfCache';
 
 export interface OrderStageBreakdown {
   rmPct: number;        // 0..100 raw (weighted 15%)
@@ -63,6 +64,7 @@ export interface SalesOrder360Dossier {
   bottleneckLabel: string;
   bottleneckTone: 'danger' | 'warn' | 'info' | 'success';
   isFullyCompleted: boolean;
+  archiveStatus: OrderArchiveEvaluation;
   linkedRmIssues: StoreTxnRecord[];
   linkedPrcs: PrcRecord[];
   linkedChallans: OutsourceChallanRecord[];
@@ -448,6 +450,10 @@ export function buildSalesOrder360Dossier(params: {
   const isFullyCompleted =
     order.status === 'COMPLETED' ||
     (effectiveOrderQty > 0 && totalDispatchedQty >= effectiveOrderQty);
+  const archiveStatus = evaluateOrderArchiveStatus({
+    isFullyCompleted,
+    dispatchDates: linkedDispatches.map((d) => d.dispatchDate),
+  });
 
   return {
     order,
@@ -463,6 +469,7 @@ export function buildSalesOrder360Dossier(params: {
     bottleneckLabel: overallBottleneck.label,
     bottleneckTone: overallBottleneck.tone,
     isFullyCompleted,
+    archiveStatus,
     linkedRmIssues,
     linkedPrcs,
     linkedChallans,

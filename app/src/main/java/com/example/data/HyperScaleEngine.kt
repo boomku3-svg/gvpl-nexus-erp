@@ -10,11 +10,11 @@ import java.util.Date
 import java.util.Locale
 
 object HyperScaleLimits {
-    const val LIVE_WINDOW_LOGS = 250
+    const val LIVE_WINDOW_LOGS = 100
     const val LIVE_WINDOW_TXNS = 300
     const val LIVE_WINDOW_MASTERS = 1000
     const val LIVE_WINDOW_CONFIG = 1500
-    const val PAGE_SIZE = 200
+    const val PAGE_SIZE = 50
     const val CLOUD_SEARCH_LIMIT = 60
     const val MAX_IN_MEMORY_ROWS_PER_COLLECTION = 1200
     const val WORKER_EXPORT_CHUNK_SIZE = 400

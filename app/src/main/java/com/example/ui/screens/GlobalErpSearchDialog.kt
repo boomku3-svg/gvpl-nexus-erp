@@ -40,14 +40,29 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ErpDestination
+import com.example.data.LocaleAndStepHelpers
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.rememberDebouncedValue
 import com.example.ui.icons.GvplIcons
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.ErpViewModel
+
+private enum class TraceCategory(val label: String) {
+    ALL("All"),
+    SERIAL("Valve Serials"),
+    HEAT("Heat Nos"),
+    DC("Vendor DCs"),
+    MTC("MTC / IBR")
+}
 
 private data class GlobalSearchHit(
     val id: String,
@@ -57,7 +72,9 @@ private data class GlobalSearchHit(
     val subtitle: String,
     val status: String,
     val destination: ErpDestination,
-    val subSection: String? = null
+    val subSection: String? = null,
+    val category: TraceCategory = TraceCategory.ALL,
+    val score: Int = 20
 )
 
 @Composable
@@ -77,31 +94,139 @@ fun GlobalErpSearchDialog(
     val salesDocs by viewModel.salesDocs.collectAsStateWithLifecycle()
     val dispatches by viewModel.dispatches.collectAsStateWithLifecycle()
     val downtime by viewModel.machineDowntime.collectAsStateWithLifecycle()
+    val valveSerials by viewModel.valveSerials.collectAsStateWithLifecycle()
+    val ibrMtcs by viewModel.ibrMtcs.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
 
     var query by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(TraceCategory.ALL) }
+    val debouncedQuery by rememberDebouncedValue(query, 250L)
 
     val hits = remember(
-        query, items, parties, prcs, purchaseDocs, storeTxns, challans, qcRecords, salesDocs, dispatches, downtime, session
+        debouncedQuery, activeFilter, items, parties, prcs, purchaseDocs, storeTxns, challans,
+        qcRecords, salesDocs, dispatches, downtime, valveSerials, ibrMtcs, session
     ) {
-        val q = query.trim()
-        if (q.length < 2) return@remember emptyList()
+        val q = debouncedQuery.trim()
+        if (q.length < 2 && activeFilter == TraceCategory.ALL) return@remember emptyList()
         val results = mutableListOf<GlobalSearchHit>()
 
-        prcs.filter {
-            it.prcNo.contains(q, true) || it.productName.contains(q, true) ||
-                it.customerName.contains(q, true) || it.batchNo.contains(q, true) || it.heatNo.contains(q, true)
-        }.take(8).forEach { p ->
-            results += GlobalSearchHit(
-                id = "prc_${p.id}",
-                moduleLabel = "PRC Production",
-                code = p.prcNo,
-                title = p.productName,
-                subtitle = "${p.customerName} | Stage: ${p.currentStage}",
-                status = p.status,
-                destination = ErpDestination.PRODUCTION
-            )
+        if (activeFilter == TraceCategory.ALL || activeFilter == TraceCategory.SERIAL) {
+            valveSerials.mapNotNull { s ->
+                val sc = if (q.length < 2) 10 else LocaleAndStepHelpers.scoreTraceabilityMatch(
+                    q,
+                    listOf(s.serialNo, s.mtcNo, s.bodyHeatNo, s.bonnetHeatNo, s.trimHeatNo, s.soNo, s.prcNo, s.customerName)
+                )
+                if (sc > 0) s to sc else null
+            }.sortedByDescending { it.second }.take(8).forEach { (s, sc) ->
+                results += GlobalSearchHit(
+                    id = "serial_${s.id}",
+                    moduleLabel = "Valve Serial",
+                    code = s.serialNo,
+                    title = "${s.productName.ifBlank { s.valveType }} (${s.sizeRating.ifBlank { "-" }})",
+                    subtitle = "Heat: ${s.bodyHeatNo.ifBlank { "-" }} | SO: ${s.soNo.ifBlank { "-" }} | MTC: ${s.mtcNo.ifBlank { "-" }}",
+                    status = s.finalResult.ifBlank { s.hydroResult },
+                    destination = ErpDestination.QUALITY_NDT,
+                    category = TraceCategory.SERIAL,
+                    score = sc + 15
+                )
+            }
         }
+
+        if (activeFilter == TraceCategory.ALL || activeFilter == TraceCategory.HEAT) {
+            val heatCounts = linkedMapOf<String, MutableList<String>>()
+            fun addHeat(raw: String, source: String) {
+                val h = raw.trim()
+                if (h.isNotEmpty()) {
+                    heatCounts.getOrPut(h.uppercase()) { mutableListOf() }.add(source)
+                }
+            }
+            valveSerials.forEach { s ->
+                addHeat(s.bodyHeatNo, "Serial")
+                addHeat(s.bonnetHeatNo, "Serial")
+            }
+            prcs.forEach { addHeat(it.heatNo, "PRC") }
+            qcRecords.forEach { addHeat(it.heatNo, "QC") }
+            storeTxns.forEach { addHeat(it.heatBatchNo, "Store") }
+            ibrMtcs.forEach { addHeat(it.heatNo, "MTC") }
+
+            heatCounts.entries.mapNotNull { (heat, tags) ->
+                val sc = if (q.length < 2) 10 else LocaleAndStepHelpers.scoreTraceabilityMatch(q, listOf(heat))
+                if (sc > 0) Triple(heat, tags, sc) else null
+            }.sortedByDescending { it.third }.take(8).forEach { (heat, tags, sc) ->
+                val summary = tags.groupingBy { it }.eachCount().entries.joinToString(" | ") { "${it.value} ${it.key}" }
+                results += GlobalSearchHit(
+                    id = "heat_$heat",
+                    moduleLabel = "Heat No",
+                    code = heat,
+                    title = "Heat / Cast Trace: $heat",
+                    subtitle = summary,
+                    status = if (tags.contains("MTC")) "MTC LINKED" else "TRACE",
+                    destination = ErpDestination.QUALITY_NDT,
+                    category = TraceCategory.HEAT,
+                    score = sc + 12
+                )
+            }
+        }
+
+        if (activeFilter == TraceCategory.ALL || activeFilter == TraceCategory.DC) {
+            challans.mapNotNull { vc ->
+                val sc = if (q.length < 2) 10 else LocaleAndStepHelpers.scoreTraceabilityMatch(
+                    q,
+                    listOf(vc.challanNo, vc.vendorName, vc.prcNo, vc.processName)
+                )
+                if (sc > 0) vc to sc else null
+            }.sortedByDescending { it.second }.take(8).forEach { (vc, sc) ->
+                results += GlobalSearchHit(
+                    id = "dc_${vc.id}",
+                    moduleLabel = "Vendor DC",
+                    code = vc.challanNo,
+                    title = "${vc.vendorName} (${vc.processName})",
+                    subtitle = "PRC: ${vc.prcNo.ifBlank { "-" }} | Pending: ${vc.pendingQty} / ${vc.challanQty}",
+                    status = vc.status,
+                    destination = ErpDestination.OUTSOURCE,
+                    category = TraceCategory.DC,
+                    score = sc + 10
+                )
+            }
+        }
+
+        if (activeFilter == TraceCategory.ALL || activeFilter == TraceCategory.MTC) {
+            ibrMtcs.mapNotNull { m ->
+                val sc = if (q.length < 2) 10 else LocaleAndStepHelpers.scoreTraceabilityMatch(
+                    q,
+                    listOf(m.no, m.heatNo, m.material, m.invoiceNo, m.custodyLocation)
+                )
+                if (sc > 0) m to sc else null
+            }.sortedByDescending { it.second }.take(8).forEach { (m, sc) ->
+                results += GlobalSearchHit(
+                    id = "mtc_${m.id}",
+                    moduleLabel = "MTC / IBR",
+                    code = m.no,
+                    title = "Heat ${m.heatNo.ifBlank { "-" }} — ${m.material.ifBlank { "EN 10204 3.1" }}",
+                    subtitle = "Used: ${m.used}/${m.qty} | ${m.custodyLocation.ifBlank { "Vault" }}",
+                    status = if (m.qty > 0 && m.used >= m.qty) "EXHAUSTED" else "AVAILABLE",
+                    destination = ErpDestination.QUALITY_NDT,
+                    category = TraceCategory.MTC,
+                    score = sc + 11
+                )
+            }
+        }
+
+        if (activeFilter == TraceCategory.ALL && q.length >= 2) {
+            prcs.filter {
+                it.prcNo.contains(q, true) || it.productName.contains(q, true) ||
+                    it.customerName.contains(q, true) || it.batchNo.contains(q, true) || it.heatNo.contains(q, true)
+            }.take(8).forEach { p ->
+                results += GlobalSearchHit(
+                    id = "prc_${p.id}",
+                    moduleLabel = "PRC Production",
+                    code = p.prcNo,
+                    title = p.productName,
+                    subtitle = "${p.customerName} | Stage: ${p.currentStage}",
+                    status = p.status,
+                    destination = ErpDestination.PRODUCTION
+                )
+            }
 
         items.filter {
             it.itemCode.contains(q, true) || it.itemName.contains(q, true) ||
@@ -284,9 +409,10 @@ fun GlobalErpSearchDialog(
                     subSection = rpt.key
                 )
             }
+            }
         }
 
-        results
+        results.sortedByDescending { it.score }
     }
 
     Dialog(
@@ -369,7 +495,31 @@ fun GlobalErpSearchDialog(
                         )
                     }
                     HorizontalDivider(color = t.border)
-                    if (query.trim().length < 2) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TraceCategory.values().forEach { cat ->
+                            FilterChip(
+                                selected = activeFilter == cat,
+                                onClick = { activeFilter = cat },
+                                label = { Text(cat.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("global_search_chip_${cat.name.lowercase()}"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = t.accentPrimary.copy(alpha = 0.14f),
+                                    selectedLabelColor = t.accentPrimary
+                                )
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = t.border)
+                    if (debouncedQuery.trim().length < 2 && activeFilter == TraceCategory.ALL) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -378,12 +528,12 @@ fun GlobalErpSearchDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "Start typing at least 2 characters",
+                                text = "Start typing or pick a Traceability chip",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = t.textPrimary
                             )
                             Text(
-                                text = "Instantly scans ${salesDocs.size} sales docs, ${prcs.size} PRCs, ${items.size} items, ${parties.size} parties, ${qcRecords.size} QC reports & ${dispatches.size} dispatches.",
+                                text = "Scans ${valveSerials.size} serials, ${ibrMtcs.size} MTCs, ${challans.size} vendor DCs, ${salesDocs.size} sales docs, ${prcs.size} PRCs & ${items.size} items.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = t.textSecondary
                             )

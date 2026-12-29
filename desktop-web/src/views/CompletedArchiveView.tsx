@@ -12,6 +12,8 @@ import { buildAllSalesOrderDossiers, type SalesOrder360Dossier } from '../lib/or
 import { fmtInr } from '../lib/phase4Engines';
 import { SalesOrder360DossierBody, WeightedOrderProgressBar } from '../components/SalesOrder360Drawer';
 import { Field, KpiCard, StatusBadge } from '../components/UiPrimitives';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
+import { PHASE2_PERF_DEFAULTS } from '../lib/phase2PerfCache';
 
 function escapeHtml(raw: string): string {
   return String(raw || '')
@@ -117,6 +119,7 @@ export const CompletedArchiveView: React.FC = () => {
   } = useErp();
 
   const [onlyCompleted, setOnlyCompleted] = useState(true);
+  const [onlyArchived30d, setOnlyArchived30d] = useState(false);
   const [soQuery, setSoQuery] = useState('');
   const [customerQuery, setCustomerQuery] = useState('');
   const [serialQuery, setSerialQuery] = useState('');
@@ -126,7 +129,14 @@ export const CompletedArchiveView: React.FC = () => {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [visibleCount, setVisibleCount] = useState(25);
+  const [visibleCount, setVisibleCount] = useState<number>(PHASE2_PERF_DEFAULTS.TABLE_PAGE_SIZE);
+
+  const dSoQuery = useDebouncedValue(soQuery, PHASE2_PERF_DEFAULTS.SEARCH_DEBOUNCE_MS);
+  const dCustomerQuery = useDebouncedValue(customerQuery, PHASE2_PERF_DEFAULTS.SEARCH_DEBOUNCE_MS);
+  const dSerialQuery = useDebouncedValue(serialQuery, PHASE2_PERF_DEFAULTS.SEARCH_DEBOUNCE_MS);
+  const dHeatQuery = useDebouncedValue(heatQuery, PHASE2_PERF_DEFAULTS.SEARCH_DEBOUNCE_MS);
+  const dItemQuery = useDebouncedValue(itemQuery, PHASE2_PERF_DEFAULTS.SEARCH_DEBOUNCE_MS);
+  const dVendorQuery = useDebouncedValue(vendorQuery, PHASE2_PERF_DEFAULTS.SEARCH_DEBOUNCE_MS);
 
   const allDossiers = useMemo(
     () =>
@@ -155,14 +165,15 @@ export const CompletedArchiveView: React.FC = () => {
   );
 
   const filtered = useMemo(() => {
-    const qSo = soQuery.trim().toLowerCase();
-    const qCust = customerQuery.trim().toLowerCase();
-    const qSerial = serialQuery.trim().toLowerCase();
-    const qHeat = heatQuery.trim().toLowerCase();
-    const qItem = itemQuery.trim().toLowerCase();
-    const qVendor = vendorQuery.trim().toLowerCase();
+    const qSo = dSoQuery.trim().toLowerCase();
+    const qCust = dCustomerQuery.trim().toLowerCase();
+    const qSerial = dSerialQuery.trim().toLowerCase();
+    const qHeat = dHeatQuery.trim().toLowerCase();
+    const qItem = dItemQuery.trim().toLowerCase();
+    const qVendor = dVendorQuery.trim().toLowerCase();
     return allDossiers
       .filter((d) => {
+        if (onlyArchived30d && !d.archiveStatus.isArchived) return false;
         if (qSo && !String(d.order.docNo || '').toLowerCase().includes(qSo)) return false;
         if (qCust && !String(d.order.customerName || '').toLowerCase().includes(qCust)) return false;
         if (qSerial) {
@@ -180,7 +191,7 @@ export const CompletedArchiveView: React.FC = () => {
         return true;
       })
       .sort((a, b) => String(b.order.docDate || '').localeCompare(String(a.order.docDate || '')));
-  }, [allDossiers, soQuery, customerQuery, serialQuery, heatQuery, itemQuery, vendorQuery, dateFrom, dateTo]);
+  }, [allDossiers, onlyArchived30d, dSoQuery, dCustomerQuery, dSerialQuery, dHeatQuery, dItemQuery, dVendorQuery, dateFrom, dateTo]);
 
   const kpis = useMemo(() => {
     const count = filtered.length;
@@ -217,15 +228,30 @@ export const CompletedArchiveView: React.FC = () => {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--gvpl-text)] bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] rounded-lg px-3 py-2 cursor-pointer">
             <input
               type="checkbox"
               checked={onlyCompleted}
-              onChange={(e) => setOnlyCompleted(e.target.checked)}
+              onChange={(e) => {
+                setOnlyCompleted(e.target.checked);
+                if (!e.target.checked) setOnlyArchived30d(false);
+              }}
               data-testid="archive_completed_only_toggle"
             />
             <span>Completed Only</span>
+          </label>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--gvpl-text)] bg-[var(--gvpl-card)] border border-[var(--gvpl-border)] rounded-lg px-3 py-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyArchived30d}
+              onChange={(e) => {
+                setOnlyArchived30d(e.target.checked);
+                if (e.target.checked) setOnlyCompleted(true);
+              }}
+              data-testid="archive_30d_only_toggle"
+            />
+            <span>Archived (30d+ Post-Dispatch)</span>
           </label>
           <button
             type="button"
@@ -286,6 +312,15 @@ export const CompletedArchiveView: React.FC = () => {
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-sm font-bold text-[var(--gvpl-accent)]">{order.docNo}</span>
                       <StatusBadge label={dossier.isFullyCompleted ? 'COMPLETED' : order.status} />
+                      {dossier.archiveStatus.isArchived ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200">
+                          ARCHIVED ({dossier.archiveStatus.daysSinceLastDispatch}d post-dispatch)
+                        </span>
+                      ) : dossier.isFullyCompleted && dossier.archiveStatus.daysUntilArchive !== null ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200">
+                          Auto-archives in {dossier.archiveStatus.daysUntilArchive}d
+                        </span>
+                      ) : null}
                       <span className="text-[11px] font-mono text-[var(--gvpl-text-meta)]">{order.docDate}</span>
                     </div>
                     <div className="text-sm font-semibold text-[var(--gvpl-text)]">{order.customerName}</div>
@@ -350,14 +385,15 @@ export const CompletedArchiveView: React.FC = () => {
           {filtered.length > visibleCount && (
             <div className="flex items-center justify-center gap-3 pt-2">
               <span className="text-xs text-[var(--gvpl-text-sec)]">
-                Showing {visibleCount} of {filtered.length} archived order(s)
+                Showing {visibleCount} of {filtered.length} order(s)
               </span>
               <button
                 type="button"
-                onClick={() => setVisibleCount((prev) => prev + 25)}
+                data-testid="archive_load_more_btn"
+                onClick={() => setVisibleCount((prev) => prev + PHASE2_PERF_DEFAULTS.TABLE_PAGE_SIZE)}
                 className="px-4 py-2 rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-xs font-semibold text-[var(--gvpl-accent)] hover:border-[var(--gvpl-accent)]"
               >
-                Load 25 More
+                Load {PHASE2_PERF_DEFAULTS.TABLE_PAGE_SIZE} More
               </button>
             </div>
           )}

@@ -979,7 +979,7 @@ export const TeamChatView: React.FC = () => {
   const myUid = user?.uid || '';
   const isOversightMode = Boolean(oversightPair && isAdmin);
   const activeThreadKey = isOversightMode && oversightPair ? oversightPair.pairKey : threadKeyFor(channel, dmTarget?.uid);
-  const debouncedSearchQuery = useDebouncedValue(searchQuery, 280);
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 300);
 
   const visibleMessages = useMemo(
     () =>

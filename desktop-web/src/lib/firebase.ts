@@ -1,5 +1,5 @@
 import { initializeApp, getApps, deleteApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, type Auth, type User } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, reauthenticateWithPopup, signInWithPopup, signOut, type Auth, type User } from 'firebase/auth';
 import {
   clearIndexedDbPersistence,
   getFirestore,
@@ -360,3 +360,23 @@ export async function signOutFirebase(auth: Auth): Promise<void> {
   await signOut(auth);
 }
 
+/**
+ * Step-up Google re-authentication for sensitive Admin/Checker actions, PIN resets,
+ * or disabling App Lock. Confirms the re-authenticated account matches the active session UID.
+ */
+export async function reauthenticateWithGooglePopup(auth: Auth): Promise<{ ok: boolean; email: string }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('No active Google session found. Please sign in again.');
+  }
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({
+    prompt: 'select_account',
+    ...(currentUser.email ? { login_hint: currentUser.email } : {}),
+  });
+  const result = await reauthenticateWithPopup(currentUser, provider);
+  if (result.user.uid !== currentUser.uid) {
+    throw new Error('Re-authenticated Google account does not match the signed-in user.');
+  }
+  return { ok: true, email: result.user.email || currentUser.email || '' };
+}

@@ -1,13 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Calculator,
   Command,
   Compass,
+  FileCheck2,
+  Flame,
   Gauge,
   GraduationCap,
+  Link2,
   Search,
   Sparkles,
+  Tag,
+  Truck,
   Wrench,
   X,
 } from 'lucide-react';
@@ -19,13 +24,51 @@ import {
   calculateGstSplit,
   estimateSteelBarWeightKg,
 } from '../lib/aiLearningMemory';
+import {
+  buildDeepLinkQuery,
+  formatInrAmount,
+  scoreTraceabilityMatch,
+  type ErpDeepLinkTarget,
+} from '../lib/localeAndDeepLink';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 
-type PaletteTab = 'ALL' | 'MODULES' | 'COMMANDS' | 'RECORDS' | 'CALCULATORS';
+type PaletteTab =
+  | 'ALL'
+  | 'TRACEABILITY'
+  | 'MODULES'
+  | 'COMMANDS'
+  | 'RECORDS'
+  | 'CALCULATORS';
+
+type TraceFilter = 'ALL' | 'serial' | 'heat' | 'dc' | 'mtc';
+
+interface PaletteRecordHit {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  status?: string;
+  dest: ErpDestination;
+  kind?: ErpDeepLinkTarget['recordKind'];
+  code?: string;
+  score: number;
+}
 
 export interface AiCommandPaletteModalProps {
   open: boolean;
   onClose: () => void;
   onOpenTrainAi: () => void;
+}
+
+function updateDeepLinkUrl(target: ErpDeepLinkTarget): void {
+  try {
+    const qs = buildDeepLinkQuery(target);
+    if (qs && typeof window !== 'undefined' && window.history?.replaceState) {
+      window.history.replaceState(null, '', `${window.location.pathname}${qs}${window.location.hash}`);
+    }
+  } catch {
+    // ignore restricted history APIs
+  }
 }
 
 export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
@@ -43,12 +86,21 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
     prcOrders,
     purchaseDocs,
     salesDocs,
+    storeTxns,
+    outsourceChallans,
+    qcRecords,
+    valveSerials,
+    ibrMtcs,
     machineDowntime,
     canAccessModule,
   } = useErp();
 
   const [query, setQuery] = useState('');
+  const debouncedQuery = useDebouncedValue(query, 200);
   const [tab, setTab] = useState<PaletteTab>('ALL');
+  const [traceFilter, setTraceFilter] = useState<TraceFilter>('ALL');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Offline Calculators state
   const [valveClass, setValveClass] = useState<150 | 300 | 600 | 800 | 1500>(150);
@@ -80,15 +132,19 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
     [barShape, barOdMm, barLenMm, barWallMm]
   );
 
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [debouncedQuery, tab, traceFilter, open]);
+
   const navMatches = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     return NAV_ITEMS.filter((n) => canAccessModule(n.id))
       .filter((n) => !q || n.title.toLowerCase().includes(q) || n.group.toLowerCase().includes(q))
       .slice(0, 8);
-  }, [query, canAccessModule]);
+  }, [debouncedQuery, canAccessModule]);
 
   const commandMatches = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     return AI_POWER_COMMANDS.filter(
       (c) =>
         !q ||
@@ -97,56 +153,380 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
         c.category.toLowerCase().includes(q) ||
         c.description.toLowerCase().includes(q)
     ).slice(0, 10);
-  }, [query]);
+  }, [debouncedQuery]);
 
-  const recordMatches = useMemo(() => {
-    const q = query.trim().toLowerCase();
+  // Indexed Heat Numbers aggregated across live records (zero extra Firestore reads).
+  const heatIndex = useMemo(() => {
+    const map = new Map<
+      string,
+      { heat: string; material: string; prcCount: number; qcCount: number; storeCount: number; serialCount: number; mtcCount: number; sampleDest: ErpDestination }
+    >();
+    const touch = (rawHeat: string, material: string, dest: ErpDestination) => {
+      const clean = rawHeat.trim();
+      if (!clean) return null;
+      const key = clean.toUpperCase();
+      let entry = map.get(key);
+      if (!entry) {
+        entry = {
+          heat: clean,
+          material: material.trim(),
+          prcCount: 0,
+          qcCount: 0,
+          storeCount: 0,
+          serialCount: 0,
+          mtcCount: 0,
+          sampleDest: dest,
+        };
+        map.set(key, entry);
+      } else if (!entry.material && material.trim()) {
+        entry.material = material.trim();
+      }
+      return entry;
+    };
+    valveSerials.forEach((s) => {
+      [s.bodyHeatNo, s.bonnetHeatNo, s.trimHeatNo].forEach((h) => {
+        const e = touch(h || '', s.materialGrade || '', 'QUALITY_NDT');
+        if (e) e.serialCount += 1;
+      });
+    });
+    prcOrders.forEach((p) => {
+      const e = touch(p.heatNo || '', p.productName || '', 'PRODUCTION');
+      if (e) e.prcCount += 1;
+    });
+    qcRecords.forEach((r) => {
+      const e = touch(r.heatNo || '', r.productName || '', 'QUALITY_NDT');
+      if (e) e.qcCount += 1;
+    });
+    storeTxns.forEach((st) => {
+      const e = touch(st.heatBatchNo || '', st.itemName || '', 'STORE');
+      if (e) e.storeCount += 1;
+    });
+    ibrMtcs.forEach((m) => {
+      const e = touch(m.heatNo || '', m.material || '', 'QUALITY_NDT');
+      if (e) e.mtcCount += 1;
+    });
+    return Array.from(map.values());
+  }, [valveSerials, prcOrders, qcRecords, storeTxns, ibrMtcs]);
+
+  const traceabilityHits = useMemo<PaletteRecordHit[]>(() => {
+    const q = debouncedQuery.trim().toLowerCase();
+    const hits: PaletteRecordHit[] = [];
+
+    const want = (k: Exclude<TraceFilter, 'ALL'>) =>
+      traceFilter === 'ALL' || traceFilter === k;
+
+    if (want('serial')) {
+      valveSerials.forEach((s) => {
+        const sc = q
+          ? scoreTraceabilityMatch(q, [
+              s.serialNo,
+              s.mtcNo,
+              s.bodyHeatNo,
+              s.bonnetHeatNo,
+              s.trimHeatNo,
+              s.soNo,
+              s.prcNo,
+              s.customerName,
+              s.productName,
+            ])
+          : tab === 'TRACEABILITY'
+            ? 10
+            : 0;
+        if (sc > 0 && canAccessModule('QUALITY_NDT')) {
+          hits.push({
+            id: `serial_${s.id}`,
+            title: `${s.serialNo} — ${s.productName || s.valveType || 'Valve'}`,
+            subtitle: `Heat: ${s.bodyHeatNo || '-'} | SO: ${s.soNo || '-'} | PRC: ${s.prcNo || '-'} | MTC: ${s.mtcNo || '-'}`,
+            badge: 'VALVE SERIAL',
+            status: s.finalResult || s.hydroResult || 'PENDING',
+            dest: 'QUALITY_NDT',
+            kind: 'serial',
+            code: s.serialNo,
+            score: sc + 5,
+          });
+        }
+      });
+    }
+
+    if (want('heat')) {
+      heatIndex.forEach((h) => {
+        const sc = q
+          ? scoreTraceabilityMatch(q, [h.heat, h.material])
+          : tab === 'TRACEABILITY'
+            ? 8
+            : 0;
+        if (sc > 0 && canAccessModule(h.sampleDest)) {
+          const parts: string[] = [];
+          if (h.serialCount) parts.push(`${h.serialCount} serials`);
+          if (h.prcCount) parts.push(`${h.prcCount} PRCs`);
+          if (h.qcCount) parts.push(`${h.qcCount} QC`);
+          if (h.storeCount) parts.push(`${h.storeCount} store`);
+          if (h.mtcCount) parts.push(`${h.mtcCount} MTCs`);
+          hits.push({
+            id: `heat_${h.heat}`,
+            title: `Heat No. ${h.heat}`,
+            subtitle: `${h.material || 'Material Trace'} | ${parts.join(' / ') || 'Linked record'}`,
+            badge: 'HEAT NO',
+            status: h.mtcCount > 0 ? 'MTC LINKED' : 'TRACE',
+            dest: h.sampleDest,
+            kind: 'heat',
+            code: h.heat,
+            score: sc + 4,
+          });
+        }
+      });
+    }
+
+    if (want('dc')) {
+      outsourceChallans.forEach((dc) => {
+        const sc = q
+          ? scoreTraceabilityMatch(q, [
+              dc.challanNo,
+              dc.vendorName,
+              dc.prcNo,
+              dc.soNo || '',
+              dc.processName,
+              dc.materialGrade || '',
+              dc.allocatedSerials || '',
+            ])
+          : tab === 'TRACEABILITY'
+            ? 7
+            : 0;
+        if (sc > 0 && canAccessModule('OUTSOURCE')) {
+          hits.push({
+            id: `dc_${dc.id}`,
+            title: `${dc.challanNo} — ${dc.vendorName}`,
+            subtitle: `${dc.processName} | PRC: ${dc.prcNo || '-'} | Pending: ${dc.pendingQty} / ${dc.challanQty}`,
+            badge: 'VENDOR DC',
+            status: dc.status,
+            dest: 'OUTSOURCE',
+            kind: 'dc',
+            code: dc.challanNo,
+            score: sc + 3,
+          });
+        }
+      });
+    }
+
+    if (want('mtc')) {
+      ibrMtcs.forEach((m) => {
+        const sc = q
+          ? scoreTraceabilityMatch(q, [
+              m.no,
+              m.heatNo,
+              m.material,
+              m.invoiceNo,
+              m.custodyLocation,
+              m.clientLock,
+            ])
+          : tab === 'TRACEABILITY'
+            ? 7
+            : 0;
+        if (sc > 0 && canAccessModule('QUALITY_NDT')) {
+          hits.push({
+            id: `mtc_${m.id}`,
+            title: `${m.no} — Heat ${m.heatNo || '-'}`,
+            subtitle: `${m.material || 'EN 10204 3.1 / IBR'} | Used ${m.used}/${m.qty} | ${m.custodyLocation || 'In Vault'}`,
+            badge: 'MTC / IBR',
+            status: m.used >= m.qty && m.qty > 0 ? 'EXHAUSTED' : 'AVAILABLE',
+            dest: 'QUALITY_NDT',
+            kind: 'mtc',
+            code: m.no,
+            score: sc + 3,
+          });
+        }
+      });
+    }
+
+    return hits
+      .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
+      .slice(0, tab === 'TRACEABILITY' ? 24 : 10);
+  }, [
+    debouncedQuery,
+    tab,
+    traceFilter,
+    valveSerials,
+    heatIndex,
+    outsourceChallans,
+    ibrMtcs,
+    canAccessModule,
+  ]);
+
+  const recordMatches = useMemo<PaletteRecordHit[]>(() => {
+    const q = debouncedQuery.trim().toLowerCase();
     if (!q) return [];
-    const hits: Array<{ title: string; subtitle: string; dest: ErpDestination }> = [];
+    const hits: PaletteRecordHit[] = [];
     items
       .filter((i) => i.itemName.toLowerCase().includes(q) || i.itemCode.toLowerCase().includes(q))
       .slice(0, 4)
       .forEach((i) =>
-        hits.push({ title: i.itemName, subtitle: `${i.itemType} • Stock: ${i.stockQty} ${i.uom}`, dest: 'ITEM_MASTER' })
+        hits.push({
+          id: `item_${i.id}`,
+          title: i.itemName,
+          subtitle: `${i.itemType} | Stock: ${i.stockQty} ${i.uom}`,
+          badge: 'ITEM',
+          dest: 'ITEM_MASTER',
+          kind: 'item',
+          code: i.itemCode,
+          score: 40,
+        })
       );
     parties
       .filter((p) => p.companyName.toLowerCase().includes(q) || p.partyCode.toLowerCase().includes(q))
       .slice(0, 4)
       .forEach((p) =>
-        hits.push({ title: p.companyName, subtitle: `${p.partyType} • ${p.city || p.state || 'India'}`, dest: 'ACCOUNT_MASTER' })
+        hits.push({
+          id: `party_${p.id}`,
+          title: p.companyName,
+          subtitle: `${p.partyType} | ${p.city || p.state || 'India'}`,
+          badge: 'PARTY',
+          dest: 'ACCOUNT_MASTER',
+          kind: 'party',
+          code: p.partyCode,
+          score: 38,
+        })
       );
     prcOrders
-      .filter((p) => p.prcNo.toLowerCase().includes(q) || p.productName.toLowerCase().includes(q))
+      .filter((p) => p.prcNo.toLowerCase().includes(q) || p.productName.toLowerCase().includes(q) || (p.heatNo || '').toLowerCase().includes(q))
       .slice(0, 4)
       .forEach((p) =>
-        hits.push({ title: `${p.prcNo} — ${p.productName}`, subtitle: `Stage: ${p.currentStage} • Qty ${p.qty}`, dest: 'PRODUCTION' })
+        hits.push({
+          id: `prc_${p.id}`,
+          title: `${p.prcNo} — ${p.productName}`,
+          subtitle: `Stage: ${p.currentStage} | Qty ${p.qty} | Heat: ${p.heatNo || '-'}`,
+          badge: 'PRC',
+          status: p.status,
+          dest: 'PRODUCTION',
+          kind: 'prc',
+          code: p.prcNo,
+          score: 45,
+        })
       );
     purchaseDocs
       .filter((p) => p.docNo.toLowerCase().includes(q) || p.partyName.toLowerCase().includes(q))
       .slice(0, 4)
       .forEach((p) =>
-        hits.push({ title: `${p.docNo} — ${p.partyName || p.itemName}`, subtitle: `${p.docType} • ${p.status}`, dest: 'PURCHASE' })
+        hits.push({
+          id: `po_${p.id}`,
+          title: `${p.docNo} — ${p.partyName || p.itemName}`,
+          subtitle: `${p.docType} | ${p.status}`,
+          badge: p.docType,
+          status: p.status,
+          dest: 'PURCHASE',
+          code: p.docNo,
+          score: 35,
+        })
       );
     salesDocs
       .filter((s) => s.docNo.toLowerCase().includes(q) || s.customerName.toLowerCase().includes(q))
       .slice(0, 4)
       .forEach((s) =>
-        hits.push({ title: `${s.docNo} — ${s.customerName}`, subtitle: `${s.docType} • ${s.status}`, dest: 'SALES' })
+        hits.push({
+          id: `so_${s.id}`,
+          title: `${s.docNo} — ${s.customerName}`,
+          subtitle: `${s.docType} | ${formatInrAmount(s.netAmount || 0, false)} | ${s.status}`,
+          badge: s.docType,
+          status: s.status,
+          dest: 'SALES',
+          kind: 'order',
+          code: s.docNo,
+          score: 46,
+        })
       );
     machineDowntime
       .filter((m) => m.machineName.toLowerCase().includes(q) || (m.logNo || '').toLowerCase().includes(q))
       .slice(0, 3)
       .forEach((m) =>
-        hits.push({ title: `${m.logNo || 'MNT'} — ${m.machineName}`, subtitle: `${m.status} • ${m.activityName || m.category}`, dest: 'MAINTENANCE' })
+        hits.push({
+          id: `mnt_${m.id}`,
+          title: `${m.logNo || 'MNT'} — ${m.machineName}`,
+          subtitle: `${m.status} | ${m.activityName || m.category}`,
+          badge: 'MAINT',
+          status: m.status,
+          dest: 'MAINTENANCE',
+          code: m.logNo,
+          score: 30,
+        })
       );
     return hits.slice(0, 12);
-  }, [query, items, parties, prcOrders, purchaseDocs, salesDocs, machineDowntime]);
+  }, [debouncedQuery, items, parties, prcOrders, purchaseDocs, salesDocs, machineDowntime]);
+
+  const combinedInteractiveHits = useMemo(() => {
+    if (tab === 'TRACEABILITY') return traceabilityHits;
+    if (tab === 'RECORDS') return [...traceabilityHits, ...recordMatches].slice(0, 20);
+    if (tab === 'ALL') return [...traceabilityHits, ...recordMatches].slice(0, 18);
+    return [];
+  }, [tab, traceabilityHits, recordMatches]);
+
+  const openHit = (hit: PaletteRecordHit) => {
+    updateDeepLinkUrl({
+      module: hit.dest,
+      recordCode: hit.code,
+      recordKind: hit.kind,
+    });
+    setDestination(hit.dest);
+    onClose();
+  };
+
+  const copyDeepLink = (e: React.MouseEvent, hit: PaletteRecordHit) => {
+    e.stopPropagation();
+    const qs = buildDeepLinkQuery({
+      module: hit.dest,
+      recordCode: hit.code,
+      recordKind: hit.kind,
+    });
+    const fullUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}${qs}`
+        : qs;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(fullUrl).catch(() => {});
+    }
+    setCopiedId(hit.id);
+    window.setTimeout(() => setCopiedId((prev) => (prev === hit.id ? null : prev)), 1600);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === 'ArrowDown' && combinedInteractiveHits.length > 0) {
+        e.preventDefault();
+        setActiveIndex((prev) => (prev + 1) % combinedInteractiveHits.length);
+      } else if (e.key === 'ArrowUp' && combinedInteractiveHits.length > 0) {
+        e.preventDefault();
+        setActiveIndex((prev) =>
+          prev <= 0 ? combinedInteractiveHits.length - 1 : prev - 1
+        );
+      } else if (
+        e.key === 'Enter' &&
+        combinedInteractiveHits.length > 0 &&
+        (tab === 'TRACEABILITY' || tab === 'RECORDS' || tab === 'ALL')
+      ) {
+        const active = combinedInteractiveHits[activeIndex];
+        if (active) {
+          e.preventDefault();
+          openHit(active);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/60 p-4 pt-12">
-      <div className="flex max-h-[84vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/60 p-4 pt-10"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Global ERP Command Palette"
+      data-testid="command-palette-modal"
+    >
+      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] shadow-2xl">
         {/* Search Bar */}
         <div className="flex items-center gap-2.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-header)] px-4 py-3">
           <Search className="h-4 w-4 text-[var(--gvpl-accent)] shrink-0" />
@@ -154,7 +534,8 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search ERP modules, PRCs, items, /commands, or open offline calculators..."
+            placeholder="Search Valve Serial, Heat No., Vendor DC, MTC, PRC, SO, /commands..."
+            data-testid="command-palette-input"
             className="flex-1 bg-transparent text-sm text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:outline-none"
           />
           <kbd className="rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--gvpl-text-meta)]">
@@ -164,6 +545,7 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Command Palette"
+            title="Close (Esc)"
             className="rounded-lg p-1 text-[var(--gvpl-text-sec)] hover:bg-[var(--gvpl-bg)]"
           >
             <X className="h-4 w-4" />
@@ -176,16 +558,18 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
             {(
               [
                 { id: 'ALL', label: 'All' },
+                { id: 'TRACEABILITY', label: `Traceability (${valveSerials.length + ibrMtcs.length})` },
+                { id: 'RECORDS', label: 'Records' },
                 { id: 'MODULES', label: 'Modules' },
                 { id: 'COMMANDS', label: '108 AI Commands' },
-                { id: 'RECORDS', label: 'Records' },
-                { id: 'CALCULATORS', label: 'Valve & ERP Calculators' },
+                { id: 'CALCULATORS', label: 'Calculators' },
               ] as Array<{ id: PaletteTab; label: string }>
             ).map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
+                data-testid={`palette-tab-${t.id.toLowerCase()}`}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
                   tab === t.id
                     ? 'bg-[var(--gvpl-accent)] text-white'
@@ -206,7 +590,7 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
               }}
               className="inline-flex items-center gap-1 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-accent)] hover:border-[var(--gvpl-accent)]"
             >
-              <GraduationCap className="h-3 w-3" /> Train My AI
+              <GraduationCap className="h-3 w-3" /> Train AI
             </button>
             <button
               type="button"
@@ -226,15 +610,48 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
               }}
               className="inline-flex items-center gap-1 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[10px] font-bold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
             >
-              <Compass className="h-3 w-3" /> Guideline
+              <Compass className="h-3 w-3" /> Guide
             </button>
           </div>
         </div>
 
+        {/* Traceability Sub-Filters */}
+        {(tab === 'TRACEABILITY' || (tab === 'ALL' && debouncedQuery.trim().length > 0)) && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-4 py-1.5">
+            {(
+              [
+                { id: 'ALL', label: 'All Trace', icon: Search },
+                { id: 'serial', label: `Valve Serials (${valveSerials.length})`, icon: Tag },
+                { id: 'heat', label: `Heat Nos (${heatIndex.length})`, icon: Flame },
+                { id: 'dc', label: `Vendor DCs (${outsourceChallans.length})`, icon: Truck },
+                { id: 'mtc', label: `MTC / IBR (${ibrMtcs.length})`, icon: FileCheck2 },
+              ] as Array<{ id: TraceFilter; label: string; icon: React.ComponentType<{ className?: string }> }>
+            ).map((chip) => {
+              const Icon = chip.icon;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setTraceFilter(chip.id)}
+                  data-testid={`trace-chip-${chip.id}`}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-bold transition-colors ${
+                    traceFilter === chip.id
+                      ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)] text-[var(--gvpl-accent)]'
+                      : 'border-[var(--gvpl-border)] text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)]/60'
+                  }`}
+                >
+                  <Icon className="h-3 w-3" />
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {/* Offline Calculators */}
-          {(tab === 'CALCULATORS' || (tab === 'ALL' && /api|598|gst|bar|pipe|weight|calc|pressure/.test(query.toLowerCase()))) && (
+          {(tab === 'CALCULATORS' || (tab === 'ALL' && /api|598|gst|bar|pipe|weight|calc|pressure/.test(debouncedQuery.toLowerCase()))) && (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               {/* API 598 Pressure */}
               <div className="rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3 space-y-2">
@@ -258,10 +675,10 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
                     className="rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[var(--gvpl-text)]"
                   />
                 </div>
-                <div className="space-y-0.5 font-mono text-[11px] text-[var(--gvpl-text-sec)]">
+                <div className="space-y-0.5 font-mono text-[11px] tabular-nums text-[var(--gvpl-text-sec)]">
                   <div>Shell Test: <strong className="text-[var(--gvpl-text)]">{api598.shellTestBar} bar</strong> ({api598.shellTestPsi} PSI)</div>
                   <div>Seat Hydro: <strong className="text-[var(--gvpl-text)]">{api598.seatHydroBar} bar</strong> ({api598.seatHydroPsi} PSI)</div>
-                  <div>Pneumatic: <strong className="text-[var(--gvpl-text)]">{api598.seatPneumaticBar} bar</strong> • Hold {api598.recommendedHoldSec}s</div>
+                  <div>Pneumatic: <strong className="text-[var(--gvpl-text)]">{api598.seatPneumaticBar} bar</strong> | Hold {api598.recommendedHoldSec}s</div>
                 </div>
               </div>
 
@@ -292,13 +709,13 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
                   />
                   Interstate (IGST)
                 </label>
-                <div className="space-y-0.5 font-mono text-[11px] text-[var(--gvpl-text-sec)]">
+                <div className="space-y-0.5 font-mono text-[11px] tabular-nums text-[var(--gvpl-text-sec)]">
                   {gstInterstate ? (
-                    <div>IGST: <strong className="text-[var(--gvpl-text)]">INR {gstSplit.igst.toFixed(2)}</strong></div>
+                    <div>IGST: <strong className="text-[var(--gvpl-text)]">{formatInrAmount(gstSplit.igst)}</strong></div>
                   ) : (
                     <div>CGST+SGST: <strong className="text-[var(--gvpl-text)]">{gstSplit.cgst.toFixed(2)} + {gstSplit.sgst.toFixed(2)}</strong></div>
                   )}
-                  <div>Net Total: <strong className="text-[var(--gvpl-text)]">INR {gstSplit.total.toFixed(2)}</strong></div>
+                  <div>Net Total: <strong className="text-[var(--gvpl-text)]">{formatInrAmount(gstSplit.total)}</strong></div>
                 </div>
               </div>
 
@@ -338,38 +755,89 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
                     className="w-full rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1 text-[11px] text-[var(--gvpl-text)]"
                   />
                 )}
-                <div className="font-mono text-[11px] text-[var(--gvpl-text-sec)]">
+                <div className="font-mono text-[11px] tabular-nums text-[var(--gvpl-text-sec)]">
                   Estimated Wt: <strong className="text-[var(--gvpl-text)]">{steelWeightKg} kg</strong>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Records */}
-          {(tab === 'ALL' || tab === 'RECORDS') && recordMatches.length > 0 && (
+          {/* Traceability & Live Records */}
+          {(tab === 'TRACEABILITY' || tab === 'RECORDS' || tab === 'ALL') && combinedInteractiveHits.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--gvpl-text-meta)]">
-                Live Workspace Records
+              <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-[var(--gvpl-text-meta)]">
+                <span>
+                  {tab === 'TRACEABILITY'
+                    ? 'Valve Serials, Heat Numbers, Vendor DCs & MTCs'
+                    : 'Traceability & Workspace Records'}
+                </span>
+                <span className="font-mono font-normal">Up/Down + Enter to open</span>
               </div>
-              {recordMatches.map((r, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setDestination(r.dest);
-                    onClose();
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-3 py-2 text-left text-xs hover:border-[var(--gvpl-accent)]"
-                >
-                  <div>
-                    <div className="font-bold text-[var(--gvpl-text)]">{r.title}</div>
-                    <div className="text-[11px] text-[var(--gvpl-text-sec)]">{r.subtitle}</div>
-                  </div>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[var(--gvpl-accent)]">
-                    {r.dest} <ArrowRight className="h-3 w-3" />
-                  </span>
-                </button>
-              ))}
+              {combinedInteractiveHits.map((r, idx) => {
+                const isActive = idx === activeIndex;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => openHit(r)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                      isActive
+                        ? 'border-[var(--gvpl-accent)] bg-[var(--gvpl-accent-soft)]'
+                        : 'border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-[var(--gvpl-card)] px-1.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wide text-[var(--gvpl-accent)] border border-[var(--gvpl-border)]">
+                          {r.badge}
+                        </span>
+                        {r.status && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+                              /FAIL|REJECT|VOID|HOLD|EXHAUSTED/i.test(r.status)
+                                ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                : /PASS|COMPLET|AVAILABLE|LINKED/i.test(r.status)
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            }`}
+                          >
+                            {r.status}
+                          </span>
+                        )}
+                        <span className="truncate font-bold text-[var(--gvpl-text)]">{r.title}</span>
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[10px] tabular-nums text-[var(--gvpl-text-sec)]">
+                        {r.subtitle}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {r.code && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => copyDeepLink(e, r)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              copyDeepLink(e as unknown as React.MouseEvent, r);
+                            }
+                          }}
+                          title="Copy shareable link"
+                          aria-label={`Copy shareable link for ${r.code}`}
+                          className="rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-1.5 py-1 text-[10px] font-semibold text-[var(--gvpl-text-sec)] hover:border-[var(--gvpl-accent)] hover:text-[var(--gvpl-accent)] inline-flex items-center gap-1"
+                        >
+                          <Link2 className="h-3 w-3" />
+                          {copiedId === r.id ? 'Copied' : 'Link'}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[var(--gvpl-accent)]">
+                        {r.dest} <ArrowRight className="h-3 w-3" />
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
 
@@ -416,6 +884,7 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
                     key={n.id}
                     type="button"
                     onClick={() => {
+                      updateDeepLinkUrl({ module: n.id });
                       setDestination(n.id);
                       onClose();
                     }}
@@ -429,22 +898,42 @@ export const AiCommandPaletteModal: React.FC<AiCommandPaletteModalProps> = ({
             </div>
           )}
 
-          {query.trim() && navMatches.length === 0 && commandMatches.length === 0 && recordMatches.length === 0 && (
-            <div className="rounded-xl border border-dashed border-[var(--gvpl-border)] p-6 text-center space-y-2 text-xs text-[var(--gvpl-text-sec)]">
-              <div>No exact record or module matched &ldquo;{query}&rdquo;.</div>
-              <button
-                type="button"
-                onClick={() => {
-                  const q = query;
-                  onClose();
-                  askDostOnScreen(q);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-1.5 font-bold text-white"
-              >
-                <Sparkles className="h-3.5 w-3.5" /> Ask GVPL Dost: &ldquo;{query.slice(0, 32)}&rdquo;
-              </button>
-            </div>
-          )}
+          {debouncedQuery.trim() &&
+            navMatches.length === 0 &&
+            commandMatches.length === 0 &&
+            combinedInteractiveHits.length === 0 && (
+              <div className="rounded-xl border border-dashed border-[var(--gvpl-border)] p-6 text-center space-y-2 text-xs text-[var(--gvpl-text-sec)]">
+                <div>No exact Valve Serial, Heat No., DC, MTC, or module matched &ldquo;{debouncedQuery}&rdquo;.</div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {traceFilter !== 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() => setTraceFilter('ALL')}
+                      className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-3 py-1.5 font-semibold text-[var(--gvpl-text)] hover:border-[var(--gvpl-accent)]"
+                    >
+                      Clear filter
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const q = debouncedQuery;
+                      onClose();
+                      askDostOnScreen(q);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--gvpl-accent)] px-3.5 py-1.5 font-bold text-white"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" /> Ask GVPL Dost
+                  </button>
+                </div>
+              </div>
+            )}
+        </div>
+
+        {/* Footer Hint */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] px-4 py-1.5 text-[10px] text-[var(--gvpl-text-meta)]">
+          <span>Shortcut: Ctrl+K to open, Esc to close</span>
+          <span>Live local index: {valveSerials.length} serials | {heatIndex.length} heats | {outsourceChallans.length} DCs | {ibrMtcs.length} MTCs</span>
         </div>
       </div>
     </div>

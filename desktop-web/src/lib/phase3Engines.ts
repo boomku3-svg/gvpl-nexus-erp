@@ -1199,9 +1199,14 @@ export function buildSignatureAndSealHtml(company: CompanyInfo | null, labelPref
   </div>`;
 }
 
-// --- 10. BROWSER IMAGE COMPRESSION HELPER (<120 KB JPEG DATA URL) ---
+// --- 10. BROWSER IMAGE COMPRESSION HELPER (WebP MAX 1280px, FIRESTORE-SAFE DATA URL) ---
 
-export function compressImageFileToDataUrl(file: File, maxDimensionPx = 560, quality = 0.72): Promise<string> {
+export function compressImageFileToDataUrl(
+  file: File,
+  maxDimensionPx = 1280,
+  quality = 0.78,
+  maxChars = 148000
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Failed to read image file.'));
@@ -1209,8 +1214,10 @@ export function compressImageFileToDataUrl(file: File, maxDimensionPx = 560, qua
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image format.'));
       img.onload = () => {
-        let dim = maxDimensionPx;
-        for (let pass = 0; pass < 3; pass++) {
+        const safeCap = Math.max(64, Math.round(maxDimensionPx || 1280));
+        let dim = safeCap;
+        const targetCap = Math.max(20_000, Math.round(maxChars || 148000));
+        for (let pass = 0; pass < 4; pass++) {
           const scale = Math.min(1, dim / Math.max(img.width, img.height, 1));
           const w = Math.max(1, Math.round(img.width * scale));
           const h = Math.max(1, Math.round(img.height * scale));
@@ -1222,17 +1229,17 @@ export function compressImageFileToDataUrl(file: File, maxDimensionPx = 560, qua
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
-          let q = pass === 0 ? quality : Math.max(0.35, quality - pass * 0.18);
+          let q = pass === 0 ? quality : Math.max(0.32, quality - pass * 0.16);
           const encode = (qv: number) => {
             const webp = canvas.toDataURL('image/webp', qv);
             return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', qv);
           };
           let url = encode(q);
-          while (url.length > 145000 && q > 0.3) {
+          while (url.length > targetCap - 3000 && q > 0.25) {
             q -= 0.12;
             url = encode(q);
           }
-          if (url.length <= 148000) {
+          if (url.length <= targetCap) {
             return resolve(url);
           }
           dim = Math.max(200, Math.round(dim * 0.65));

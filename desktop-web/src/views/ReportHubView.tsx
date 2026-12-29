@@ -232,7 +232,7 @@ export const ReportHubView: React.FC = () => {
   const [costingScopeByFy, setCostingScopeByFy] = useState(true);
 
   const [detailRow, setDetailRow] = useState<RowDetailState | null>(null);
-  const debouncedHubSearch = useDebouncedValue(hubSearch, 280);
+  const debouncedHubSearch = useDebouncedValue(hubSearch, 300);
 
   const prcCostRows = useMemo(
     () =>
@@ -298,7 +298,7 @@ export const ReportHubView: React.FC = () => {
     setDetailRow(null);
   }, [selectedReportKey]);
 
-  const debouncedReportSearch = useDebouncedValue(filters.search, 280);
+  const debouncedReportSearch = useDebouncedValue(filters.search, 300);
   const effectiveReportFilters = useMemo(
     () => ({ ...filters, search: debouncedReportSearch }),
     [filters, debouncedReportSearch]

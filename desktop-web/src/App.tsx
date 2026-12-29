@@ -48,15 +48,16 @@ import { AuthGate } from './components/AuthGate';
 import { AppLockPinGateWeb } from './components/PinLockWebModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GvplDostEmblem } from './components/GvplDostEmblem';
-import { ExplainSectionModal } from './components/ExplainSectionModal';
-import { GeminiScreenCopilotPanel } from './components/GeminiScreenCopilotPanel';
 import { ModuleSkeletonLoader, UpdateModal } from './components/UiPrimitives';
-import { LinkedRecordsBlockerModal } from './components/LinkedRecordsBlockerModal';
-import { UniversalQrLookupModal } from './components/UniversalQrLookupModal';
-import { AiCommandPaletteModal } from './components/AiCommandPaletteModal';
-import { TrainAiModal } from './components/TrainAiModal';
-import { ApprovalsInboxModal } from './components/ApprovalsInboxModal';
 import { buildApprovalsInboxItems } from './lib/enterpriseUpgradeEngine';
+
+const ExplainSectionModal = lazy(() => import('./components/ExplainSectionModal').then((m) => ({ default: m.ExplainSectionModal })));
+const GeminiScreenCopilotPanel = lazy(() => import('./components/GeminiScreenCopilotPanel').then((m) => ({ default: m.GeminiScreenCopilotPanel })));
+const LinkedRecordsBlockerModal = lazy(() => import('./components/LinkedRecordsBlockerModal').then((m) => ({ default: m.LinkedRecordsBlockerModal })));
+const UniversalQrLookupModal = lazy(() => import('./components/UniversalQrLookupModal').then((m) => ({ default: m.UniversalQrLookupModal })));
+const AiCommandPaletteModal = lazy(() => import('./components/AiCommandPaletteModal').then((m) => ({ default: m.AiCommandPaletteModal })));
+const TrainAiModal = lazy(() => import('./components/TrainAiModal').then((m) => ({ default: m.TrainAiModal })));
+const ApprovalsInboxModal = lazy(() => import('./components/ApprovalsInboxModal').then((m) => ({ default: m.ApprovalsInboxModal })));
 
 const DashboardView = lazy(() => import('./views/DashboardAndChatViews').then((m) => ({ default: m.DashboardView })));
 const SmartAlertsView = lazy(() => import('./views/DashboardAndChatViews').then((m) => ({ default: m.SmartAlertsView })));
@@ -94,6 +95,7 @@ import { GVPL_LOGO_ICON_DATA_URI } from './lib/gvplPrintBrand';
 import { buildSyncErrorSignature, shouldShowPartialSyncBanner } from './lib/dashboardMetrics';
 import { sharedWebObservability } from './lib/observability';
 import { sharedCircuitBreaker } from './lib/resilientFetch';
+import { parseDeepLinkQuery } from './lib/localeAndDeepLink';
 import {
   ERP_CONSTANTS,
   ITEM_MASTER_SECTIONS,
@@ -213,6 +215,7 @@ const ErpWorkspaceShell: React.FC = () => {
     webAppSettings,
     updateWebAppSettings,
     isPinLocked,
+    reauthenticateCurrentUser,
     unlockApp,
     allSalesDocs,
     bomDefinitions,
@@ -335,6 +338,17 @@ const ErpWorkspaceShell: React.FC = () => {
     };
   }, [commandPaletteOpen, setCommandPaletteOpen]);
 
+  // One-time allowlist-validated URL deep-link navigation (?module=...&record=...&kind=...)
+  const deepLinkAppliedRef = React.useRef(false);
+  useEffect(() => {
+    if (deepLinkAppliedRef.current || accessStatus !== 'ACTIVE') return;
+    deepLinkAppliedRef.current = true;
+    const link = parseDeepLinkQuery(window.location.search);
+    if (link && canAccessModule(link.module)) {
+      setDestination(link.module);
+    }
+  }, [accessStatus, canAccessModule, setDestination]);
+
   if (accessStatus !== 'ACTIVE') {
     return <AuthGate />;
   }
@@ -349,6 +363,7 @@ const ErpWorkspaceShell: React.FC = () => {
           unlockApp();
           void signOutUser();
         }}
+        onReauthUnlock={reauthenticateCurrentUser}
       />
     );
   }
@@ -1128,17 +1143,27 @@ const ErpWorkspaceShell: React.FC = () => {
               </Suspense>
             </ErrorBoundary>
           </main>
-          <GeminiScreenCopilotPanel />
+          <Suspense fallback={null}>
+            <GeminiScreenCopilotPanel />
+          </Suspense>
         </div>
       </div>
 
       {/* Smart Command Palette (Ctrl+K) & Train My AI */}
-      <AiCommandPaletteModal
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        onOpenTrainAi={() => setTrainAiOpen(true)}
-      />
-      <TrainAiModal open={trainAiOpen} onClose={() => setTrainAiOpen(false)} />
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <AiCommandPaletteModal
+            open={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            onOpenTrainAi={() => setTrainAiOpen(true)}
+          />
+        </Suspense>
+      )}
+      {trainAiOpen && (
+        <Suspense fallback={null}>
+          <TrainAiModal open={trainAiOpen} onClose={() => setTrainAiOpen(false)} />
+        </Suspense>
+      )}
 
       {/* Desktop / Web Auto-Update Modal */}
       <UpdateModal
@@ -1161,25 +1186,29 @@ const ErpWorkspaceShell: React.FC = () => {
       />
 
       {/* Referential Integrity Delete Blocker & AI Auto-Fix Modals */}
-      <LinkedRecordsBlockerModal
-        open={deleteBlocker.open}
-        mode={deleteBlocker.mode || 'DELETE'}
-        targetLabel={deleteBlocker.targetLabel}
-        links={deleteBlocker.links}
-        isAdmin={isAdmin}
-        onForceDelete={isAdmin && deleteBlocker.mode !== 'REVERSE' ? () => void forceDeleteBlockedRecord() : undefined}
-        onClose={closeDeleteBlocker}
-        onJumpToLink={(dest, sub) => {
-          setDestination(dest);
-          if (dest === 'ITEM_MASTER' && sub) setItemSubSection(sub as never);
-          if (dest === 'USER_MASTER' && sub) setUserSubSection(sub as never);
-          if ((dest === 'PRODUCTION' || dest === 'OUTSOURCE') && sub) setProductionSubSection(sub as never);
-          if (dest === 'STORE' && sub) setStoreSubSection(sub as never);
-          if (dest === 'PURCHASE' && sub) setPurchaseSubSection(sub as never);
-          if (dest === 'SALES' && sub) setSalesSubSection(sub as never);
-          if (dest === 'PACKING_DISPATCH' && sub) setPackingDispatchSubSection(sub as never);
-        }}
-      />
+      {deleteBlocker.open && (
+        <Suspense fallback={null}>
+          <LinkedRecordsBlockerModal
+            open={deleteBlocker.open}
+            mode={deleteBlocker.mode || 'DELETE'}
+            targetLabel={deleteBlocker.targetLabel}
+            links={deleteBlocker.links}
+            isAdmin={isAdmin}
+            onForceDelete={isAdmin && deleteBlocker.mode !== 'REVERSE' ? () => void forceDeleteBlockedRecord() : undefined}
+            onClose={closeDeleteBlocker}
+            onJumpToLink={(dest, sub) => {
+              setDestination(dest);
+              if (dest === 'ITEM_MASTER' && sub) setItemSubSection(sub as never);
+              if (dest === 'USER_MASTER' && sub) setUserSubSection(sub as never);
+              if ((dest === 'PRODUCTION' || dest === 'OUTSOURCE') && sub) setProductionSubSection(sub as never);
+              if (dest === 'STORE' && sub) setStoreSubSection(sub as never);
+              if (dest === 'PURCHASE' && sub) setPurchaseSubSection(sub as never);
+              if (dest === 'SALES' && sub) setSalesSubSection(sub as never);
+              if (dest === 'PACKING_DISPATCH' && sub) setPackingDispatchSubSection(sub as never);
+            }}
+          />
+        </Suspense>
+      )}
 
       {autoFixOpen && (
         <Suspense fallback={null}>
@@ -1187,31 +1216,43 @@ const ErpWorkspaceShell: React.FC = () => {
         </Suspense>
       )}
 
-      <UniversalQrLookupModal open={qrLookupOpen} onClose={() => setQrLookupOpen(false)} />
+      {qrLookupOpen && (
+        <Suspense fallback={null}>
+          <UniversalQrLookupModal open={qrLookupOpen} onClose={() => setQrLookupOpen(false)} />
+        </Suspense>
+      )}
 
-      <ApprovalsInboxModal open={approvalsInboxOpen} onClose={() => setApprovalsInboxOpen(false)} />
+      {approvalsInboxOpen && (
+        <Suspense fallback={null}>
+          <ApprovalsInboxModal open={approvalsInboxOpen} onClose={() => setApprovalsInboxOpen(false)} />
+        </Suspense>
+      )}
 
-      <ExplainSectionModal
-        open={explainGuideOpen}
-        onClose={() => setExplainGuideOpen(false)}
-        destination={destination}
-        subSection={
-          destination === 'ITEM_MASTER'
-            ? itemSubSection
-            : destination === 'PURCHASE'
-              ? purchaseSubSection
-              : destination === 'STORE'
-                ? storeSubSection
-                : destination === 'PRODUCTION'
-                  ? productionSubSection
-                  : destination === 'SALES'
-                    ? salesSubSection
-                    : destination === 'PACKING_DISPATCH'
-                      ? packingDispatchSubSection
-                      : undefined
-        }
-        onAskDostLive={(question) => askDostOnScreen(question)}
-      />
+      {explainGuideOpen && (
+        <Suspense fallback={null}>
+          <ExplainSectionModal
+            open={explainGuideOpen}
+            onClose={() => setExplainGuideOpen(false)}
+            destination={destination}
+            subSection={
+              destination === 'ITEM_MASTER'
+                ? itemSubSection
+                : destination === 'PURCHASE'
+                  ? purchaseSubSection
+                  : destination === 'STORE'
+                    ? storeSubSection
+                    : destination === 'PRODUCTION'
+                      ? productionSubSection
+                      : destination === 'SALES'
+                        ? salesSubSection
+                        : destination === 'PACKING_DISPATCH'
+                          ? packingDispatchSubSection
+                          : undefined
+            }
+            onAskDostLive={(question) => askDostOnScreen(question)}
+          />
+        </Suspense>
+      )}
 
       {syncDiagOpen && (
         <div

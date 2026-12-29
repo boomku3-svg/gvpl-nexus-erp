@@ -9,6 +9,7 @@ import {
   TextAreaField,
 } from '../components/UiPrimitives';
 import { SearchableSelect, type SearchableOption } from '../components/SearchableSelect';
+import { GuidedFormStepper } from '../components/GuidedFormStepper';
 import { useErp } from '../context/ErpContext';
 import { todayIsoDate } from '../lib/csv';
 import { roundQty, validateSingleQtyWithinCap } from '../lib/erpValidation';
@@ -33,6 +34,8 @@ import {
   parseCmmCheckMeta,
   type CmmDimensionalCheckMeta,
 } from '../lib/enterpriseUpgradeEngine';
+import { compressImageFileToDataUrl as compressSharedWebpDataUrl } from '../lib/phase3Engines';
+import { PHASE2_PERF_DEFAULTS } from '../lib/phase2PerfCache';
 import {
   validateCompleteQcChallan,
   validateExactQtyBreakdown,
@@ -55,53 +58,14 @@ import type {
   StoreTxnRecord,
 } from '../types/erp';
 
-// Helper to compress an uploaded inspection report image under 85KB for Firestore rules without truncating
-async function compressImageFileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file'));
-      img.onload = () => {
-        let maxDim = 900;
-        let out = '';
-        for (let pass = 0; pass < 3; pass++) {
-          let { width, height } = img;
-          if (width > maxDim || height > maxDim) {
-            const ratio = Math.min(maxDim / width, maxDim / height);
-            width = Math.max(1, Math.round(width * ratio));
-            height = Math.max(1, Math.round(height * ratio));
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return reject(new Error('Canvas unavailable'));
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
-          let quality = 0.72;
-          const encode = (q: number) => {
-            const webp = canvas.toDataURL('image/webp', q);
-            return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', q);
-          };
-          out = encode(quality);
-          while (out.length > 85000 && quality > 0.25) {
-            quality -= 0.12;
-            out = encode(quality);
-          }
-          if (out.length <= 85000) {
-            return resolve(out);
-          }
-          maxDim = Math.round(maxDim * 0.65);
-        }
-        return reject(new Error('Image is too large even after compression. Please select a smaller photo.'));
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
+// Compress uploaded inspection images using the shared WebP (max 1280px) optimizer capped at 85KB for Firestore rules
+function compressImageFileToDataUrl(file: File): Promise<string> {
+  return compressSharedWebpDataUrl(
+    file,
+    PHASE2_PERF_DEFAULTS.WEBP_MAX_DIMENSION_PX,
+    PHASE2_PERF_DEFAULTS.WEBP_DEFAULT_QUALITY,
+    85_000
+  );
 }
 
 // Reusable dimensional parameter table editor
@@ -301,6 +265,7 @@ export const InwardQcInspectModal: React.FC<{
   const [cmmMeta, setCmmMeta] = useState<CmmDimensionalCheckMeta>(DEFAULT_CMM_CHECK_META);
   const [mtcGate, setMtcGate] = useState<ComplianceGateResult | null>(null);
   const [saving, setSaving] = useState(false);
+  const [iqcStep, setIqcStep] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const initSessionRef = useRef<string | null>(null);
 
@@ -419,6 +384,34 @@ export const InwardQcInspectModal: React.FC<{
         </>
       }
     >
+      <GuidedFormStepper
+        steps={[
+          {
+            id: 'grn',
+            label: 'GRN & Heat',
+            description: 'Verify supplier, PO, heat/batch, and GRN quantity',
+            completed: Boolean(grn?.id),
+          },
+          {
+            id: 'qty',
+            label: 'OK / Rej / Short',
+            description: 'Ensure OK + Rejected + Short equals total GRN quantity',
+            completed: Math.abs((Number(okQty) || 0) + (Number(rejQty) || 0) + (Number(shortQty) || 0) - (Number(grn.qty) || 0)) <= 0.001,
+          },
+          {
+            id: 'params',
+            label: 'Dimensions & MTC',
+            description: 'Record dimensional checks, CMM data, and MTC verification',
+          },
+          {
+            id: 'evidence',
+            label: 'Evidence & Release',
+            description: 'Attach WebP inspection photo (max 1280px) and sign off',
+          },
+        ]}
+        activeStep={iqcStep}
+        onStepChange={setIqcStep}
+      />
       <InlineFormError message={err} />
       {isOverride && (
         <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/40 text-xs text-amber-700 dark:text-amber-300">

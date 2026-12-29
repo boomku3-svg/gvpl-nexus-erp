@@ -1,0 +1,90 @@
+name: Scheduled Encrypted Firestore Backup
+
+on:
+  schedule:
+    # Runs daily at 02:30 UTC (08:00 AM IST)
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firestore-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Export, Verify, and Encrypt Firestore Backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check required backup secrets
+        id: check_secrets
+        env:
+          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+          HAS_PASS: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE != '' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$HAS_SA" = "true" ] && [ "$HAS_PASS" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "::error::Missing required GitHub Secrets: FIREBASE_SERVICE_ACCOUNT_JSON and/or BACKUP_ENCRYPTION_PASSPHRASE. Add them under Settings -> Secrets and variables -> Actions."
+            exit 1
+          else
+            echo "::notice::Skipping scheduled backup because FIREBASE_SERVICE_ACCOUNT_JSON or BACKUP_ENCRYPTION_PASSPHRASE is not configured yet."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js 22
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Export Firestore collections
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
+          WORKSPACE_ID: ${{ secrets.WORKSPACE_ID }}
+          BACKUP_OUTPUT_PATH: /tmp/gvpl-nexus-backup.json
+        run: node scripts/backup-firestore.mjs
+
+      - name: Verify backup JSON integrity
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: node scripts/verify-backup.mjs /tmp/gvpl-nexus-backup.json
+
+      - name: Compress, encrypt (AES-256-CBC PBKDF2), and checksum
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+        run: |
+          STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+          mkdir -p out-backup
+          OUT_ENC="out-backup/gvpl-nexus-backup-${STAMP}.json.gz.enc"
+          gzip -9 -c /tmp/gvpl-nexus-backup.json > /tmp/gvpl-nexus-backup.json.gz
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -in /tmp/gvpl-nexus-backup.json.gz \
+            -out "${OUT_ENC}" \
+            -pass env:BACKUP_ENCRYPTION_PASSPHRASE
+          (cd out-backup && sha256sum "$(basename "${OUT_ENC}")" > "$(basename "${OUT_ENC}").sha256")
+          echo "BACKUP_ARTIFACT_NAME=gvpl-firestore-backup-${STAMP}" >> "$GITHUB_ENV"
+
+      - name: Shred temporary plaintext files
+        if: always()
+        run: |
+          rm -f /tmp/gvpl-nexus-backup.json /tmp/gvpl-nexus-backup.json.gz
+
+      - name: Upload encrypted backup artifact
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BACKUP_ARTIFACT_NAME }}
+          path: out-backup/*
+          retention-days: 30
+          if-no-files-found: error

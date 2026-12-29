@@ -404,6 +404,96 @@ fun signOutFromErp(
     }
 }
 
+/**
+ * Step-up Google re-authentication for forgotten PIN recovery, App Lock disable,
+ * and sensitive Admin/Checker overrides. Confirms the verified UID matches the active session.
+ */
+fun reauthenticateWithGoogleErp(
+    context: Context,
+    credentialManager: CredentialManager,
+    scope: CoroutineScope,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit,
+    onCancelled: () -> Unit = {}
+) {
+    if (!isFirebaseReady(context)) {
+        onError("Firebase is not ready. Please sign out and sign in again.")
+        return
+    }
+    val currentUser = Firebase.auth.currentUser
+    if (currentUser == null) {
+        onError("No active Google session found. Please sign in again.")
+        return
+    }
+    val activity = context.findActivity() ?: run {
+        onError("Unable to open Google verification without an Activity context.")
+        return
+    }
+    val expectedUid = currentUser.uid
+    val clientId = resolveWebClientId(context)
+
+    scope.launch {
+        suspend fun webReauthFallback() {
+            try {
+                val provider = OAuthProvider.newBuilder("google.com")
+                    .addCustomParameter("prompt", "select_account")
+                    .apply {
+                        currentUser.email?.takeIf { it.isNotBlank() }?.let { addCustomParameter("login_hint", it) }
+                    }
+                    .build()
+                val res = currentUser.startActivityForReauthenticateWithProvider(activity, provider).await()
+                if (res.user?.uid != null && res.user?.uid != expectedUid) {
+                    onError("Verified Google account does not match the signed-in user.")
+                } else {
+                    onSuccess()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.localizedMessage.orEmpty()
+                if (msg.contains("cancel", ignoreCase = true)) {
+                    onCancelled()
+                } else {
+                    onError(buildSigningKeyMismatchMessage(context, msg.ifBlank { "Google re-authentication failed." }))
+                }
+            }
+        }
+
+        if (clientId == null) {
+            webReauthFallback()
+            return@launch
+        }
+
+        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(signInOption)
+            .build()
+        try {
+            val cred = credentialManager.getCredential(activity, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                val res = currentUser.reauthenticateAndRetrieveData(GoogleAuthProvider.getCredential(token, null)).await()
+                if (res.user?.uid != null && res.user?.uid != expectedUid) {
+                    onError("Verified Google account does not match the signed-in user.")
+                } else {
+                    onSuccess()
+                }
+            } else {
+                onError("Unexpected credential type returned.")
+            }
+        } catch (e: GetCredentialCancellationException) {
+            Log.w("Auth", "Re-auth cancelled or Play Services returned error: ${e.message}")
+            onCancelled()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Auth", "Credential Manager re-auth failed (${e.message}), trying OAuth re-auth fallback")
+            webReauthFallback()
+        }
+    }
+}
+
+
 const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 
 sealed class DriveAuthAttempt {

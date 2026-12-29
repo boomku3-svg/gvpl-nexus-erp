@@ -301,13 +301,13 @@ export function DataGrid<T extends { id: string }>({
 }) {
   const [globalSearch, setGlobalSearch] = useState('');
   const [colFilters, setColFilters] = useState<Record<string, string>>({});
-  const [pageSize, setPageSize] = useState(25);
+  const [pageSize, setPageSize] = useState(50);
   const [page, setPage] = useState(1);
   const [scrollTop, setScrollTop] = useState(0);
   const [isFiltering, setIsFiltering] = useState(false);
 
-  const deferredGlobalSearch = useDebouncedValue(globalSearch, 280);
-  const deferredColFilters = useDebouncedValue(colFilters, 280);
+  const deferredGlobalSearch = useDebouncedValue(globalSearch, 300);
+  const deferredColFilters = useDebouncedValue(colFilters, 300);
 
   const projectedRows = useMemo(
     () =>

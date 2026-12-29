@@ -74,19 +74,22 @@ export function useDraftAutoSave<T extends Record<string, unknown>>({
   sessionKey,
   snapshot,
   baselineRef,
+  onSavedAt,
 }: {
   open: boolean;
   draftKey: string;
   sessionKey: string;
   snapshot: T;
   baselineRef: React.MutableRefObject<string | null>;
+  onSavedAt?: (ts: number) => void;
 }): void {
-  const latestRef = useRef<{ open: boolean; draftKey: string; snapshot: T }>({
+  const latestRef = useRef<{ open: boolean; draftKey: string; snapshot: T; onSavedAt?: (ts: number) => void }>({
     open,
     draftKey,
     snapshot,
+    onSavedAt,
   });
-  latestRef.current = { open, draftKey, snapshot };
+  latestRef.current = { open, draftKey, snapshot, onSavedAt };
 
   useEffect(() => {
     if (!open || !draftKey) return;
@@ -96,6 +99,7 @@ export function useDraftAutoSave<T extends Record<string, unknown>>({
 
     const timer = window.setTimeout(() => {
       saveLocalDraft(draftKey, snapshot);
+      latestRef.current.onSavedAt?.(Date.now());
     }, 300);
 
     return () => window.clearTimeout(timer);
@@ -104,11 +108,12 @@ export function useDraftAutoSave<T extends Record<string, unknown>>({
   useEffect(() => {
     if (!open || !draftKey) return;
     const flushNow = () => {
-      const { open: isOpen, draftKey: k, snapshot: snap } = latestRef.current;
+      const { open: isOpen, draftKey: k, snapshot: snap, onSavedAt: cb } = latestRef.current;
       if (!isOpen || !k || baselineRef.current === null) return;
       try {
         if (JSON.stringify(snap) !== baselineRef.current) {
           saveLocalDraft(k, snap);
+          cb?.(Date.now());
         }
       } catch {
         // ignore

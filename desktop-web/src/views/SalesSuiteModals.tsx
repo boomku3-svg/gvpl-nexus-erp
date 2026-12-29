@@ -55,6 +55,17 @@ import {
   loadLocalDraft,
   useDraftAutoSave,
 } from '../lib/formDrafts';
+import { GuidedFormStepper } from '../components/GuidedFormStepper';
+import { ConflictDiffModal } from '../components/ConflictDiffModal';
+import {
+  analyzeEditConflict,
+  applyConflictResolutions,
+  createConflictBaseline,
+  SALES_ORDER_DIFF_FIELDS,
+  type ConflictAnalysisResult,
+  type ConflictBaselineSnapshot,
+  type FieldDiffItem,
+} from '../lib/conflictDiffEngine';
 import {
   DEFAULT_GVPL_QUOTATION_TERMS,
   GST_RATE_OPTIONS,
@@ -751,12 +762,35 @@ export const SalesDocumentModal: React.FC<{
     ]
   );
 
+  const [activeStep, setActiveStep] = useState(0);
+  const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
+  const conflictBaselineRef = useRef<ConflictBaselineSnapshot<Record<string, unknown>> | null>(null);
+  const [conflictAnalysis, setConflictAnalysis] = useState<ConflictAnalysisResult | null>(null);
+  const [pendingSavePayload, setPendingSavePayload] = useState<SalesDocPayload | null>(null);
+
+  useEffect(() => {
+    if (!open || !initial?.id) {
+      conflictBaselineRef.current = null;
+      setConflictAnalysis(null);
+      setPendingSavePayload(null);
+      return;
+    }
+    const baseRecord = initial as unknown as Record<string, unknown>;
+    conflictBaselineRef.current = createConflictBaseline({
+      entityType: mode,
+      entityId: initial.id,
+      label: initial.docNo || initial.id,
+      record: baseRecord,
+    });
+  }, [open, initial?.id, mode]);
+
   useDraftAutoSave({
     open,
     draftKey: sessionKey,
     sessionKey,
     snapshot: draftSnapshot,
     baselineRef,
+    onSavedAt: setDraftSavedAt,
   });
 
   const handleDiscardDraft = () => {
@@ -928,47 +962,91 @@ export const SalesDocumentModal: React.FC<{
       return;
     }
     setError(null);
+    const payload: SalesDocPayload = {
+      docType: mode,
+      docNo: docNo.trim(),
+      docDate: docDate.trim() || todayIsoDate(),
+      revNo: revisionNo.trim() || '00',
+      customerName: customerName.trim(),
+      customerGstin: customerGstin.trim().toUpperCase(),
+      currency: currency.trim().toUpperCase() || 'INR',
+      gstType,
+      refNo: customerPoNo.trim(),
+      refDate: customerPoDate.trim(),
+      deliveryDate: deliveryDate.trim(),
+      sourceDocId: customerId.trim(),
+      sourceDocNo: refDocNo.trim(),
+      feasibleStatus,
+      status: finalStatus,
+      itemsJson: serializeSalesLines(lines),
+      subTotal: taxSummary.subTotal,
+      freightAmount: taxSummary.freightAmount,
+      packingAmount: taxSummary.packingAmount,
+      cgstAmount: taxSummary.cgstAmount,
+      sgstAmount: taxSummary.sgstAmount,
+      igstAmount: taxSummary.igstAmount,
+      roundOffAmount: taxSummary.roundOffAmount,
+      netAmount: taxSummary.netAmount,
+      termsAndConditions: finalTermsWithGov,
+      approvedBy: nextGovMeta.approvedBy,
+      approvedDate: nextGovMeta.approvedAt,
+      createdByName: salesExecutive.trim() || currentMember?.displayName || '',
+      updatedByName: currentMember?.displayName || salesExecutive.trim() || '',
+      remark: finalRemark,
+    };
+
+    // Optimistic 3-way conflict check when editing an existing document
+    if (initial?.id && conflictBaselineRef.current) {
+      const liveServer = allSalesDocs.find((d) => d.id === initial.id);
+      if (liveServer) {
+        const analysis = analyzeEditConflict({
+          baseline: conflictBaselineRef.current,
+          localRecord: payload as unknown as Record<string, unknown>,
+          serverRecord: liveServer as unknown as Record<string, unknown>,
+          fieldSpecs: SALES_ORDER_DIFF_FIELDS,
+        });
+        if (analysis.hasConflict) {
+          setPendingSavePayload(payload);
+          setConflictAnalysis(analysis);
+          return;
+        }
+      }
+    }
+
     setSaving(true);
     try {
-      await onSave(
-        {
-          docType: mode,
-          docNo: docNo.trim(),
-          docDate: docDate.trim() || todayIsoDate(),
-          revNo: revisionNo.trim() || '00',
-          customerName: customerName.trim(),
-          customerGstin: customerGstin.trim().toUpperCase(),
-          currency: currency.trim().toUpperCase() || 'INR',
-          gstType,
-          refNo: customerPoNo.trim(),
-          refDate: customerPoDate.trim(),
-          deliveryDate: deliveryDate.trim(),
-          sourceDocId: customerId.trim(),
-          sourceDocNo: refDocNo.trim(),
-          feasibleStatus,
-          status: finalStatus,
-          itemsJson: serializeSalesLines(lines),
-          subTotal: taxSummary.subTotal,
-          freightAmount: taxSummary.freightAmount,
-          packingAmount: taxSummary.packingAmount,
-          cgstAmount: taxSummary.cgstAmount,
-          sgstAmount: taxSummary.sgstAmount,
-          igstAmount: taxSummary.igstAmount,
-          roundOffAmount: taxSummary.roundOffAmount,
-          netAmount: taxSummary.netAmount,
-          termsAndConditions: finalTermsWithGov,
-          approvedBy: nextGovMeta.approvedBy,
-          approvedDate: nextGovMeta.approvedAt,
-          createdByName: salesExecutive.trim() || currentMember?.displayName || '',
-          updatedByName: currentMember?.displayName || salesExecutive.trim() || '',
-          remark: finalRemark,
-        },
-        initial?.id || null
-      );
+      await onSave(payload, initial?.id || null);
       clearLocalDraft(sessionKey);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save sales document.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApplySalesConflictMerge = async (resolvedItems: FieldDiffItem[]) => {
+    if (!initial?.id || !pendingSavePayload) return;
+    const liveServer = allSalesDocs.find((d) => d.id === initial.id);
+    if (!liveServer) {
+      setConflictAnalysis(null);
+      return;
+    }
+    const merged = applyConflictResolutions(
+      liveServer as unknown as Record<string, unknown>,
+      resolvedItems,
+      pendingSavePayload as unknown as Record<string, unknown>
+    ) as unknown as SalesDocPayload;
+    setSaving(true);
+    try {
+      await onSave(merged, initial.id);
+      clearLocalDraft(sessionKey);
+      setConflictAnalysis(null);
+      setPendingSavePayload(null);
+      notify('Merged changes saved without overwriting teammate updates.');
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save merged sales document.');
     } finally {
       setSaving(false);
     }
@@ -1020,8 +1098,48 @@ export const SalesDocumentModal: React.FC<{
         }
       >
         <div className="space-y-4">
+          <GuidedFormStepper
+            steps={[
+              {
+                id: 'party',
+                label: 'Party & PO',
+                description: 'Customer details, GST type, PO number, and delivery dates',
+                completed: Boolean(customerName.trim() && docNo.trim()),
+              },
+              {
+                id: 'lines',
+                label: `Line Items (${lines.length})`,
+                description: 'Valve specifications, quantities, rates, and GST splits',
+                completed: lines.length > 0,
+              },
+              {
+                id: 'commercials',
+                label: 'Commercials',
+                description: 'Freight, packing, taxes, and credit status review',
+                completed: taxSummary.netAmount > 0,
+              },
+              {
+                id: 'review',
+                label: 'Terms & Save',
+                description: 'Delivery terms, remarks, and final Maker-Checker validation',
+              },
+            ]}
+            activeStep={activeStep}
+            onStepChange={setActiveStep}
+            lastSavedAt={draftSavedAt ?? draftRestoredAt}
+          />
           <DraftRestoredBanner restoredAt={draftRestoredAt} onDiscard={handleDiscardDraft} />
           <InlineFormError message={error} />
+          <ConflictDiffModal
+            open={Boolean(conflictAnalysis)}
+            analysis={conflictAnalysis}
+            saving={saving}
+            onApplyMerge={(items) => void handleApplySalesConflictMerge(items)}
+            onCancel={() => {
+              setConflictAnalysis(null);
+              setPendingSavePayload(null);
+            }}
+          />
 
           {mode === 'SALES_ORDER' && approvedQuotations.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 dark:border-blue-900 dark:bg-blue-950/30 px-3.5 py-2.5">

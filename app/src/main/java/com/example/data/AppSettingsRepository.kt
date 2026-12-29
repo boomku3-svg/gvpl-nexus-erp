@@ -7,12 +7,16 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 private val Context.appSettingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "gvpl_app_settings")
 
@@ -100,6 +104,8 @@ data class AppSettingsState(
     val requirePinForExport: Boolean = false,
     val maskFinancialValues: Boolean = false,
     val enableAuditTrail: Boolean = true,
+    val pinFailedAttempts: Int = 0,
+    val pinLockoutUntilMs: Long = 0L,
 
     // 5. Print, PDF & Export
     val pdfPaperSize: String = "A4", // A4, LETTER, THERMAL_80
@@ -195,6 +201,8 @@ class AppSettingsRepository(private val context: Context) {
         private val K_PIN_EXPORT = booleanPreferencesKey("pin_for_export")
         private val K_MASK_FINANCE = booleanPreferencesKey("mask_financial")
         private val K_AUDIT_TRAIL = booleanPreferencesKey("enable_audit_trail")
+        private val K_PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
+        private val K_PIN_LOCKOUT_UNTIL_MS = longPreferencesKey("pin_lockout_until_ms")
 
         private val K_PDF_PAPER = stringPreferencesKey("pdf_paper_size")
         private val K_PDF_GSTIN = booleanPreferencesKey("pdf_include_gstin")
@@ -238,6 +246,52 @@ class AppSettingsRepository(private val context: Context) {
             val bytes = MessageDigest.getInstance("SHA-256")
                 .digest("gvpl_nexus_erp_pin_v2:$pin".toByteArray())
             return bytes.joinToString("") { "%02x".format(it) }
+        }
+
+        fun hashPinHardened(
+            pin: String,
+            saltHexOverride: String? = null,
+            iterations: Int = AppSettingsEngine.PIN_PBKDF2_ITERATIONS
+        ): String {
+            val clean = pin.trim()
+            val safeIter = iterations.coerceIn(10_000, 300_000)
+            val saltBytes = if (!saltHexOverride.isNullOrBlank()) {
+                val hex = saltHexOverride.trim()
+                ByteArray(hex.length / 2) { i ->
+                    hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                }
+            } else {
+                ByteArray(16).also { SecureRandom().nextBytes(it) }
+            }
+            val spec = PBEKeySpec(clean.toCharArray(), saltBytes, safeIter, 256)
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val derived = factory.generateSecret(spec).encoded
+            spec.clearPassword()
+            val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
+            val hashHex = derived.joinToString("") { "%02x".format(it) }
+            return "v3_pbkdf2:$saltHex:$safeIter:$hashHex"
+        }
+
+        fun verifyPinHash(pin: String, storedHash: String): Boolean {
+            val clean = pin.trim()
+            val expected = storedHash.trim()
+            if (clean.isEmpty() || expected.isEmpty()) return false
+            if (expected.startsWith("v3_pbkdf2:")) {
+                val parts = expected.split(":")
+                if (parts.size != 4) return false
+                val saltHex = parts[1]
+                val iterRaw = parts[2]
+                val hashHex = parts[3]
+                val iter = iterRaw.toIntOrNull() ?: return false
+                val hexRegex = Regex("^[0-9a-fA-F]+$")
+                if (saltHex.length !in 16..128 || saltHex.length % 2 != 0 || !hexRegex.matches(saltHex)) return false
+                if (!iterRaw.all { it.isDigit() } || iter !in 10_000..300_000) return false
+                if (hashHex.length != 64 || !hexRegex.matches(hashHex)) return false
+                val actual = runCatching { hashPinHardened(clean, saltHex, iter) }.getOrNull() ?: return false
+                return AppSettingsEngine.constantTimeEquals(actual, expected.lowercase())
+            }
+            val legacyActual = hashPin(clean)
+            return AppSettingsEngine.constantTimeEquals(legacyActual, expected)
         }
     }
 
@@ -291,6 +345,8 @@ class AppSettingsRepository(private val context: Context) {
             requirePinForExport = p[K_PIN_EXPORT] ?: false,
             maskFinancialValues = p[K_MASK_FINANCE] ?: false,
             enableAuditTrail = p[K_AUDIT_TRAIL] ?: true,
+            pinFailedAttempts = (p[K_PIN_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
+            pinLockoutUntilMs = (p[K_PIN_LOCKOUT_UNTIL_MS] ?: 0L).coerceAtLeast(0L),
 
             pdfPaperSize = p[K_PDF_PAPER] ?: "A4",
             pdfIncludeGstinBank = p[K_PDF_GSTIN] ?: true,
@@ -384,6 +440,8 @@ class AppSettingsRepository(private val context: Context) {
             p[K_PIN_EXPORT] = updated.requirePinForExport
             p[K_MASK_FINANCE] = updated.maskFinancialValues
             p[K_AUDIT_TRAIL] = updated.enableAuditTrail
+            p[K_PIN_FAILED_ATTEMPTS] = updated.pinFailedAttempts.coerceAtLeast(0)
+            p[K_PIN_LOCKOUT_UNTIL_MS] = updated.pinLockoutUntilMs.coerceAtLeast(0L)
 
             p[K_PDF_PAPER] = updated.pdfPaperSize
             p[K_PDF_GSTIN] = updated.pdfIncludeGstinBank

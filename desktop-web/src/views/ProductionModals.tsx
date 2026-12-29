@@ -29,6 +29,17 @@ import {
   loadLocalDraft,
   useDraftAutoSave,
 } from '../lib/formDrafts';
+import { GuidedFormStepper } from '../components/GuidedFormStepper';
+import { ConflictDiffModal } from '../components/ConflictDiffModal';
+import {
+  analyzeEditConflict,
+  applyConflictResolutions,
+  createConflictBaseline,
+  PRC_ORDER_DIFF_FIELDS,
+  type ConflictAnalysisResult,
+  type ConflictBaselineSnapshot,
+  type FieldDiffItem,
+} from '../lib/conflictDiffEngine';
 import {
   buildDefaultPrcMaterials,
   buildDefaultPrcRoute,
@@ -297,12 +308,34 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
     ]
   );
 
+  const [prcStep, setPrcStep] = useState(0);
+  const [prcDraftSavedAt, setPrcDraftSavedAt] = useState<number | null>(null);
+  const prcBaselineRef = useRef<ConflictBaselineSnapshot<Record<string, unknown>> | null>(null);
+  const [prcConflictAnalysis, setPrcConflictAnalysis] = useState<ConflictAnalysisResult | null>(null);
+  const [prcPendingPayload, setPrcPendingPayload] = useState<Record<string, unknown> | null>(null);
+
+  useEffect(() => {
+    if (!open || !editing?.id) {
+      prcBaselineRef.current = null;
+      setPrcConflictAnalysis(null);
+      setPrcPendingPayload(null);
+      return;
+    }
+    prcBaselineRef.current = createConflictBaseline({
+      entityType: 'PRC',
+      entityId: editing.id,
+      label: editing.prcNo || editing.id,
+      record: editing as unknown as Record<string, unknown>,
+    });
+  }, [open, editing?.id]);
+
   useDraftAutoSave({
     open,
     draftKey: prcSessionKey,
     sessionKey: prcSessionKey,
     snapshot: prcSnapshot,
     baselineRef,
+    onSavedAt: setPrcDraftSavedAt,
   });
 
   const handleProductChange = (val: string) => {
@@ -372,41 +405,61 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
         setFormError('PRC materials or process route data is too large to save. Reduce line items.');
         return;
       }
+      const payload: Record<string, unknown> = {
+        prcNo: prcNo.trim(),
+        prcDate: prcDate.trim() || todayIsoDate(),
+        targetDate: targetDate.trim() || prcDate.trim() || todayIsoDate(),
+        customerName: customerName.trim() || 'SELF',
+        soNo: soNo.trim(),
+        soDate: soDate.trim(),
+        custPoNo: custPoNo.trim(),
+        productName: productName.trim(),
+        valveCategory,
+        mfgRoute,
+        prcType,
+        batchNo: batchNo.trim(),
+        heatNo: heatNo.trim(),
+        qty: parsedQty,
+        completedQty: parsedDone,
+        rejectedQty: editing?.rejectedQty || 0,
+        currentStage,
+        pendingQcQty: editing?.pendingQcQty || 0,
+        stageStockQty: editing ? editing.stageStockQty : parsedQty,
+        status,
+        revisionNo: revisionNo.trim() || 'R0',
+        instruction: instruction.trim(),
+        remark: remark.trim(),
+        orderValue: Number(orderValue) || 0,
+        requiredMaterialsJson,
+        processRouteJson,
+        issuedQty: editing?.issuedQty || 0,
+        allocationTarget: allocationTarget || (soNo.trim() ? 'SALES_ORDER' : 'GENERAL_STOCK'),
+        soLineKey: soLineKey.trim(),
+        allocatedSerials: allocatedSerials.trim(),
+      };
+
+      if (editing?.id && prcBaselineRef.current) {
+        const liveServer = allPrcOrders.find((p) => p.id === editing.id);
+        if (liveServer) {
+          const analysis = analyzeEditConflict({
+            baseline: prcBaselineRef.current,
+            localRecord: payload,
+            serverRecord: liveServer as unknown as Record<string, unknown>,
+            fieldSpecs: PRC_ORDER_DIFF_FIELDS,
+          });
+          if (analysis.hasConflict) {
+            setPrcPendingPayload(payload);
+            setPrcConflictAnalysis(analysis);
+            setSaving(false);
+            return;
+          }
+        }
+      }
+
       await saveRecord(
         FIRESTORE_COLLECTIONS.PRCS,
         editing?.id || null,
-        {
-          prcNo: prcNo.trim(),
-          prcDate: prcDate.trim() || todayIsoDate(),
-          targetDate: targetDate.trim() || prcDate.trim() || todayIsoDate(),
-          customerName: customerName.trim() || 'SELF',
-          soNo: soNo.trim(),
-          soDate: soDate.trim(),
-          custPoNo: custPoNo.trim(),
-          productName: productName.trim(),
-          valveCategory,
-          mfgRoute,
-          prcType,
-          batchNo: batchNo.trim(),
-          heatNo: heatNo.trim(),
-          qty: parsedQty,
-          completedQty: parsedDone,
-          rejectedQty: editing?.rejectedQty || 0,
-          currentStage,
-          pendingQcQty: editing?.pendingQcQty || 0,
-          stageStockQty: editing ? editing.stageStockQty : parsedQty,
-          status,
-          revisionNo: revisionNo.trim() || 'R0',
-          instruction: instruction.trim(),
-          remark: remark.trim(),
-          orderValue: Number(orderValue) || 0,
-          requiredMaterialsJson,
-          processRouteJson,
-          issuedQty: editing?.issuedQty || 0,
-          allocationTarget: allocationTarget || (soNo.trim() ? 'SALES_ORDER' : 'GENERAL_STOCK'),
-          soLineKey: soLineKey.trim(),
-          allocatedSerials: allocatedSerials.trim(),
-        },
+        payload,
         'Production',
         prcNo.trim()
       );
@@ -414,6 +467,39 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save PRC.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApplyPrcConflictMerge = async (resolvedItems: FieldDiffItem[]) => {
+    if (!editing?.id || !prcPendingPayload) return;
+    const liveServer = allPrcOrders.find((p) => p.id === editing.id);
+    if (!liveServer) {
+      setPrcConflictAnalysis(null);
+      return;
+    }
+    const merged = applyConflictResolutions(
+      liveServer as unknown as Record<string, unknown>,
+      resolvedItems,
+      prcPendingPayload
+    );
+    setSaving(true);
+    try {
+      await saveRecord(
+        FIRESTORE_COLLECTIONS.PRCS,
+        editing.id,
+        merged,
+        'Production',
+        prcNo.trim()
+      );
+      clearLocalDraft(prcSessionKey);
+      setPrcConflictAnalysis(null);
+      setPrcPendingPayload(null);
+      notify('Merged PRC updates saved cleanly.');
+      onClose();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to save merged PRC.');
     } finally {
       setSaving(false);
     }
@@ -440,6 +526,36 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
         </>
       }
     >
+      <GuidedFormStepper
+        steps={[
+          {
+            id: 'order',
+            label: 'Order & Spec',
+            description: 'PRC number, dates, customer, and valve product',
+            completed: Boolean(prcNo.trim() && productName.trim()),
+          },
+          {
+            id: 'heat',
+            label: 'Heat & Qty',
+            description: 'Heat/cast traceability, batch, and target order quantity',
+            completed: Boolean(Number(qty) > 0),
+          },
+          {
+            id: 'route',
+            label: 'Route & Stage',
+            description: 'Valve route, current shop-floor stage, and status',
+            completed: Boolean(currentStage),
+          },
+          {
+            id: 'notes',
+            label: 'Notes & Save',
+            description: 'Work instructions, remarks, and conflict-safe commit',
+          },
+        ]}
+        activeStep={prcStep}
+        onStepChange={setPrcStep}
+        lastSavedAt={prcDraftSavedAt ?? draftRestoredAt}
+      />
       <DraftRestoredBanner
         restoredAt={draftRestoredAt}
         onDiscard={() => {
@@ -448,6 +564,16 @@ export const PrcEditorModal: React.FC<PrcEditorModalProps> = ({ open, editing, p
         }}
       />
       <InlineFormError message={formError} />
+      <ConflictDiffModal
+        open={Boolean(prcConflictAnalysis)}
+        analysis={prcConflictAnalysis}
+        saving={saving}
+        onApplyMerge={(items) => void handleApplyPrcConflictMerge(items)}
+        onCancel={() => {
+          setPrcConflictAnalysis(null);
+          setPrcPendingPayload(null);
+        }}
+      />
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Field label="PRC Number *" value={prcNo} onChange={setPrcNo} mono />
         <Field label="PRC Date *" value={prcDate} onChange={setPrcDate} type="date" />
@@ -847,12 +973,16 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
     [challanNo, challanDate, deliveryDate, vendorName, transportName, vehicleNo, remark, lines]
   );
 
+  const [outsourceStep, setOutsourceStep] = useState(0);
+  const [outsourceDraftSavedAt, setOutsourceDraftSavedAt] = useState<number | null>(null);
+
   useDraftAutoSave({
     open,
     draftKey: outsourceSessionKey,
     sessionKey: outsourceSessionKey,
     snapshot: outsourceSnapshot,
     baselineRef,
+    onSavedAt: setOutsourceDraftSavedAt,
   });
 
   const updateLine = (idx: number, patch: Partial<ChallanDraftLine>) => {
@@ -1067,6 +1197,35 @@ export const OutsourceChallanModal: React.FC<OutsourceChallanModalProps> = ({
         </>
       }
     >
+      <GuidedFormStepper
+        steps={[
+          {
+            id: 'vendor',
+            label: 'Vendor & Dates',
+            description: 'Jobwork challan number, subcontractor, and schedule dates',
+            completed: Boolean(challanNo.trim() && vendorName.trim()),
+          },
+          {
+            id: 'items',
+            label: `Items & Heat (${lines.length})`,
+            description: 'PRC link, valve specs, process operation, and grade',
+            completed: lines.length > 0,
+          },
+          {
+            id: 'cost',
+            label: 'Qty & Terms',
+            description: 'Challan quantities, contract rates, and material weights',
+          },
+          {
+            id: 'transport',
+            label: 'Transport & Save',
+            description: 'Transporter, vehicle number, remarks, and printable DC',
+          },
+        ]}
+        activeStep={outsourceStep}
+        onStepChange={setOutsourceStep}
+        lastSavedAt={outsourceDraftSavedAt ?? draftRestoredAt}
+      />
       <DraftRestoredBanner
         restoredAt={draftRestoredAt}
         onDiscard={() => {

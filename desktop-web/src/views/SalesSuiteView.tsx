@@ -285,7 +285,7 @@ export const SalesSuiteView: React.FC = () => {
     [orders, items, allPrcOrders, prcs, allDispatchRecords, dispatches]
   );
 
-  const debouncedSearch = useDebouncedValue(search, 280);
+  const debouncedSearch = useDebouncedValue(search, 300);
   const qLower = debouncedSearch.trim().toLowerCase();
 
   const filteredEnquiries = useMemo(

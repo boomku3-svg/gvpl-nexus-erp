@@ -105,6 +105,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.auth.isFirebaseReady
 import com.example.auth.saveAndInitializeFirebaseJson
+import com.example.auth.reauthenticateWithGoogleErp
 import com.example.auth.signOutFromErp
 import com.example.data.AccessStatus
 import com.example.data.AiSettingsRepository
@@ -434,7 +435,22 @@ fun ErpRootApp(
             if (appSettings.pinLockEnabled && appSettings.pinHash.isNotBlank() && !isPinUnlocked) {
                 AppLockPinGate(
                     expectedPinHash = appSettings.pinHash,
+                    failedAttempts = appSettings.pinFailedAttempts,
+                    lockoutUntilMs = appSettings.pinLockoutUntilMs,
+                    onLockoutChanged = { tries, until ->
+                        onUpdateSettings { it.copy(pinFailedAttempts = tries, pinLockoutUntilMs = until) }
+                    },
                     onUnlocked = { isPinUnlocked = true },
+                    onReauthUnlock = { onOk, onErr ->
+                        reauthenticateWithGoogleErp(
+                            context = context,
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            onSuccess = onOk,
+                            onError = onErr,
+                            onCancelled = { onErr("Google verification cancelled.") }
+                        )
+                    },
                     onEmergencySignOut = {
                         onUpdateSettings { it.copy(pinLockEnabled = false) }
                         signOutFromErp(context, credentialManager, scope) {
@@ -2294,8 +2310,13 @@ private fun AdaptiveErpShell(
         if (pendingPinConfirmAction && appSettings.pinLockEnabled && appSettings.pinHash.isNotBlank()) {
             VerifyPinDialog(
                 title = "Verify PIN to Delete",
-                description = "Enter your 4-digit security PIN to confirm '${activeConfirm.title}'.",
+                description = "Enter your 4 to 6 digit security PIN to confirm '${activeConfirm.title}'.",
                 expectedPinHash = appSettings.pinHash,
+                failedAttempts = appSettings.pinFailedAttempts,
+                lockoutUntilMs = appSettings.pinLockoutUntilMs,
+                onLockoutChanged = { tries, until ->
+                    onUpdateSettings { it.copy(pinFailedAttempts = tries, pinLockoutUntilMs = until) }
+                },
                 confirmLabel = "Verify & Proceed",
                 onDismiss = {
                     pendingPinConfirmAction = false

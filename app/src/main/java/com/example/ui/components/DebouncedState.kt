@@ -6,7 +6,7 @@ import androidx.compose.runtime.produceState
 import kotlinx.coroutines.delay
 
 object DebounceDefaults {
-    const val SEARCH_DEBOUNCE_MS = 280L
+    const val SEARCH_DEBOUNCE_MS = 300L
 }
 
 fun clampDebounceMillis(delayMillis: Long): Long {
@@ -18,7 +18,7 @@ fun clampDebounceMillis(delayMillis: Long): Long {
 }
 
 /**
- * Debounces rapid Compose text-input values (default 280ms) inside a lifecycle-aware
+ * Debounces rapid Compose text-input values (default 300ms) inside a lifecycle-aware
  * produceState coroutine so prior delay jobs cancel automatically on keystrokes or disposal.
  */
 @Composable

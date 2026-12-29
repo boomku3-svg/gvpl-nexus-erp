@@ -1111,60 +1111,67 @@ object Phase3Engines {
         """.trimIndent()
     }
 
-    // --- 10. ANDROID PHOTO PICKER COMPRESSION HELPER (<120 KB BASE64 DATA URL) ---
+    // --- 10. ANDROID PHOTO PICKER COMPRESSION HELPER (WebP MAX 1280px, FIRESTORE-SAFE DATA URL) ---
 
     fun compressImageUriToBase64DataUrl(
         context: Context,
         uri: Uri,
-        maxDimensionPx: Int = 560,
-        jpegQuality: Int = 72
+        maxDimensionPx: Int = Phase2PerfDefaults.WEBP_MAX_DIMENSION_PX,
+        jpegQuality: Int = Phase2PerfDefaults.WEBP_DEFAULT_QUALITY
     ): String? {
         return try {
+            val safeCap = maxDimensionPx.coerceAtLeast(64)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             val maxOrig = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
             var sample = 1
-            while (maxOrig / sample > maxDimensionPx * 2) sample *= 2
+            while (maxOrig / sample > safeCap * 2) sample *= 2
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
             val decoded = context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, decodeOpts)
             } ?: return null
 
-            val ratio = min(1.0f, maxDimensionPx.toFloat() / max(decoded.width, decoded.height).coerceAtLeast(1))
-            val scaled = if (ratio < 0.99f) {
-                Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * ratio).roundToInt().coerceAtLeast(1),
-                    (decoded.height * ratio).roundToInt().coerceAtLeast(1),
-                    true
-                )
+            val dims = Phase2PerfEngine.computeScaledImageDimensions(decoded.width, decoded.height, safeCap)
+            val scaled = if (dims.scaled) {
+                Bitmap.createScaledBitmap(decoded, dims.width, dims.height, true)
             } else decoded
 
-            val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
-            var bytes = baos.toByteArray()
-            if (bytes.size > 95_000) {
-                baos.reset()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 52, baos)
-                bytes = baos.toByteArray()
+            @Suppress("DEPRECATION")
+            val webpFormat = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                Bitmap.CompressFormat.WEBP
             }
-            var dataUrl = "data:image/jpeg;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}"
-            if (dataUrl.length > 148_000) {
-                val thumbScale = min(1.0f, 320f / max(scaled.width, scaled.height).coerceAtLeast(1))
-                val thumbBmp = if (thumbScale < 0.99f) {
-                    Bitmap.createScaledBitmap(
-                        scaled,
-                        (scaled.width * thumbScale).roundToInt().coerceAtLeast(1),
-                        (scaled.height * thumbScale).roundToInt().coerceAtLeast(1),
-                        true
-                    )
-                } else scaled
-                baos.reset()
-                thumbBmp.compress(Bitmap.CompressFormat.JPEG, 42, baos)
-                bytes = baos.toByteArray()
-                if (thumbBmp !== scaled) thumbBmp.recycle()
-                dataUrl = "data:image/jpeg;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}"
+
+            fun encode(bmp: Bitmap, q: Int): String {
+                val baos = ByteArrayOutputStream()
+                val ok = bmp.compress(webpFormat, q.coerceIn(20, 95), baos)
+                return if (ok && baos.size() > 0) {
+                    "data:image/webp;base64,${Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)}"
+                } else {
+                    baos.reset()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, q.coerceIn(20, 95), baos)
+                    "data:image/jpeg;base64,${Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)}"
+                }
             }
+
+            var currentBmp = scaled
+            var dataUrl = encode(currentBmp, jpegQuality)
+            if (dataUrl.length > 140_000) {
+                dataUrl = encode(currentBmp, 58)
+            }
+            var nextDim = (max(currentBmp.width, currentBmp.height) * 0.65f).roundToInt()
+            var attempts = 0
+            while (dataUrl.length > 148_000 && attempts < 3) {
+                val stepDims = Phase2PerfEngine.computeScaledImageDimensions(currentBmp.width, currentBmp.height, max(240, nextDim))
+                val smaller = Bitmap.createScaledBitmap(currentBmp, stepDims.width, stepDims.height, true)
+                if (currentBmp !== scaled && currentBmp !== decoded) currentBmp.recycle()
+                currentBmp = smaller
+                dataUrl = encode(currentBmp, max(35, 52 - attempts * 8))
+                nextDim = (nextDim * 0.65f).roundToInt()
+                attempts++
+            }
+            if (currentBmp !== scaled && currentBmp !== decoded) currentBmp.recycle()
             if (scaled !== decoded) scaled.recycle()
             decoded.recycle()
             if (dataUrl.length <= 148_000) dataUrl else null
