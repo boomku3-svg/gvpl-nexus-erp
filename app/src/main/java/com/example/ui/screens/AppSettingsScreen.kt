@@ -67,6 +67,7 @@ import com.example.data.Phase4Engines
 import com.example.data.ScreenCopilotLanguage
 import com.example.data.SettingsResetCategory
 import com.example.data.ThemeMode
+import com.example.ui.components.AdminDiagnosticsCard
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
@@ -134,6 +135,9 @@ fun AppSettingsScreen(
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
     val allFinanceVouchers by viewModel.allFinanceVouchers.collectAsStateWithLifecycle()
     val allPrcs by viewModel.allPrcs.collectAsStateWithLifecycle()
+    val allValveSerials by viewModel.allValveSerials.collectAsStateWithLifecycle()
+    val allOutsourceChallans by viewModel.allOutsourceChallans.collectAsStateWithLifecycle()
+    val allQcRecords by viewModel.allQcRecords.collectAsStateWithLifecycle()
     val allSalesDocs by viewModel.allSalesDocs.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
@@ -1490,6 +1494,26 @@ fun AppSettingsScreen(
                             }
                         }
                     }
+                }
+
+                item {
+                    val idemSummary = remember(pendingSyncCount, allValveSerials.size, allQcRecords.size) {
+                        viewModel.idempotencySummary()
+                    }
+                    AdminDiagnosticsCard(
+                        isAdmin = session.isAdmin,
+                        pinLockEnabled = settings.pinLockEnabled && settings.pinHash.isNotBlank(),
+                        pendingSyncCount = pendingSyncCount,
+                        fromCacheCount = fromCacheCount,
+                        syncErrorCount = syncErrorDetails.size,
+                        idempotencyDedupedHits = idemSummary.dedupedHits,
+                        idempotencyTracked = idemSummary.totalTracked,
+                        valveSerials = allValveSerials,
+                        prcs = allPrcs,
+                        outsourceChallans = allOutsourceChallans,
+                        qcRecords = allQcRecords,
+                        onNotify = { msg -> viewModel.showMessage(msg) }
+                    )
                 }
 
                 if (session.isAdmin) {

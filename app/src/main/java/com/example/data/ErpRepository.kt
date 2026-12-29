@@ -2395,6 +2395,8 @@ class ErpRepository(
 
     private val writeIdempotencyGuard = WriteIdempotencyGuard()
 
+    fun idempotencySummary(): IdempotencySummary = writeIdempotencyGuard.getSummary()
+
     suspend fun saveDocument(
         collectionName: String,
         docId: String?,
@@ -2414,7 +2416,7 @@ class ErpRepository(
                     return Result.failure(IllegalArgumentException(sizeErr))
                 }
                 val fp = buildAndroidWriteFingerprint(collectionName, null, payload)
-                writeIdempotencyGuard.runDeduped(fp, windowMs = 1500L) {
+                writeIdempotencyGuard.runWithRetry(fp, windowMs = 1500L, maxRetries = 1) {
                     val docRef = col.document()
                     docRef.set(payload).await()
                     scheduleGlobalRollupCounter(uid, members, collectionName, 1L)

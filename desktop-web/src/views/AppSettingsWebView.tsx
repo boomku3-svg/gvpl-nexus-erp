@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, Modal, SelectField, StatusBadge } from '../components/UiPrimitives';
+import { AdminDiagnosticsPanel } from '../components/AdminDiagnosticsPanel';
 import { todayIsoDate } from '../lib/csv';
 import {
   APP_BUILD_CODE,
@@ -1415,6 +1416,7 @@ export const AppSettingsWebView: React.FC<{
               )}
             </div>
           </div>
+          <AdminDiagnosticsPanel />
         </div>
       )}
 

@@ -2078,8 +2078,11 @@ private fun AdaptiveErpShell(
                             val obs = remember(showSyncDiagnosticsDialog, openCircuits) {
                                 com.example.data.AppObservability.tracker.snapshot(openCircuits)
                             }
+                            val idem = remember(showSyncDiagnosticsDialog) {
+                                viewModel.idempotencySummary()
+                            }
                             Text(
-                                "Telemetry: ${obs.totalOps} ops • p50 ${obs.p50Ms}ms • p95 ${obs.p95Ms}ms • Slow(>=800ms): ${obs.slowOps} • Errs: ${obs.errorOps}",
+                                "Telemetry: ${obs.totalOps} ops • p50 ${obs.p50Ms}ms • p95 ${obs.p95Ms}ms • Slow(>=800ms): ${obs.slowOps} • Errs: ${obs.errorOps} • Deduped: ${idem.dedupedHits}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (obs.slowOps > 0 || obs.errorOps > 0) t.warningInk else t.textSecondary
                             )

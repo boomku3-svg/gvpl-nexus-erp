@@ -33,6 +33,7 @@ import {
 } from '../lib/reportEngine';
 import { generateReportInWorker } from '../lib/erpWorkerClient';
 import { sharedWebObservability } from '../lib/observability';
+import { sharedJobQueue } from '../lib/priorityJobQueue';
 import { openOfficialReportPrint } from '../lib/reportPrintTemplates';
 import { exportToCsv } from '../lib/csv';
 import { computePrcJobCosting, type PrcJobCostRow } from '../lib/enterpriseEngines';
@@ -505,8 +506,39 @@ export const ReportHubView: React.FC = () => {
 
   const handleExportCsv = (filteredRows: ReportTableRow[]) => {
     const headers = result.columns.map((c) => c.label);
+    const filename = `gvpl_${selectedReportKey.replace(/[^a-zA-Z0-9]+/g, '_')}`;
+    if (filteredRows.length >= 250) {
+      sharedJobQueue.enqueue(
+        {
+          title: `Export ${result.title || selectedReportKey} (${filteredRows.length} rows)`,
+          category: 'REPORT_CSV',
+          priority: 'NORMAL',
+          initialDetail: 'Preparing CSV export...',
+        },
+        async (ctx) => {
+          const body: Array<Array<string | number>> = [];
+          const chunkSize = 200;
+          for (let i = 0; i < filteredRows.length; i += chunkSize) {
+            if (ctx.signal.aborted) return;
+            const slice = filteredRows.slice(i, i + chunkSize);
+            for (const r of slice) {
+              body.push(result.columns.map((c) => r.cells[c.key] ?? ''));
+            }
+            const pct = Math.min(90, Math.round(((i + slice.length) / filteredRows.length) * 90));
+            ctx.reportProgress(pct, `Formatted ${i + slice.length} / ${filteredRows.length} rows`);
+            await ctx.yieldToUi();
+          }
+          if (ctx.signal.aborted) return;
+          exportToCsv(filename, headers, body);
+          ctx.reportProgress(100, `Exported ${filteredRows.length} rows`);
+          notify(`Exported ${filteredRows.length} rows to CSV`, 'success');
+        }
+      );
+      notify(`Queued CSV export (${filteredRows.length} rows) in Background Jobs.`, 'info');
+      return;
+    }
     const body = filteredRows.map((r) => result.columns.map((c) => r.cells[c.key] ?? ''));
-    exportToCsv(`gvpl_${selectedReportKey.replace(/[^a-zA-Z0-9]+/g, '_')}`, headers, body);
+    exportToCsv(filename, headers, body);
     notify(`Exported ${filteredRows.length} rows to CSV`, 'success');
   };
 

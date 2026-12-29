@@ -46,6 +46,7 @@ import {
 import { ErpProvider, useErp, useErpToasts } from './context/ErpContext';
 import { AuthGate } from './components/AuthGate';
 import { AppLockPinGateWeb } from './components/PinLockWebModal';
+import { BackgroundJobsControl } from './components/BackgroundJobsDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GvplDostEmblem } from './components/GvplDostEmblem';
 import { ModuleSkeletonLoader, UpdateModal } from './components/UiPrimitives';
@@ -94,6 +95,7 @@ import {
 import { GVPL_LOGO_ICON_DATA_URI } from './lib/gvplPrintBrand';
 import { buildSyncErrorSignature, shouldShowPartialSyncBanner } from './lib/dashboardMetrics';
 import { sharedWebObservability } from './lib/observability';
+import { sharedWriteIdempotency } from './lib/idempotencyGuard';
 import { sharedCircuitBreaker } from './lib/resilientFetch';
 import { parseDeepLinkQuery } from './lib/localeAndDeepLink';
 import {
@@ -813,6 +815,8 @@ const ErpWorkspaceShell: React.FC = () => {
               <span>{webAppSettings.activeOperatorMode === 'APPROVER' ? 'APPROVER' : 'MAKER'}</span>
             </button>
 
+            <BackgroundJobsControl />
+
             <button
               type="button"
               onClick={() => setApprovalsInboxOpen(true)}
@@ -1339,6 +1343,7 @@ const ErpWorkspaceShell: React.FC = () => {
                 </div>
                 {(() => {
                   const snap = sharedWebObservability.snapshot(sharedCircuitBreaker.listOpenOrHalfOpen());
+                  const idem = sharedWriteIdempotency.getSummary();
                   return (
                     <div className="flex flex-col gap-1 pt-1 border-t border-[var(--gvpl-border)]">
                       <div className="flex items-center justify-between gap-2">
@@ -1355,6 +1360,12 @@ const ErpWorkspaceShell: React.FC = () => {
                           }`}
                         >
                           {snap.slowOps} / {snap.errorOps}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[var(--gvpl-text-meta)]">Idempotency Shield</span>
+                        <span className="font-mono font-semibold">
+                          {idem.dedupedHits} blocked / {idem.totalTracked} tracked
                         </span>
                       </div>
                       {snap.openCircuits.length > 0 && (
@@ -1423,6 +1434,7 @@ const ErpWorkspaceShell: React.FC = () => {
                     `Cached Collections: ${fromCacheCount}`,
                     `Sanitized Docs: ${sanitizedRecordCount}`,
                     `Telemetry: ops=${snap.totalOps}, p50=${snap.p50Ms}ms, p95=${snap.p95Ms}ms, slow=${snap.slowOps}, errs=${snap.errorOps}`,
+                    `Idempotency Shield: deduped=${sharedWriteIdempotency.getSummary().dedupedHits}, tracked=${sharedWriteIdempotency.getSummary().totalTracked}`,
                     `Open Circuits: ${snap.openCircuits.length > 0 ? snap.openCircuits.join(', ') : 'None'}`,
                     `Failing Collections (${failingLines.length}):`,
                     ...(failingLines.length > 0 ? failingLines : ['  None']),

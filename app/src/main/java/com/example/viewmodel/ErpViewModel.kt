@@ -596,6 +596,8 @@ class ErpViewModel(
         }
     }
 
+    fun idempotencySummary(): com.example.data.IdempotencySummary = repository.idempotencySummary()
+
     fun clearLocalCacheAndResync(cacheDir: File) {
         if (isForceSyncing.value) return
         viewModelScope.launch {

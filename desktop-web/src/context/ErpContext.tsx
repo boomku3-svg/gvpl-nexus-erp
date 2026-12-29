@@ -5195,47 +5195,53 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
       const fp = buildWriteFingerprint(collectionName, id || undefined, clean);
-      const { targetId, deduplicated } = await sharedWriteIdempotency.runDeduped(fp, 1500, async () => {
-        const nextId = id || slugId(collectionName.replace(/_/g, '').slice(0, 4));
-        const ref = doc(wsCol(handles.db, collectionName), nextId);
-        if (id) {
-          try {
-            await updateDoc(ref, {
-              ...clean,
-              memberUids: membersList,
-              updatedAt: serverTimestamp(),
-            });
-          } catch (updateErr) {
-            const code = (updateErr as { code?: string })?.code;
-            if (code === 'not-found') {
-              await setDoc(ref, {
+      const { targetId, deduplicated } = await sharedWriteIdempotency.runWithRetry(
+        fp,
+        1500,
+        async () => {
+          const nextId = id || slugId(collectionName.replace(/_/g, '').slice(0, 4));
+          const ref = doc(wsCol(handles.db, collectionName), nextId);
+          if (id) {
+            try {
+              await updateDoc(ref, {
                 ...clean,
                 memberUids: membersList,
-                createdBy: user.uid,
-                createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               });
-            } else {
-              throw updateErr;
+            } catch (updateErr) {
+              const code = (updateErr as { code?: string })?.code;
+              if (code === 'not-found') {
+                await setDoc(ref, {
+                  ...clean,
+                  memberUids: membersList,
+                  createdBy: user.uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                throw updateErr;
+              }
             }
+            await writeAudit(handles.db, user, moduleLabel, 'UPDATE', docRefLabel, `Updated ${docRefLabel} from Desktop`);
+            notify(`${docRefLabel} updated in cloud.`, 'success');
+          } else {
+            await setDoc(ref, {
+              ...clean,
+              memberUids: membersList,
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            void bumpGlobalRollupCounter(handles.db, user.uid, membersList, collectionName, 1);
+            await writeAudit(handles.db, user, moduleLabel, 'CREATE', docRefLabel, `Created ${docRefLabel} from Desktop`);
+            notify(`${docRefLabel} saved to cloud.`, 'success');
           }
-          await writeAudit(handles.db, user, moduleLabel, 'UPDATE', docRefLabel, `Updated ${docRefLabel} from Desktop`);
-          notify(`${docRefLabel} updated in cloud.`, 'success');
-        } else {
-          await setDoc(ref, {
-            ...clean,
-            memberUids: membersList,
-            createdBy: user.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          void bumpGlobalRollupCounter(handles.db, user.uid, membersList, collectionName, 1);
-          await writeAudit(handles.db, user, moduleLabel, 'CREATE', docRefLabel, `Created ${docRefLabel} from Desktop`);
-          notify(`${docRefLabel} saved to cloud.`, 'success');
-        }
-        return nextId;
-      });
+          return nextId;
+        },
+        { maxRetries: 1 }
+      );
       if (deduplicated) {
+        notify(`Duplicate write blocked for ${docRefLabel} — returning saved record.`, 'info');
         return targetId;
       }
 
