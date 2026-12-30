@@ -218,9 +218,12 @@ export function validateAndNormalizeConfigMaster(
   let parentGroup = (raw.parentGroup || '').trim();
   let nature = (raw.nature || '').trim();
   let effectIn = (raw.effectIn || '').trim();
-  let numericA = Number(raw.numericA);
-  let numericB = Number(raw.numericB);
-  let numericC = Number(raw.numericC);
+  const rawNumericA = Number(raw.numericA);
+  const rawNumericB = Number(raw.numericB);
+  const rawNumericC = Number(raw.numericC);
+  let numericA = rawNumericA;
+  let numericB = rawNumericB;
+  let numericC = rawNumericC;
   const flagA = Boolean(raw.flagA);
   let flagB = Boolean(raw.flagB);
   let subtitle = (raw.subtitle || '').trim();
@@ -325,8 +328,12 @@ export function validateAndNormalizeConfigMaster(
     }
     case 'TEST_TYPE': {
       code = code.toUpperCase();
-      if (numericA < 0 || numericB < 0 || numericC < 0) {
-        hardErrors.push('Tonnage sampling quantities cannot be negative.');
+      if (
+        !Number.isFinite(rawNumericA) || rawNumericA < 0 ||
+        !Number.isFinite(rawNumericB) || rawNumericB < 0 ||
+        !Number.isFinite(rawNumericC) || rawNumericC < 0
+      ) {
+        hardErrors.push('Tonnage sampling quantities must be finite non-negative numbers.');
       }
       break;
     }

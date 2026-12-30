@@ -291,4 +291,17 @@ class AccountValidationTest {
         assertFalse(infDistance.isValid)
         assertTrue(infDistance.hardErrors.any { it.contains("Distance", ignoreCase = true) })
     }
+
+    @Test
+    fun emptyCreditDaysAndDistanceTextResetToZero() {
+        val cleared = AccountValidation.validateAndNormalizeParty(
+            raw = sampleParty(creditDays = 45, distanceKm = 180.5),
+            existingParties = emptyList(),
+            creditDaysText = "",
+            distanceKmText = "   "
+        )
+        assertTrue(cleared.isValid)
+        assertEquals(0, cleared.normalized.creditDays)
+        assertEquals(0.0, cleared.normalized.distanceKm, 0.0001)
+    }
 }

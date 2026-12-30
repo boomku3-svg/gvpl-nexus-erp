@@ -266,6 +266,14 @@
         { "fieldPath": "module", "order": "ASCENDING" },
         { "fieldPath": "updatedAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "qc_records",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "qcModule", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

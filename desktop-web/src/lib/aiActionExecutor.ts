@@ -16,6 +16,7 @@ import {
 } from './accountsGstValidation';
 import type { AgentAction } from './geminiAi';
 import { validateAndNormalizeItem } from './itemValidation';
+import { validateStoreStockIssue } from './storeValidation';
 
 export interface AiActionContextBridge {
   financialYear: string;
@@ -702,6 +703,31 @@ export async function executeConfirmedAgentAction(
         );
         const itemName = strVal(p.itemName, 'Raw Material Item');
         const qty = Math.max(0.01, numVal(p.qty, 10));
+        const location = strVal(p.location, 'MAIN-STORE');
+        const rack = strVal(p.rack, 'RACK-1');
+        const heatBatchNo = strVal(p.heatBatchNo);
+        if (txnType === 'RM_ISSUE' || txnType === 'OUT_CHALLAN') {
+          const stockError = validateStoreStockIssue({
+            txnType,
+            entries: [
+              {
+                itemName,
+                qty,
+                location,
+                rack,
+                heatBatchNo,
+              },
+            ],
+            items: (bridge.items || []) as ItemRecord[],
+            storeTxns: (bridge.storeTxns || []) as StoreTxnRecord[],
+          });
+          if (stockError) {
+            return {
+              ok: false,
+              message: stockError,
+            };
+          }
+        }
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
           null,
@@ -716,11 +742,11 @@ export async function executeConfirmedAgentAction(
             itemName,
             itemCategory: strVal(p.itemCategory, 'Raw Material'),
             uom: strVal(p.uom, 'NOS'),
-            location: strVal(p.location, 'MAIN-STORE'),
-            rack: strVal(p.rack, 'RACK-1'),
-            heatBatchNo: strVal(p.heatBatchNo),
+            location,
+            rack,
+            heatBatchNo,
             qty,
-            acceptedQty: txnType === 'MANUAL_REJECTION' ? 0 : qty,
+            acceptedQty: txnType === 'MANUAL_REJECTION' || txnType === 'GRN' ? 0 : qty,
             rejectedQty: txnType === 'MANUAL_REJECTION' ? qty : 0,
             stockBefore: 0,
             price: numVal(p.price, 0),

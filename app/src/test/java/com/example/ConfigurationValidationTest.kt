@@ -207,4 +207,23 @@ class ConfigurationValidationTest {
         assertTrue(mismatchCompany.isValid)
         assertTrue(mismatchCompany.softWarnings.any { it.contains("PAN", ignoreCase = true) })
     }
+
+    @Test
+    fun testTypeRejectsNonFiniteSamplingQuantities() {
+        val nanA = ConfigurationValidation.validateAndNormalizeConfigMaster(
+            ConfigMasterRecord(masterType = "TEST_TYPE", code = "UT", name = "Ultrasonic", numericA = Double.NaN),
+            emptyList()
+        )
+        assertFalse(nanA.isValid)
+        val infB = ConfigurationValidation.validateAndNormalizeConfigMaster(
+            ConfigMasterRecord(masterType = "TEST_TYPE", code = "RT", name = "Radiography", numericB = Double.POSITIVE_INFINITY),
+            emptyList()
+        )
+        assertFalse(infB.isValid)
+        val negInfC = ConfigurationValidation.validateAndNormalizeConfigMaster(
+            ConfigMasterRecord(masterType = "TEST_TYPE", code = "PT", name = "Penetrant", numericC = Double.NEGATIVE_INFINITY),
+            emptyList()
+        )
+        assertFalse(negInfC.isValid)
+    }
 }

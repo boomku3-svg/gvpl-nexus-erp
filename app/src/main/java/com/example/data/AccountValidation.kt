@@ -81,13 +81,18 @@ object AccountValidation {
         val address = raw.address.trim()
 
         // Numeric parsing with strict NaN/negative protection
-        val creditDays = if (creditDaysText != null && creditDaysText.trim().isNotEmpty()) {
-            val parsed = creditDaysText.trim().toDoubleOrNull()
-            if (parsed == null || !parsed.isFinite() || parsed < 0.0 || parsed > 3650.0) {
-                errors += "Credit Days must be a valid number between 0 and 3650."
+        val creditDays = if (creditDaysText != null) {
+            val trimmed = creditDaysText.trim()
+            if (trimmed.isEmpty()) {
                 0
             } else {
-                parsed.roundToInt()
+                val parsed = trimmed.toDoubleOrNull()
+                if (parsed == null || !parsed.isFinite() || parsed < 0.0 || parsed > 3650.0) {
+                    errors += "Credit Days must be a valid number between 0 and 3650."
+                    0
+                } else {
+                    parsed.roundToInt()
+                }
             }
         } else {
             if (raw.creditDays < 0 || raw.creditDays > 3650) {
@@ -99,13 +104,18 @@ object AccountValidation {
         }
 
         val distanceKm = if (isCustomerOrLead) {
-            if (distanceKmText != null && distanceKmText.trim().isNotEmpty()) {
-                val parsed = distanceKmText.trim().toDoubleOrNull()
-                if (parsed == null || !parsed.isFinite() || parsed < 0.0 || parsed > 50000.0) {
-                    errors += "Distance (Km) must be a valid non-negative number."
+            if (distanceKmText != null) {
+                val trimmed = distanceKmText.trim()
+                if (trimmed.isEmpty()) {
                     0.0
                 } else {
-                    parsed
+                    val parsed = trimmed.toDoubleOrNull()
+                    if (parsed == null || !parsed.isFinite() || parsed < 0.0 || parsed > 50000.0) {
+                        errors += "Distance (Km) must be a valid non-negative number."
+                        0.0
+                    } else {
+                        parsed
+                    }
                 }
             } else {
                 if (!raw.distanceKm.isFinite() || raw.distanceKm < 0.0 || raw.distanceKm > 50000.0) {

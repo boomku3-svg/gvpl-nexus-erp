@@ -298,3 +298,20 @@ test('deterministicPartyDocId matches canonical Android/PC seeded IDs', () => {
   assert.equal(deterministicPartyDocId('SUPPLIER', 14), 'acct_sup_14');
   assert.equal(deterministicPartyDocId('VENDOR', 6), 'acct_vnd_6');
 });
+
+test('validateAndNormalizeParty resets creditDays and distanceKm to 0 when explicitly passed empty string', () => {
+  const { id: _id, memberUids: _m, createdBy: _c, ...raw } = makeParty({
+    creditDays: 45,
+    distanceKm: 180.5,
+  });
+  const res = validateAndNormalizeParty({
+    raw,
+    editingId: null,
+    existingParties: [],
+    creditDaysText: '',
+    distanceKmText: '   ',
+  });
+  assert.equal(res.isValid, true);
+  assert.equal(res.normalized.creditDays, 0);
+  assert.equal(res.normalized.distanceKm, 0);
+});

@@ -286,8 +286,12 @@ object ConfigurationValidation {
 
             "TEST_TYPE" -> {
                 code = code.uppercase()
-                if (numericA < 0.0 || numericB < 0.0 || numericC < 0.0) {
-                    errors += "Tonnage sampling quantities cannot be negative."
+                if (
+                    !numericA.isFinite() || numericA < 0.0 ||
+                    !numericB.isFinite() || numericB < 0.0 ||
+                    !numericC.isFinite() || numericC < 0.0
+                ) {
+                    errors += "Tonnage sampling quantities must be finite non-negative numbers."
                 }
             }
 

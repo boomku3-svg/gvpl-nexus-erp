@@ -330,11 +330,14 @@ export async function transferAllWorkspaceData(
   let copiedDocs = 0;
   const failedCollections: Record<string, string> = {};
 
+  const allTransferCollections = [...WORKSPACE_COLLECTIONS, ...OPTIONAL_RESTORE_COLLECTIONS];
+  const totalCollectionsCount = allTransferCollections.length;
+
   onProgress({
     running: true,
     phase: 'Copying workspace root metadata...',
     collectionIndex: 0,
-    totalCollections: WORKSPACE_COLLECTIONS.length,
+    totalCollections: totalCollectionsCount,
     copiedDocs: 0,
   });
 
@@ -355,13 +358,13 @@ export async function transferAllWorkspaceData(
     failedCollections.workspaces = formatStorageError(err);
   }
 
-  for (let i = 0; i < WORKSPACE_COLLECTIONS.length; i++) {
-    const col = WORKSPACE_COLLECTIONS[i];
+  for (let i = 0; i < totalCollectionsCount; i++) {
+    const col = allTransferCollections[i];
     onProgress({
       running: true,
-      phase: `Transferring ${col.label} (${i + 1}/${WORKSPACE_COLLECTIONS.length})...`,
+      phase: `Transferring ${col.label} (${i + 1}/${totalCollectionsCount})...`,
       collectionIndex: i + 1,
-      totalCollections: WORKSPACE_COLLECTIONS.length,
+      totalCollections: totalCollectionsCount,
       copiedDocs,
       failedCollections: { ...failedCollections },
     });
@@ -403,7 +406,7 @@ export async function transferAllWorkspaceData(
         running: true,
         phase: `Failed on ${col.label}: ${formatStorageError(err)}`,
         collectionIndex: i + 1,
-        totalCollections: WORKSPACE_COLLECTIONS.length,
+        totalCollections: totalCollectionsCount,
         copiedDocs,
         error: summarizeStorageFailures(failedCollections),
         failedCollections: { ...failedCollections },
@@ -416,8 +419,8 @@ export async function transferAllWorkspaceData(
     onProgress({
       running: false,
       phase: `Transfer failed on ${Object.keys(failedCollections).length} collection(s)`,
-      collectionIndex: WORKSPACE_COLLECTIONS.length,
-      totalCollections: WORKSPACE_COLLECTIONS.length,
+      collectionIndex: totalCollectionsCount,
+      totalCollections: totalCollectionsCount,
       copiedDocs,
       error: failureMsg,
       failedCollections: { ...failedCollections },
@@ -430,8 +433,8 @@ export async function transferAllWorkspaceData(
   onProgress({
     running: false,
     phase: 'Transfer complete',
-    collectionIndex: WORKSPACE_COLLECTIONS.length,
-    totalCollections: WORKSPACE_COLLECTIONS.length,
+    collectionIndex: totalCollectionsCount,
+    totalCollections: totalCollectionsCount,
     copiedDocs,
     summary,
   });
@@ -490,7 +493,8 @@ export async function exportCompleteWorkspaceJson(db: Firestore, profile: Storag
     failedCollections.workspaces = formatStorageError(err);
   }
 
-  for (const col of WORKSPACE_COLLECTIONS) {
+  const allExportCollections = [...WORKSPACE_COLLECTIONS, ...OPTIONAL_RESTORE_COLLECTIONS];
+  for (const col of allExportCollections) {
     const colMap: Record<string, unknown> = {};
     try {
       const snap = await retryWithBackoff(() => getDocs(collection(srcWs, col.key)));

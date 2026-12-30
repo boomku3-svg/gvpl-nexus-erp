@@ -125,12 +125,17 @@ export function validateAndNormalizeParty(params: {
   const address = String(raw.address || '').trim();
 
   let creditDays = 0;
-  if (creditDaysText !== undefined && creditDaysText.trim() !== '') {
-    const parsed = Number(creditDaysText.trim());
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 3650) {
-      hardErrors.push('Credit Days must be a valid number between 0 and 3650.');
+  if (creditDaysText !== undefined) {
+    const trimmed = creditDaysText.trim();
+    if (trimmed === '') {
+      creditDays = 0;
     } else {
-      creditDays = Math.round(parsed);
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 3650) {
+        hardErrors.push('Credit Days must be a valid number between 0 and 3650.');
+      } else {
+        creditDays = Math.round(parsed);
+      }
     }
   } else {
     const parsed = Number(raw.creditDays ?? 0);
@@ -143,12 +148,17 @@ export function validateAndNormalizeParty(params: {
 
   let distanceKm = 0;
   if (isCustomerOrLead) {
-    if (distanceKmText !== undefined && distanceKmText.trim() !== '') {
-      const parsed = Number(distanceKmText.trim());
-      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 50000) {
-        hardErrors.push('Distance (Km) must be a valid non-negative number.');
+    if (distanceKmText !== undefined) {
+      const trimmed = distanceKmText.trim();
+      if (trimmed === '') {
+        distanceKm = 0;
       } else {
-        distanceKm = parsed;
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 50000) {
+          hardErrors.push('Distance (Km) must be a valid non-negative number.');
+        } else {
+          distanceKm = parsed;
+        }
       }
     } else {
       const parsed = Number(raw.distanceKm ?? 0);

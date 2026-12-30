@@ -73,6 +73,10 @@ object CloudStorageManager {
     private const val SECONDARY_APP_NAME = "gvpl-custom-storage"
     private val APPEND_ONLY_COLLECTIONS: Set<String> = setOf("audit_logs", "team_messages")
     private val OPTIONAL_BACKUP_COLLECTIONS: Set<String> = setOf("system_counters", "erp_rollups")
+    private val OPTIONAL_BACKUP_COLLECTION_PAIRS: List<Pair<String, String>> = listOf(
+        "system_counters" to "System Counters",
+        "erp_rollups" to "ERP Rollups"
+    )
     private val secondaryLifecycleMutex = Mutex()
 
     @Volatile
@@ -534,13 +538,16 @@ object CloudStorageManager {
             var copiedTotal = 0
             val failures = linkedMapOf<String, String>()
 
+            val allTransferCollections = WORKSPACE_COLLECTIONS + OPTIONAL_BACKUP_COLLECTION_PAIRS
+            val totalCollectionsCount = allTransferCollections.size
+
             onProgress(
                 StorageTransferProgress(
                     running = true,
                     phase = "Copying workspace root metadata...",
                     currentCollection = "workspaces",
                     collectionIndex = 0,
-                    totalCollections = WORKSPACE_COLLECTIONS.size,
+                    totalCollections = totalCollectionsCount,
                     copiedDocs = 0
                 )
             )
@@ -557,14 +564,14 @@ object CloudStorageManager {
                 failures["workspaces"] = formatStorageError(t)
             }
 
-            WORKSPACE_COLLECTIONS.forEachIndexed { idx, (colName, label) ->
+            allTransferCollections.forEachIndexed { idx, (colName, label) ->
                 onProgress(
                     StorageTransferProgress(
                         running = true,
-                        phase = "Transferring $label (${idx + 1}/${WORKSPACE_COLLECTIONS.size})...",
+                        phase = "Transferring $label (${idx + 1}/$totalCollectionsCount)...",
                         currentCollection = label,
                         collectionIndex = idx + 1,
-                        totalCollections = WORKSPACE_COLLECTIONS.size,
+                        totalCollections = totalCollectionsCount,
                         copiedDocs = copiedTotal,
                         failedCollections = failures.toMap()
                     )
@@ -608,7 +615,7 @@ object CloudStorageManager {
                             phase = "Failed on $label: ${formatStorageError(t)}",
                             currentCollection = label,
                             collectionIndex = idx + 1,
-                            totalCollections = WORKSPACE_COLLECTIONS.size,
+                            totalCollections = totalCollectionsCount,
                             copiedDocs = copiedTotal,
                             errorMessage = summarizeFailures(failures),
                             failedCollections = failures.toMap()
@@ -624,8 +631,8 @@ object CloudStorageManager {
                         running = false,
                         phase = "Transfer failed on ${failures.size} collection(s)",
                         currentCollection = "",
-                        collectionIndex = WORKSPACE_COLLECTIONS.size,
-                        totalCollections = WORKSPACE_COLLECTIONS.size,
+                        collectionIndex = totalCollectionsCount,
+                        totalCollections = totalCollectionsCount,
                         copiedDocs = copiedTotal,
                         lastSummary = "",
                         errorMessage = failureMsg,
@@ -635,14 +642,14 @@ object CloudStorageManager {
                 return Result.failure(IllegalStateException(failureMsg))
             }
 
-            val summary = "Transferred $copiedTotal documents across ${WORKSPACE_COLLECTIONS.size} collections."
+            val summary = "Transferred $copiedTotal documents across $totalCollectionsCount collections."
             onProgress(
                 StorageTransferProgress(
                     running = false,
                     phase = "Transfer complete",
                     currentCollection = "",
-                    collectionIndex = WORKSPACE_COLLECTIONS.size,
-                    totalCollections = WORKSPACE_COLLECTIONS.size,
+                    collectionIndex = totalCollectionsCount,
+                    totalCollections = totalCollectionsCount,
                     copiedDocs = copiedTotal,
                     lastSummary = summary
                 )
@@ -688,7 +695,8 @@ object CloudStorageManager {
 
                 val colsObj = JSONObject()
                 var totalDocs = 0
-                for ((colName, _) in WORKSPACE_COLLECTIONS) {
+                val allExportCollections = WORKSPACE_COLLECTIONS + OPTIONAL_BACKUP_COLLECTION_PAIRS
+                for ((colName, _) in allExportCollections) {
                     val colMap = JSONObject()
                     try {
                         val snap = retryWithBackoff { srcWs.collection(colName).get().await() }

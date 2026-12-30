@@ -271,3 +271,26 @@ test('EXPENSE percentage rejects values above 100 and CompanyInfo warns on GSTIN
   assert.equal(mismatchCompany.isValid, true);
   assert.ok(mismatchCompany.softWarnings.some((w) => /PAN/i.test(w)));
 });
+
+test('TEST_TYPE rejects NaN and Infinity tonnage sampling quantities', () => {
+  const nanA = validateAndNormalizeConfigMaster(
+    makeMaster({ masterType: 'TEST_TYPE', code: 'UT', name: 'Ultrasonic', numericA: Number.NaN }),
+    null,
+    []
+  );
+  assert.equal(nanA.isValid, false);
+
+  const infB = validateAndNormalizeConfigMaster(
+    makeMaster({ masterType: 'TEST_TYPE', code: 'RT', name: 'Radiography', numericB: Number.POSITIVE_INFINITY }),
+    null,
+    []
+  );
+  assert.equal(infB.isValid, false);
+
+  const negInfC = validateAndNormalizeConfigMaster(
+    makeMaster({ masterType: 'TEST_TYPE', code: 'PT', name: 'Penetrant', numericC: Number.NEGATIVE_INFINITY }),
+    null,
+    []
+  );
+  assert.equal(negInfC.isValid, false);
+});

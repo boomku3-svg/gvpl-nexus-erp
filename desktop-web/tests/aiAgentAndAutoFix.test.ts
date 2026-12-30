@@ -634,6 +634,42 @@ test('AI executor LOG_STORE_GRN uses docNo sequencing and LOG_PRODUCTION_STAGE l
   );
   assert.equal(grnRes.ok, true);
   assert.equal(grnRes.docNo, 'GRN/26-27/008');
+  const grnSave = saves.find((s) => s.collection === 'store_transactions' && s.payload.docNo === 'GRN/26-27/008');
+  assert.equal(grnSave?.payload.status, 'PENDING_INSPECTION');
+  assert.equal(grnSave?.payload.acceptedQty, 0);
+
+  const blockedIssue = await executeConfirmedAgentAction(
+    { type: 'LOG_RM_ISSUE', title: 'Issue', summary: '', payload: {} } as never,
+    { itemName: 'Body', qty: 4 },
+    bridge
+  );
+  assert.equal(blockedIssue.ok, false);
+  assert.match(blockedIssue.message, /insufficient stock/i);
+
+  const blockedChallan = await executeConfirmedAgentAction(
+    { type: 'LOG_OUT_CHALLAN', title: 'Challan', summary: '', payload: {} } as never,
+    { itemName: 'Body', qty: 2 },
+    bridge
+  );
+  assert.equal(blockedChallan.ok, false);
+  assert.match(blockedChallan.message, /insufficient stock/i);
+
+  bridge.items.push({
+    id: 'it_body',
+    itemName: 'Body',
+    uom: 'NOS',
+    minStockQty: 1,
+    itemCode: 'BDY-1',
+    hsnCode: '8481',
+    materialGrade: 'WCB',
+    stockQty: 5,
+  });
+  const allowedIssue = await executeConfirmedAgentAction(
+    { type: 'LOG_RM_ISSUE', title: 'Issue', summary: '', payload: {} } as never,
+    { itemName: 'Body', qty: 3 },
+    bridge
+  );
+  assert.equal(allowedIssue.ok, true);
 
   const missingPrc = await executeConfirmedAgentAction(
     { type: 'LOG_PRODUCTION_STAGE', title: 'Stage', summary: '', payload: {} } as never,

@@ -444,6 +444,31 @@ object AiActionExecutor {
                 val docNo = nextDocNo(prefix, viewModel.allStoreTxns.value.map { it.docNo }, activeFy)
                 val itemName = p.str("itemName", "Raw Material Item")
                 val qty = maxOf(0.01, p.dbl("qty", 10.0))
+                val location = p.str("location", "Main Store")
+                val rack = p.str("rack", "RM A-1")
+                val heatBatchNo = p.str("heatBatchNo")
+                if (txnType == "RM_ISSUE" || txnType == "OUT_CHALLAN") {
+                    val stockError = StoreValidation.validateStoreStockIssue(
+                        txnType = txnType,
+                        entries = listOf(
+                            StoreStockCheckLine(
+                                itemName = itemName,
+                                qty = qty,
+                                location = location,
+                                rack = rack,
+                                heatBatchNo = heatBatchNo
+                            )
+                        ),
+                        items = viewModel.items.value,
+                        storeTxns = viewModel.allStoreTxns.value
+                    )
+                    if (stockError != null) {
+                        return AiActionExecutionOutcome(
+                            ok = false,
+                            message = stockError
+                        )
+                    }
+                }
                 viewModel.saveStoreTxn(
                     StoreTxnRecord(
                         txnType = txnType,
@@ -456,11 +481,11 @@ object AiActionExecutor {
                         itemName = itemName,
                         itemCategory = p.str("itemCategory", "Raw Material"),
                         uom = p.str("uom", "NOS"),
-                        location = p.str("location", "Main Store"),
-                        rack = p.str("rack", "RM A-1"),
-                        heatBatchNo = p.str("heatBatchNo"),
+                        location = location,
+                        rack = rack,
+                        heatBatchNo = heatBatchNo,
                         qty = qty,
-                        acceptedQty = if (txnType == "MANUAL_REJECTION") 0.0 else qty,
+                        acceptedQty = if (txnType == "MANUAL_REJECTION" || txnType == "GRN") 0.0 else qty,
                         rejectedQty = if (txnType == "MANUAL_REJECTION") qty else 0.0,
                         price = p.dbl("price", 0.0),
                         returnable = p.str("returnable").equals("true", ignoreCase = true),
