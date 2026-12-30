@@ -7,13 +7,29 @@ import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.roundToLong
 
+data class TraceSpanRecord(
+    val traceId: String,
+    val spanName: String,
+    val durationMs: Long,
+    val ok: Boolean,
+    val timestamp: String,
+    val attributes: Map<String, String> = emptyMap()
+)
+
+data class ListenerHealthSummary(
+    val activeListeners: Int,
+    val staleListeners: Int,
+    val staleNames: List<String>
+)
+
 data class ObservabilityEvent(
     val timestamp: String,
     val operation: String,
     val durationMs: Long,
     val ok: Boolean,
     val slow: Boolean,
-    val detail: String
+    val detail: String,
+    val traceId: String = ""
 )
 
 data class OperationLatencySummary(
@@ -23,6 +39,7 @@ data class OperationLatencySummary(
     val slowCount: Int,
     val p50Ms: Long,
     val p95Ms: Long,
+    val p99Ms: Long = p95Ms,
     val maxMs: Long
 )
 
@@ -32,10 +49,13 @@ data class ObservabilitySnapshot(
     val slowOps: Int,
     val p50Ms: Long,
     val p95Ms: Long,
+    val p99Ms: Long = p95Ms,
     val slowThresholdMs: Long,
     val operations: List<OperationLatencySummary>,
     val recentEvents: List<ObservabilityEvent>,
-    val openCircuits: List<String>
+    val recentSpans: List<TraceSpanRecord> = emptyList(),
+    val openCircuits: List<String>,
+    val listenerHealth: ListenerHealthSummary = ListenerHealthSummary(0, 0, emptyList())
 )
 
 class ObservabilityTracker(
@@ -53,11 +73,66 @@ class ObservabilityTracker(
     private val buckets = LinkedHashMap<String, Bucket>()
     private val globalSamples = ArrayDeque<Long>()
     private val recentEvents = ArrayDeque<ObservabilityEvent>()
+    private val recentSpans = ArrayDeque<TraceSpanRecord>()
+    private val listenerHeartbeats = LinkedHashMap<String, Long>()
+    private var spanCounter = 0L
     private var totalOps = 0
     private var errorOps = 0
     private var slowOps = 0
 
-    fun recordOperation(operation: String, durationMs: Long, ok: Boolean, detail: String = "") {
+    fun recordListenerHeartbeat(listenerName: String, nowMs: Long = System.currentTimeMillis()) {
+        val clean = listenerName.trim().take(64)
+        if (clean.isEmpty()) return
+        synchronized(lock) {
+            listenerHeartbeats[clean] = nowMs
+        }
+    }
+
+    fun recordSpan(
+        spanName: String,
+        durationMs: Long,
+        ok: Boolean,
+        traceId: String = "",
+        attributes: Map<String, String> = emptyMap(),
+        detail: String = ""
+    ): TraceSpanRecord {
+        val cleanTrace = traceId.trim().ifBlank { nextTraceId() }
+        val cleanSpan = spanName.trim().ifBlank { "erp.op" }.take(64)
+        val dur = durationMs.coerceAtLeast(0L)
+        val scrubbedAttrs = attributes.entries.take(8).associate { (k, v) ->
+            k.take(32) to scrubSecrets(v).take(80)
+        }
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val rec = TraceSpanRecord(
+            traceId = cleanTrace,
+            spanName = cleanSpan,
+            durationMs = dur,
+            ok = ok,
+            timestamp = ts,
+            attributes = scrubbedAttrs
+        )
+        synchronized(lock) {
+            recentSpans.addFirst(rec)
+            while (recentSpans.size > MAX_EVENTS) {
+                recentSpans.removeLast()
+            }
+        }
+        recordOperation(cleanSpan, dur, ok, detail, cleanTrace)
+        return rec
+    }
+
+    private fun nextTraceId(): String = synchronized(lock) {
+        spanCounter += 1
+        "gvpl-${System.currentTimeMillis().toString(16)}-${spanCounter.toString(16).padStart(4, '0')}"
+    }
+
+    fun recordOperation(
+        operation: String,
+        durationMs: Long,
+        ok: Boolean,
+        detail: String = "",
+        traceId: String = ""
+    ) {
         val cleanOp = operation.trim().ifBlank { "unknown" }.take(64)
         val dur = durationMs.coerceAtLeast(0L)
         val isSlow = dur >= slowThresholdMs
@@ -91,7 +166,8 @@ class ObservabilityTracker(
                         durationMs = dur,
                         ok = ok,
                         slow = isSlow,
-                        detail = scrubSecrets(detail)
+                        detail = scrubSecrets(detail),
+                        traceId = traceId
                     )
                 )
                 while (recentEvents.size > MAX_EVENTS) {
@@ -101,7 +177,11 @@ class ObservabilityTracker(
         }
     }
 
-    fun snapshot(openCircuits: List<String> = emptyList()): ObservabilitySnapshot {
+    fun snapshot(
+        openCircuits: List<String> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+        staleListenerThresholdMs: Long = 120_000L
+    ): ObservabilitySnapshot {
         synchronized(lock) {
             val opList = buckets.entries.map { (op, b) ->
                 val list = b.samples.toList()
@@ -112,9 +192,15 @@ class ObservabilityTracker(
                     slowCount = b.slowCount,
                     p50Ms = computePercentile(list, 50),
                     p95Ms = computePercentile(list, 95),
+                    p99Ms = computePercentile(list, 99),
                     maxMs = b.maxMs
                 )
             }.sortedByDescending { it.p95Ms }
+
+            val staleNames = listenerHeartbeats.entries
+                .filter { (_, lastMs) -> nowMs - lastMs > staleListenerThresholdMs }
+                .map { it.key }
+                .sorted()
 
             val allSamples = globalSamples.toList()
             return ObservabilitySnapshot(
@@ -123,10 +209,17 @@ class ObservabilityTracker(
                 slowOps = slowOps,
                 p50Ms = computePercentile(allSamples, 50),
                 p95Ms = computePercentile(allSamples, 95),
+                p99Ms = computePercentile(allSamples, 99),
                 slowThresholdMs = slowThresholdMs,
                 operations = opList,
                 recentEvents = recentEvents.toList(),
-                openCircuits = openCircuits.toList()
+                recentSpans = recentSpans.toList(),
+                openCircuits = openCircuits.toList(),
+                listenerHealth = ListenerHealthSummary(
+                    activeListeners = listenerHeartbeats.size,
+                    staleListeners = staleNames.size,
+                    staleNames = staleNames
+                )
             )
         }
     }
@@ -136,6 +229,8 @@ class ObservabilityTracker(
             buckets.clear()
             globalSamples.clear()
             recentEvents.clear()
+            recentSpans.clear()
+            listenerHeartbeats.clear()
             totalOps = 0
             errorOps = 0
             slowOps = 0
@@ -147,25 +242,8 @@ class ObservabilityTracker(
         private const val MAX_SAMPLES = 80
         private const val MAX_EVENTS = 40
 
-        private val SECRET_PATTERNS = listOf(
-            Regex("""AIza[0-9A-Za-z\-_]{20,}"""),
-            Regex("""nvapi-[0-9A-Za-z\-_]{16,}"""),
-            Regex("""github_pat_[0-9A-Za-z_]{16,}"""),
-            Regex("""ghp_[0-9A-Za-z]{16,}"""),
-            Regex("""sk-or-v1-[0-9A-Za-z\-_]{8,}"""),
-            Regex("""sk-or-[0-9A-Za-z\-_]{8,}"""),
-            Regex("""sk-[0-9A-Za-z\-_]{16,}""")
-        )
-        private val BEARER_PATTERN = Regex("""(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}""")
-
-        fun scrubSecrets(raw: String): String {
-            var s = raw
-            for (p in SECRET_PATTERNS) {
-                s = s.replace(p, "[REDACTED]")
-            }
-            s = s.replace(BEARER_PATTERN, "$1[REDACTED]")
-            return s.take(180)
-        }
+        fun scrubSecrets(raw: String): String =
+            EnterpriseSecurityGuards.scrubSensitiveSecrets(raw).take(180)
 
         fun computePercentile(samples: List<Long>, percentile: Int): Long {
             if (samples.isEmpty()) return 0L

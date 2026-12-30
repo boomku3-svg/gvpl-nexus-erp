@@ -6,6 +6,8 @@ export default defineConfig({
   base: './',
   build: {
     outDir: 'dist',
+    target: 'es2020',
+    assetsInlineLimit: 4096,
     sourcemap: false,
     chunkSizeWarningLimit: 900,
     rollupOptions: {
@@ -14,6 +16,7 @@ export default defineConfig({
           react: ['react', 'react-dom'],
           firebase: ['firebase/app', 'firebase/auth', 'firebase/firestore'],
           icons: ['lucide-react'],
+          qr: ['jsqr'],
         },
       },
     },

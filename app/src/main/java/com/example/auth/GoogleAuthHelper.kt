@@ -321,7 +321,7 @@ fun onGoogleSignInClicked(
                     if (errMsg.contains("cancel", ignoreCase = true)) {
                         onAuthCancelled()
                     } else {
-                        onAuthError(errMsg.ifBlank { "Google Sign-In failed. Please try again." })
+                        onAuthError(com.example.data.EnterpriseSecurityGuards.sanitizeAuthErrorMessage(errMsg))
                     }
                 }
             )
@@ -361,7 +361,11 @@ fun onGoogleSignInClicked(
                         if (fbMsg.contains("cancel", ignoreCase = true)) {
                             onAuthCancelled()
                         } else {
-                            onAuthError(buildSigningKeyMismatchMessage(context, fbMsg))
+                            onAuthError(
+                                com.example.data.EnterpriseSecurityGuards.sanitizeAuthErrorMessage(
+                                    buildSigningKeyMismatchMessage(context, fbMsg)
+                                )
+                            )
                         }
                     }
                 )
@@ -380,7 +384,11 @@ fun onGoogleSignInClicked(
                     if (fbMsg.contains("cancel", ignoreCase = true)) {
                         onAuthCancelled()
                     } else {
-                        onAuthError(buildSigningKeyMismatchMessage(context, fbMsg.ifBlank { e.localizedMessage.orEmpty() }))
+                        onAuthError(
+                            com.example.data.EnterpriseSecurityGuards.sanitizeAuthErrorMessage(
+                                buildSigningKeyMismatchMessage(context, fbMsg.ifBlank { e.localizedMessage.orEmpty() })
+                            )
+                        )
                     }
                 }
             )

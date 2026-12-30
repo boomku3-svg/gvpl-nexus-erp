@@ -81,7 +81,7 @@ object GoogleDriveService {
     private val RELAY_URL_REGEX = Regex("^https://script\\.(google|googleusercontent)\\.com/.+", RegexOption.IGNORE_CASE)
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        NetworkResilience.sharedHttpClient.newBuilder()
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
@@ -403,6 +403,32 @@ object GoogleDriveService {
             }
             val mimeType = context.contentResolver.getType(uri)
                 ?: if (origName.endsWith(".pdf", ignoreCase = true)) "application/pdf" else "application/octet-stream"
+
+            val maxUploadBytes = 25L * 1024L * 1024L
+            if (queriedSize > maxUploadBytes) {
+                error("File exceeds max allowed size (25 MB).")
+            }
+            val headerBytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                val buf = ByteArray(512)
+                val read = stream.read(buf)
+                if (read > 0) buf.copyOf(read) else ByteArray(0)
+            } ?: ByteArray(0)
+            val uploadCheck = EnterpriseSecurityGuards.validateUploadFile(
+                fileName = origName,
+                mimeType = mimeType,
+                bytes = headerBytes,
+                allowedKinds = setOf(
+                    UploadFileKind.PDF,
+                    UploadFileKind.PNG,
+                    UploadFileKind.JPEG,
+                    UploadFileKind.WEBP,
+                    UploadFileKind.JSON
+                ),
+                maxBytes = maxUploadBytes
+            )
+            if (!uploadCheck.valid) {
+                error(uploadCheck.reason)
+            }
 
             val finalName = StoragePathBuilder.buildFileName(origName, categoryPrefix, refNo)
 

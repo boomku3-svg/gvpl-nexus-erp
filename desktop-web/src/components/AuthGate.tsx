@@ -18,6 +18,7 @@ import { useErp } from '../context/ErpContext';
 import { ERP_CONSTANTS } from '../types/erp';
 import { isElectronApp, openExternalUrl } from '../lib/updater';
 import { clearStoredFirebaseConfig, getEnvFirebaseConfig, type FirebaseWebConfig } from '../lib/firebase';
+import { sanitizeAuthErrorMessage } from '../lib/enterpriseSecurityGuards';
 import { GVPL_LOGO_ICON_DATA_URI } from '../lib/gvplPrintBrand';
 
 export const FirebaseConfigSetup: React.FC<{ onDone?: () => void }> = ({ onDone }) => {
@@ -274,25 +275,7 @@ function friendlyAuthError(raw: string | null): { kind: 'UNAUTHORIZED_DOMAIN' | 
   if (raw.includes('auth/unauthorized-domain')) {
     return { kind: 'UNAUTHORIZED_DOMAIN', message: raw };
   }
-  if (raw.includes('auth/popup-closed-by-user')) {
-    return {
-      kind: 'GENERIC',
-      message: 'Google Sign-In popup was closed before completing login. Click "Sign in with Google" to try again.',
-    };
-  }
-  if (raw.includes('auth/popup-blocked')) {
-    return {
-      kind: 'GENERIC',
-      message: 'Sign-In popup was blocked. Allow popups or retry Google Sign-In.',
-    };
-  }
-  if (raw.includes('auth/network-request-failed')) {
-    return {
-      kind: 'GENERIC',
-      message: 'Network error reaching Google/Firebase Sign-In. Check your internet connection and retry.',
-    };
-  }
-  return { kind: 'GENERIC', message: raw };
+  return { kind: 'GENERIC', message: sanitizeAuthErrorMessage(raw) };
 }
 
 export const AuthGate: React.FC = () => {

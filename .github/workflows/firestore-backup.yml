@@ -53,7 +53,9 @@ jobs:
           FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
           WORKSPACE_ID: ${{ secrets.WORKSPACE_ID }}
           BACKUP_OUTPUT_PATH: /tmp/gvpl-nexus-backup.json
-        run: node scripts/backup-firestore.mjs
+        run: |
+          node --check scripts/backup-firestore.mjs scripts/verify-backup.mjs
+          node scripts/backup-firestore.mjs
 
       - name: Verify backup JSON integrity
         if: steps.check_secrets.outputs.ready == 'true'

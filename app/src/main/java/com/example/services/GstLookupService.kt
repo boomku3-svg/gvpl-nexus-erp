@@ -92,12 +92,21 @@ object GstLookupService {
             }
 
             for ((sourceName, urlStr) in endpoints) {
+                val urlCheck = com.example.data.EnterpriseSecurityGuards.validateOutboundUrl(
+                    rawUrl = urlStr,
+                    allowLanBridge = false,
+                    requireTrustedHost = true,
+                    extraAllowedHosts = setOf("commonapi.mastersindia.co")
+                )
+                if (!urlCheck.allowed) {
+                    continue
+                }
                 val circuitKey = "gst_lookup_$sourceName"
                 if (com.example.data.NetworkResilience.circuitBreaker.getState(circuitKey) == com.example.data.CircuitState.OPEN) {
                     continue
                 }
                 val fetched = try {
-                    val json = fetchJson(urlStr)
+                    val json = fetchJson(urlCheck.normalizedUrl)
                     com.example.data.NetworkResilience.circuitBreaker.recordSuccess(circuitKey)
                     json
                 } catch (e: Exception) {

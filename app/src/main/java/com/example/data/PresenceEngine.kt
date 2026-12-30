@@ -20,7 +20,7 @@ data class PresenceSessionRecord(
     val deviceId: String = "",
     val sessionId: String = "",
     val platform: String = "android", // "web" | "desktop" | "android"
-    val status: String = "online", // "online" | "offline"
+    val status: String = "online", // "online" | "offline" | "revoked"
     val displayName: String = "",
     val role: String = "staff",
     val appVersion: String = "",
@@ -66,6 +66,23 @@ data class OnlineUserPresenceSummary(
     val sessionCount: Int,
     val lastSeenMs: Long,
     val lastSeenText: String
+)
+
+data class ActiveDeviceSessionItem(
+    val docId: String,
+    val uid: String,
+    val sessionId: String,
+    val deviceId: String,
+    val platform: String,
+    val status: String,
+    val displayName: String,
+    val role: String,
+    val appVersion: String,
+    val lastSeenMs: Long,
+    val lastSeenText: String,
+    val isCurrentDevice: Boolean,
+    val isOnlineNow: Boolean,
+    val isRevoked: Boolean
 )
 
 object PresenceEngine {
@@ -177,5 +194,48 @@ object PresenceEngine {
                 )
             }
             .sortedBy { it.displayName.lowercase(Locale.US) }
+    }
+
+    fun isPresenceSessionRevoked(session: PresenceSessionRecord): Boolean =
+        session.status.equals("revoked", ignoreCase = true)
+
+    fun listActiveDeviceSessions(
+        sessions: List<PresenceSessionRecord>,
+        currentSessionDocId: String,
+        currentSessionId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        ttlMs: Long = STALE_SESSION_TTL_MS
+    ): List<ActiveDeviceSessionItem> {
+        return sessions
+            .filter { it.uid.isNotBlank() && it.sessionId.isNotBlank() }
+            .map { s ->
+                val seenMs = resolveSessionLastSeenMs(s)
+                val docId = s.id.ifBlank { buildPresenceDocId(s.uid, s.deviceId, s.sessionId) }
+                val isCurrent = docId == currentSessionDocId || (currentSessionId.isNotBlank() && s.sessionId == currentSessionId)
+                val revoked = isPresenceSessionRevoked(s)
+                val online = !revoked && isPresenceSessionOnline(s, nowMs, ttlMs)
+                ActiveDeviceSessionItem(
+                    docId = docId,
+                    uid = s.uid,
+                    sessionId = s.sessionId,
+                    deviceId = s.deviceId,
+                    platform = s.platform.trim().lowercase(Locale.US).ifBlank { "android" },
+                    status = if (revoked) "revoked" else if (online) "online" else "offline",
+                    displayName = s.displayName.ifBlank { "GVPL Staff" },
+                    role = s.role.ifBlank { "staff" },
+                    appVersion = s.appVersion,
+                    lastSeenMs = seenMs,
+                    lastSeenText = formatLastSeenTime(seenMs).ifBlank { "-" },
+                    isCurrentDevice = isCurrent,
+                    isOnlineNow = online,
+                    isRevoked = revoked
+                )
+            }
+            .filter { !it.isRevoked && (it.isOnlineNow || it.isCurrentDevice || (nowMs - it.lastSeenMs) <= 24L * 60L * 60L * 1000L) }
+            .sortedWith(
+                compareByDescending<ActiveDeviceSessionItem> { it.isCurrentDevice }
+                    .thenByDescending { it.isOnlineNow }
+                    .thenByDescending { it.lastSeenMs }
+            )
     }
 }

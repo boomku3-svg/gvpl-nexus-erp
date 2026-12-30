@@ -1916,6 +1916,9 @@ class ErpRepository(
                 !existing.getString("createdBy").isNullOrBlank() &&
                 existing.getTimestamp("createdAt") != null
             if (canUpdate) {
+                if (existing?.getString("status").equals("revoked", ignoreCase = true) == true) {
+                    return
+                }
                 val updates = mutableMapOf<String, Any>(
                     "platform" to "android",
                     "status" to if (isOnline) "online" else "offline",
@@ -1962,6 +1965,26 @@ class ErpRepository(
                 lastPresenceQuotaBackoffUntilMs = System.currentTimeMillis() + 300_000L
             }
             // Non-fatal presence heartbeat
+        }
+    }
+
+    suspend fun revokePresenceSession(sessionDocId: String): Result<Unit> {
+        val cleanDocId = sessionDocId.trim()
+        if (cleanDocId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Session ID is blank."))
+        }
+        return try {
+            workspaceRef.collection("presence_sessions").document(cleanDocId)
+                .update(
+                    mapOf(
+                        "status" to "revoked",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (err: Exception) {
+            Result.failure(err)
         }
     }
 

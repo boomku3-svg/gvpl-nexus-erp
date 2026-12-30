@@ -51,6 +51,13 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { GvplDostEmblem } from './components/GvplDostEmblem';
 import { ModuleSkeletonLoader, UpdateModal } from './components/UiPrimitives';
 import { buildApprovalsInboxItems } from './lib/enterpriseUpgradeEngine';
+import {
+  REPLAY_ONBOARDING_EVENT,
+  isOnboardingTourCompleted,
+  markOnboardingTourCompleted,
+  resetOnboardingTourForReplay,
+  resolveTourProfile,
+} from './lib/onboardingTour';
 
 const ExplainSectionModal = lazy(() => import('./components/ExplainSectionModal').then((m) => ({ default: m.ExplainSectionModal })));
 const GeminiScreenCopilotPanel = lazy(() => import('./components/GeminiScreenCopilotPanel').then((m) => ({ default: m.GeminiScreenCopilotPanel })));
@@ -59,6 +66,7 @@ const UniversalQrLookupModal = lazy(() => import('./components/UniversalQrLookup
 const AiCommandPaletteModal = lazy(() => import('./components/AiCommandPaletteModal').then((m) => ({ default: m.AiCommandPaletteModal })));
 const TrainAiModal = lazy(() => import('./components/TrainAiModal').then((m) => ({ default: m.TrainAiModal })));
 const ApprovalsInboxModal = lazy(() => import('./components/ApprovalsInboxModal').then((m) => ({ default: m.ApprovalsInboxModal })));
+const OnboardingTourModal = lazy(() => import('./components/OnboardingTourModal').then((m) => ({ default: m.OnboardingTourModal })));
 
 const DashboardView = lazy(() => import('./views/DashboardAndChatViews').then((m) => ({ default: m.DashboardView })));
 const SmartAlertsView = lazy(() => import('./views/DashboardAndChatViews').then((m) => ({ default: m.SmartAlertsView })));
@@ -83,6 +91,39 @@ const ReportHubView = lazy(() => import('./views/ReportHubView').then((m) => ({ 
 const CompletedArchiveView = lazy(() => import('./views/CompletedArchiveView').then((m) => ({ default: m.CompletedArchiveView })));
 const AppSettingsView = lazy(() => import('./views/OperationsToolsAndSettingsViews').then((m) => ({ default: m.AppSettingsView })));
 const EngineeringToolsView = lazy(() => import('./views/OperationsToolsAndSettingsViews').then((m) => ({ default: m.EngineeringToolsView })));
+
+const prefetchedRoutes = new Set<string>();
+function prefetchDestinationChunk(id: string): void {
+  if (prefetchedRoutes.has(id)) return;
+  prefetchedRoutes.add(id);
+  const loaders: Record<string, () => Promise<unknown>> = {
+    DASHBOARD: () => import('./views/DashboardAndChatViews'),
+    SMART_ALERTS: () => import('./views/DashboardAndChatViews'),
+    TEAM_CHAT: () => import('./views/DashboardAndChatViews'),
+    AI_ASSISTANT: () => import('./views/AiWorkspaceViews'),
+    AI_SETTINGS: () => import('./views/AiWorkspaceViews'),
+    CONFIGURATION: () => import('./views/ConfigurationView'),
+    ACCOUNT_MASTER: () => import('./views/AccountMasterView'),
+    ITEM_MASTER: () => import('./views/ItemMasterView'),
+    USER_MASTER: () => import('./views/UserMasterView'),
+    PURCHASE: () => import('./views/PurchaseView'),
+    STORE: () => import('./views/StoreView'),
+    PRODUCTION: () => import('./views/ProductionView'),
+    OUTSOURCE: () => import('./views/ProductionView'),
+    QUALITY: () => import('./views/ManufacturingAndQualityViews'),
+    MAINTENANCE: () => import('./views/MaintenanceSuiteView'),
+    SALES: () => import('./views/SalesSuiteView'),
+    PACKING_DISPATCH: () => import('./views/PackingDispatchView'),
+    ACCOUNTS: () => import('./views/AccountsBillingView'),
+    NPD: () => import('./views/NpdView'),
+    REPORTS: () => import('./views/ReportHubView'),
+    COMPLETED_ARCHIVE: () => import('./views/CompletedArchiveView'),
+    SETTINGS: () => import('./views/OperationsToolsAndSettingsViews'),
+    TOOLS: () => import('./views/OperationsToolsAndSettingsViews'),
+  };
+  const load = loaders[id];
+  if (load) void load().catch(() => prefetchedRoutes.delete(id));
+}
 const OperationsLogView = lazy(() => import('./views/OperationsToolsAndSettingsViews').then((m) => ({ default: m.OperationsLogView })));
 import {
   APP_VERSION,
@@ -236,8 +277,30 @@ const ErpWorkspaceShell: React.FC = () => {
   const [productionMenuExpanded, setProductionMenuExpanded] = useState(true);
   const [trainAiOpen, setTrainAiOpen] = useState(false);
   const [approvalsInboxOpen, setApprovalsInboxOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [dataHealthDismissed, setDataHealthDismissed] = useState(false);
   const [qrLookupOpen, setQrLookupOpen] = useState(false);
+  const onboardingProfile = useMemo(
+    () => resolveTourProfile(currentMember?.role, currentMember?.department, isAdmin),
+    [currentMember?.role, currentMember?.department, isAdmin]
+  );
+
+  useEffect(() => {
+    if (accessStatus === 'ACTIVE' && user?.uid && !isOnboardingTourCompleted(user.uid)) {
+      setOnboardingOpen(true);
+    }
+  }, [accessStatus, user?.uid]);
+
+  useEffect(() => {
+    const onReplay = () => {
+      if (user?.uid) {
+        resetOnboardingTourForReplay(user.uid);
+      }
+      setOnboardingOpen(true);
+    };
+    window.addEventListener(REPLAY_ONBOARDING_EVENT, onReplay);
+    return () => window.removeEventListener(REPLAY_ONBOARDING_EVENT, onReplay);
+  }, [user?.uid]);
 
   const inboxPendingCount = useMemo(
     () =>
@@ -418,6 +481,8 @@ const ErpWorkspaceShell: React.FC = () => {
                     <button
                       type="button"
                       title={item.title}
+                      onMouseEnter={() => prefetchDestinationChunk(item.id)}
+                      onFocus={() => prefetchDestinationChunk(item.id)}
                       onClick={() => {
                         if (isItemMaster) {
                           if (destination === 'ITEM_MASTER') {
@@ -1229,6 +1294,22 @@ const ErpWorkspaceShell: React.FC = () => {
       {approvalsInboxOpen && (
         <Suspense fallback={null}>
           <ApprovalsInboxModal open={approvalsInboxOpen} onClose={() => setApprovalsInboxOpen(false)} />
+        </Suspense>
+      )}
+
+      {onboardingOpen && (
+        <Suspense fallback={null}>
+          <OnboardingTourModal
+            open={onboardingOpen}
+            profile={onboardingProfile}
+            onJumpToDestination={(dest) => setDestination(dest)}
+            onClose={() => {
+              if (user?.uid) {
+                markOnboardingTourCompleted(user.uid);
+              }
+              setOnboardingOpen(false);
+            }}
+          />
         </Suspense>
       )}
 

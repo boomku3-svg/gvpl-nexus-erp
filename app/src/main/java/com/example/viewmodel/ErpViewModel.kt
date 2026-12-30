@@ -63,6 +63,8 @@ import com.example.services.NexusDeviceBridge
 import com.example.data.AlertSeverity
 import com.example.data.AppSettingsEngine
 import com.example.data.AppSettingsRepository
+import com.example.data.EnterpriseSecurityGuards
+import com.example.data.UploadFileKind
 import com.example.data.AuditLogRecord
 import com.example.data.AutoFixUndoEntry
 import com.example.data.BomDefinitionRecord
@@ -367,6 +369,12 @@ class ErpViewModel(
 
     val appSettings: StateFlow<AppSettingsState> = appSettingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettingsState())
+
+    fun updateAppSettings(transform: (AppSettingsState) -> AppSettingsState) {
+        viewModelScope.launch {
+            appSettingsRepository.update(transform)
+        }
+    }
 
     private val _nvidiaTestResult = MutableStateFlow<NvidiaConnectionTestResult?>(null)
     val nvidiaTestResult: StateFlow<NvidiaConnectionTestResult?> = _nvidiaTestResult.asStateFlow()
@@ -1115,6 +1123,18 @@ class ErpViewModel(
         PresenceEngine.getOrCreateDeviceId(aiRepository.appContext)
     }
     private val presenceSessionId: String = PresenceEngine.processSessionId
+    val currentPresenceSessionId: String get() = presenceSessionId
+    val currentPresenceSessionDocId: String
+        get() = PresenceEngine.buildPresenceDocId(
+            _session.value.member?.uid.orEmpty(),
+            presenceDeviceId,
+            presenceSessionId
+        )
+    private val _sessionRevokedEvent = MutableStateFlow(false)
+    val sessionRevokedEvent: StateFlow<Boolean> = _sessionRevokedEvent.asStateFlow()
+    fun consumeSessionRevokedEvent() {
+        _sessionRevokedEvent.value = false
+    }
     private val _isForegroundPresence = MutableStateFlow(true)
     private val _presenceClockMs = MutableStateFlow(System.currentTimeMillis())
 
@@ -1736,6 +1756,9 @@ class ErpViewModel(
     private val _showExplainDialog = MutableStateFlow(false)
     val showExplainDialog: StateFlow<Boolean> = _showExplainDialog.asStateFlow()
 
+    private val _replayOnboardingEvent = MutableStateFlow(false)
+    val replayOnboardingEvent: StateFlow<Boolean> = _replayOnboardingEvent.asStateFlow()
+
     private val _showCopilotSheetEvent = MutableStateFlow(false)
     val showCopilotSheetEvent: StateFlow<Boolean> = _showCopilotSheetEvent.asStateFlow()
 
@@ -1891,6 +1914,50 @@ class ErpViewModel(
                         delay(PresenceEngine.HEARTBEAT_INTERVAL_MS)
                     }
                 }
+        }
+        viewModelScope.launch {
+            combine(presenceSessions, _session) { sessionsList, currentSession ->
+                sessionsList to currentSession
+            }.collect { (sessionsList, currentSession) ->
+                val uid = currentSession.member?.uid.orEmpty()
+                if (currentSession.status != AccessStatus.AUTHORIZED || uid.isBlank()) {
+                    return@collect
+                }
+                val docId = PresenceEngine.buildPresenceDocId(uid, presenceDeviceId, presenceSessionId)
+                val mine = sessionsList.firstOrNull { rec ->
+                    rec.id.ifBlank { PresenceEngine.buildPresenceDocId(rec.uid, rec.deviceId, rec.sessionId) } == docId
+                }
+                if (mine != null && PresenceEngine.isPresenceSessionRevoked(mine) && !_sessionRevokedEvent.value) {
+                    _sessionRevokedEvent.value = true
+                    showMessage("This device session was revoked by a Workspace Administrator.")
+                }
+            }
+        }
+    }
+
+    fun revokeRemoteSession(sessionDocId: String, targetLabel: String = "") {
+        if (!_session.value.isAdmin) {
+            showMessage("Only Workspace Administrators can revoke device sessions.")
+            return
+        }
+        val cleanId = sessionDocId.trim()
+        if (cleanId.isBlank()) return
+        viewModelScope.launch {
+            repository.revokePresenceSession(cleanId).fold(
+                onSuccess = {
+                    val label = targetLabel.ifBlank { cleanId }
+                    repository.recordAuditLog(
+                        "Security Sessions",
+                        "ADMIN_OVERRIDE",
+                        cleanId,
+                        "Revoked remote device session ($label)"
+                    )
+                    showMessage("Session revoked: $label")
+                },
+                onFailure = { err ->
+                    showMessage("Failed to revoke session: ${err.localizedMessage ?: "Unknown error"}")
+                }
+            )
         }
     }
 
@@ -8821,6 +8888,14 @@ class ErpViewModel(
         _showExplainDialog.value = false
     }
 
+    fun requestReplayOnboardingTour() {
+        _replayOnboardingEvent.value = true
+    }
+
+    fun consumeReplayOnboardingTour() {
+        _replayOnboardingEvent.value = false
+    }
+
     fun askDostOnScreen(promptText: String) {
         _pendingCopilotPrompt.value = promptText
         _showCopilotSheetEvent.value = true
@@ -9162,6 +9237,10 @@ class ErpViewModel(
     fun sendAiAssistantPrompt(prompt: String, triggerVoiceOverride: Boolean = false) {
         val clean = prompt.trim()
         if (clean.isBlank() || _aiGenerating.value) return
+        if (!rateLimiter.tryAcquire("ai_assistant_prompt", minIntervalMs = 400L, maxPerWindow = 20, windowMs = 60_000L)) {
+            showMessage("AI request rate limit reached. Wait a moment before sending another prompt.")
+            return
+        }
         lastAssistantPrompt = clean
         val nowTime = SimpleDateFormat("HH:mm", Locale.US).format(Date())
         val remarkIntent = OfflineErpBrain.detectRemarkVoiceIntent(clean)
@@ -9519,6 +9598,10 @@ class ErpViewModel(
     ) {
         val clean = prompt.trim()
         if (clean.isBlank() || _screenCopilotGenerating.value) return
+        if (!isAutoAnalysis && !rateLimiter.tryAcquire("ai_copilot_prompt", minIntervalMs = 400L, maxPerWindow = 20, windowMs = 60_000L)) {
+            showMessage("Copilot request rate limit reached. Wait a moment before sending another prompt.")
+            return
+        }
         lastCopilotRequest = clean to isAutoAnalysis
         val remarkIntent = OfflineErpBrain.detectRemarkVoiceIntent(clean)
         val resolved = effectiveAiCredentials.value
@@ -11564,8 +11647,30 @@ class ErpViewModel(
         }
         viewModelScope.launch {
             try {
-                val jsonText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                val mimeType = context.contentResolver.getType(uri)
+                val fileName = runCatching {
+                    context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "backup.json"
+                val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw IllegalStateException("Unable to read selected JSON file.")
+                val uploadCheck = EnterpriseSecurityGuards.validateUploadFile(
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    bytes = rawBytes,
+                    allowedKinds = setOf(UploadFileKind.JSON),
+                    maxBytes = 32L * 1024L * 1024L
+                )
+                if (!uploadCheck.valid) {
+                    _storageTransferProgress.value = StorageTransferProgress(
+                        running = false,
+                        phase = "Restore blocked",
+                        errorMessage = uploadCheck.reason
+                    )
+                    showMessage("Restore blocked: ${uploadCheck.reason}")
+                    return@launch
+                }
+                val jsonText = rawBytes.toString(Charsets.UTF_8)
                 val integrity = AppSettingsEngine.verifyBackupBundleIntegrity(jsonText)
                 if (!integrity.valid) {
                     val reason = integrity.errors.firstOrNull() ?: "Selected backup JSON failed integrity verification."
@@ -14210,6 +14315,10 @@ class ErpViewModel(
     }
 
     fun exportWorkspaceBackupJson(onReady: (String) -> Unit) {
+        if (!rateLimiter.tryAcquire("workspace_backup_export", minIntervalMs = 1500L, maxPerWindow = 6, windowMs = 60_000L)) {
+            showMessage("Backup export is already running or rate-limited. Wait a few seconds.")
+            return
+        }
         viewModelScope.launch {
             showMessage("Preparing full GVPL workspace JSON snapshot...")
             repository.exportFullWorkspaceSnapshotJson().fold(

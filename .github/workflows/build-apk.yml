@@ -21,6 +21,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: DevSecOps secret hygiene scan
+        run: |
+          if grep -rnE 'AIza[0-9A-Za-z_-]{35}|sk-[0-9A-Za-z]{32,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' app/src/main/ desktop-web/src/ desktop-web/electron/ 2>/dev/null; then
+            echo "::error::Potential hardcoded secret detected in source tree."
+            exit 1
+          fi
+          echo "Secret hygiene scan passed."
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:

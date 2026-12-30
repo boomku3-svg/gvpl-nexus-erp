@@ -28,7 +28,9 @@ data class CacheStats(
     val misses: Int,
     val coalesced: Int,
     val staleFallbacks: Int,
-    val size: Int
+    val evictions: Int,
+    val size: Int,
+    val hitRatePercent: Double
 )
 
 /**
@@ -55,6 +57,7 @@ class SingleFlightTtlCache<T>(
     private var misses = 0
     private var coalesced = 0
     private var staleFallbacks = 0
+    private var evictions = 0
 
     fun getFresh(key: String, nowMs: Long = System.currentTimeMillis()): T? = synchronized(lock) {
         val entry = entries[key] ?: return null
@@ -79,6 +82,7 @@ class SingleFlightTtlCache<T>(
             if (it.hasNext()) {
                 it.next()
                 it.remove()
+                evictions += 1
             } else break
         }
     }
@@ -160,12 +164,16 @@ class SingleFlightTtlCache<T>(
     }
 
     fun getStats(): CacheStats = synchronized(lock) {
+        val total = hits + misses + coalesced
+        val hitRate = if (total > 0) ((hits + coalesced).toDouble() / total.toDouble()) * 100.0 else 0.0
         CacheStats(
             hits = hits,
             misses = misses,
             coalesced = coalesced,
             staleFallbacks = staleFallbacks,
-            size = entries.size
+            evictions = evictions,
+            size = entries.size,
+            hitRatePercent = (hitRate * 10.0).roundToInt() / 10.0
         )
     }
 

@@ -210,6 +210,62 @@
         { "fieldPath": "heatBatchNo", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "sales_docs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "financialYear", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "prcs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "financialYear", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "purchase_orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "financialYear", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "store_transactions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "financialYear", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "finance_vouchers",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "voucherType", "order": "ASCENDING" },
+        { "fieldPath": "voucherDate", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "packing_lists",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "qc_records",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "module", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

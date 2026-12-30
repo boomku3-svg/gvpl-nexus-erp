@@ -16,8 +16,7 @@ private val SECRET_TOKEN_REGEX = Regex(
 )
 
 fun sanitizeCrashText(raw: String?): String =
-    raw.orEmpty()
-        .replace(SECRET_TOKEN_REGEX, "[REDACTED]")
+    com.example.data.EnterpriseSecurityGuards.scrubSensitiveSecrets(raw)
         .trim()
         .take(500)
 

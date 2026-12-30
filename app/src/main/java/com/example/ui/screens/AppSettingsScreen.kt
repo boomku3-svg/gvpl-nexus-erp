@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,21 +53,28 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.auth.getInstalledApkSha1
+import com.example.auth.reauthenticateWithGoogleErp
 import com.example.data.AccentPalette
 import com.example.data.AppSettingsEngine
 import com.example.data.AppSettingsRepository
 import com.example.data.AppSettingsState
 import com.example.data.DensityMode
 import com.example.data.DisplayMode
+import com.example.data.EnterpriseSecurityGuards
 import com.example.data.ErpDestination
 import com.example.data.OrientationLock
 import com.example.data.Phase4Engines
+import com.example.data.PresenceEngine
 import com.example.data.ScreenCopilotLanguage
 import com.example.data.SettingsResetCategory
+import com.example.data.StepUpChallengeType
+import com.example.data.StepUpSensitivity
 import com.example.data.ThemeMode
+import com.example.data.UploadFileKind
 import com.example.ui.components.AdminDiagnosticsCard
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ErpDropdownField
@@ -99,6 +107,8 @@ fun AppSettingsScreen(
     val t = LocalGvplTheme.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var activeCategory by remember { mutableStateOf("DISPLAY") }
     var showPinDialog by remember { mutableStateOf(false) }
@@ -107,14 +117,6 @@ fun AppSettingsScreen(
     var cacheRefreshKey by remember { mutableStateOf(0) }
     var notifPermissionGranted by remember(context) {
         mutableStateOf(GitHubUpdater.hasNotificationPermission(context))
-    }
-
-    fun requirePinThen(title: String, description: String, action: () -> Unit) {
-        if (settings.pinLockEnabled && settings.pinHash.isNotBlank()) {
-            pendingPinVerify = Triple(title, description, action)
-        } else {
-            action()
-        }
     }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -130,6 +132,7 @@ fun AppSettingsScreen(
     val installedSha1 = remember(context) { getInstalledApkSha1(context) ?: "Unavailable" }
     val legacyFlags by viewModel.legacyFlags.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val presenceSessions by viewModel.presenceSessions.collectAsStateWithLifecycle()
     val diagnosticIssues by viewModel.diagnosticIssues.collectAsStateWithLifecycle()
     val selectedFy by viewModel.selectedFinancialYear.collectAsStateWithLifecycle()
     val itemsList by viewModel.items.collectAsStateWithLifecycle()
@@ -150,6 +153,43 @@ fun AppSettingsScreen(
     val lastServerSyncAt by viewModel.lastServerSyncAt.collectAsStateWithLifecycle()
     val syncErrorDetails by viewModel.syncErrorDetails.collectAsStateWithLifecycle()
 
+    fun requireStepUp(action: String, sensitivity: StepUpSensitivity, onAuthorized: () -> Unit) {
+        val hasPin = settings.pinLockEnabled && settings.pinHash.isNotBlank()
+        val decision = EnterpriseSecurityGuards.resolveStepUpDecision(
+            action = action,
+            sensitivity = sensitivity,
+            hasPinConfigured = hasPin,
+            isAdmin = session.isAdmin
+        )
+        when (decision.required) {
+            StepUpChallengeType.NONE -> onAuthorized()
+            StepUpChallengeType.PIN -> {
+                pendingPinVerify = Triple(action, decision.reason, onAuthorized)
+            }
+            StepUpChallengeType.GOOGLE_REAUTH -> {
+                reauthenticateWithGoogleErp(
+                    context = context,
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    onSuccess = onAuthorized,
+                    onError = { err -> viewModel.showMessage(err) },
+                    onCancelled = { viewModel.showMessage("Verification cancelled.") }
+                )
+            }
+            StepUpChallengeType.DENIED -> {
+                viewModel.showMessage(decision.reason)
+            }
+        }
+    }
+
+    fun requirePinThen(title: String, description: String, action: () -> Unit) {
+        if (settings.pinLockEnabled && settings.pinHash.isNotBlank()) {
+            pendingPinVerify = Triple(title, description, action)
+        } else {
+            action()
+        }
+    }
+
     var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
     var showFyRolloverConfirm by remember { mutableStateOf(false) }
     var showGoLiveCleanupDialog by remember { mutableStateOf(false) }
@@ -160,11 +200,38 @@ fun AppSettingsScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { json ->
-                pendingRestoreJson = json
-            } ?: viewModel.showMessage("Could not read selected JSON backup file.")
+            val readResult = runCatching {
+                val mimeType = context.contentResolver.getType(uri)
+                val fileName = runCatching {
+                    context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "backup.json"
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Could not read selected JSON backup file.")
+                val check = EnterpriseSecurityGuards.validateUploadFile(
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                    allowedKinds = setOf(UploadFileKind.JSON),
+                    maxBytes = 32L * 1024L * 1024L
+                )
+                if (!check.valid) {
+                    error(check.reason)
+                }
+                bytes.toString(Charsets.UTF_8)
+            }
+            readResult.fold(
+                onSuccess = { json ->
+                    if (json.isNotBlank()) {
+                        pendingRestoreJson = json
+                    } else {
+                        viewModel.showMessage("Selected JSON backup file is empty.")
+                    }
+                },
+                onFailure = { err ->
+                    viewModel.showMessage(err.localizedMessage ?: "Could not read selected JSON backup file.")
+                }
+            )
         }
     }
 
@@ -374,6 +441,27 @@ fun AppSettingsScreen(
                             },
                             testTag = "sw_compact_actions"
                         )
+                        OutlinedButton(
+                            onClick = { viewModel.requestReplayOnboardingTour() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn_replay_onboarding_tour"),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, t.border)
+                        ) {
+                            Icon(
+                                imageVector = GvplIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = t.accentPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Replay Role Onboarding Tour",
+                                color = t.textPrimary,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                         ResetCategoryButton(
                             category = SettingsResetCategory.DISPLAY,
                             onReset = {
@@ -810,15 +898,15 @@ fun AppSettingsScreen(
                     ) {
                         SettingsSwitchRow(
                             title = "Enable 4-Digit App Lock PIN",
-                            subtitle = if (settings.pinHash.isNotBlank()) "PIN is configured and salted with SHA-256" else "Set a 4-digit PIN before enabling",
+                            subtitle = if (settings.pinHash.isNotBlank()) "PIN is configured with PBKDF2-SHA256" else "Set a 4-digit PIN before enabling",
                             checked = settings.pinLockEnabled,
                             onCheckedChange = { enable ->
                                 if (enable && settings.pinHash.isBlank()) {
                                     showPinDialog = true
                                 } else if (!enable && settings.pinHash.isNotBlank()) {
-                                    requirePinThen(
-                                        title = "Disable App Lock PIN",
-                                        description = "Enter your current 4-digit PIN to disable App Lock protection."
+                                    requireStepUp(
+                                        action = "Disable App Lock PIN",
+                                        sensitivity = StepUpSensitivity.PIN_OR_REAUTH
                                     ) {
                                         onUpdateSettings { it.copy(pinLockEnabled = false) }
                                         viewModel.showMessage("App Lock PIN disabled.")
@@ -836,9 +924,9 @@ fun AppSettingsScreen(
                             OutlinedButton(
                                 onClick = {
                                     if (settings.pinHash.isNotBlank()) {
-                                        requirePinThen(
-                                            title = "Verify Current PIN",
-                                            description = "Enter your existing 4-digit PIN before setting a new one."
+                                        requireStepUp(
+                                            action = "Change Security PIN",
+                                            sensitivity = StepUpSensitivity.PIN_OR_REAUTH
                                         ) {
                                             showPinDialog = true
                                         }
@@ -945,6 +1033,107 @@ fun AppSettingsScreen(
                             Icon(GvplIcons.SignOut, contentDescription = null, tint = t.dangerInk, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Sign Out of Google Workspace", color = t.dangerInk)
+                        }
+                    }
+                }
+                item {
+                    val activeDevices = remember(presenceSessions, viewModel.currentPresenceSessionDocId, viewModel.currentPresenceSessionId) {
+                        PresenceEngine.listActiveDeviceSessions(
+                            sessions = presenceSessions,
+                            currentSessionDocId = viewModel.currentPresenceSessionDocId,
+                            currentSessionId = viewModel.currentPresenceSessionId
+                        )
+                    }
+                    SettingsSectionCard(
+                        title = "Active Logged-In Devices & Sessions",
+                        subtitle = "Review connected Android, Web, and PC sessions. Administrators can revoke remote sessions immediately."
+                    ) {
+                        if (activeDevices.isEmpty()) {
+                            Text(
+                                text = "No active device sessions reported yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.textSecondary
+                            )
+                        } else {
+                            activeDevices.forEach { dev ->
+                                val platformIcon = when (dev.platform) {
+                                    "android" -> GvplIcons.MobilePhone
+                                    "desktop" -> GvplIcons.DesktopPc
+                                    else -> GvplIcons.GlobeWorld
+                                }
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = t.pageBackground,
+                                    border = BorderStroke(1.dp, if (dev.isCurrentDevice) t.accentPrimary else t.border)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = platformIcon,
+                                            contentDescription = PresenceEngine.formatPlatformBadgeLabel(dev.platform),
+                                            tint = if (dev.isOnlineNow) t.accentPrimary else t.textMeta,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = dev.displayName,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = t.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                StatusBadge(
+                                                    label = PresenceEngine.formatPlatformBadgeLabel(dev.platform),
+                                                    tone = if (dev.isOnlineNow) BadgeTone.SUCCESS else BadgeTone.NEUTRAL
+                                                )
+                                            }
+                                            Text(
+                                                text = "${dev.role.uppercase()} | Last seen ${dev.lastSeenText}" +
+                                                    if (dev.appVersion.isNotBlank()) " | v${dev.appVersion}" else "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = t.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (dev.isCurrentDevice) {
+                                            StatusBadge(label = "Current Device", tone = BadgeTone.INFO)
+                                        } else if (session.isAdmin) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    requireStepUp(
+                                                        action = "Revoke Remote Session",
+                                                        sensitivity = StepUpSensitivity.STRICT_ADMIN_REAUTH
+                                                    ) {
+                                                        viewModel.revokeRemoteSession(
+                                                            sessionDocId = dev.docId,
+                                                            targetLabel = "${dev.displayName} (${PresenceEngine.formatPlatformBadgeLabel(dev.platform)})"
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("revoke_session_${dev.sessionId}"),
+                                                shape = RoundedCornerShape(6.dp),
+                                                border = BorderStroke(1.dp, t.dangerBorder),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("Revoke", color = t.dangerInk, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1648,6 +1837,16 @@ fun AppSettingsScreen(
             onLockoutChanged = { tries, until ->
                 onUpdateSettings { it.copy(pinFailedAttempts = tries, pinLockoutUntilMs = until) }
             },
+            onReauthVerify = { onOk, onErr ->
+                reauthenticateWithGoogleErp(
+                    context = context,
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    onSuccess = onOk,
+                    onError = onErr,
+                    onCancelled = { onErr("Google verification cancelled.") }
+                )
+            },
             confirmLabel = "Verify",
             onDismiss = { pendingPinVerify = null },
             onVerified = {
@@ -1666,8 +1865,14 @@ fun AppSettingsScreen(
             onDismiss = { pendingRestoreJson = null },
             onConfirm = {
                 if (preview.ok) {
-                    viewModel.restoreWorkspaceBackupJson(json)
+                    val capturedJson = json
                     pendingRestoreJson = null
+                    requireStepUp(
+                        action = "Restore Workspace JSON Backup",
+                        sensitivity = StepUpSensitivity.STRICT_ADMIN_REAUTH
+                    ) {
+                        viewModel.restoreWorkspaceBackupJson(capturedJson)
+                    }
                 }
             }
         ) {
@@ -1769,8 +1974,14 @@ fun AppSettingsScreen(
             confirmLabel = "Execute Rollover",
             onDismiss = { showFyRolloverConfirm = false },
             onConfirm = {
-                viewModel.executeFyCarryForward(preview.nextFy)
+                val nextFy = preview.nextFy
                 showFyRolloverConfirm = false
+                requireStepUp(
+                    action = "Execute Financial Year Rollover",
+                    sensitivity = StepUpSensitivity.STRICT_ADMIN_REAUTH
+                ) {
+                    viewModel.executeFyCarryForward(nextFy)
+                }
             }
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1790,9 +2001,15 @@ fun AppSettingsScreen(
             onDismiss = { if (!isSeeding) showGoLiveCleanupDialog = false },
             onConfirm = {
                 if (goLiveConfirmText.trim().equals("CLEAR", ignoreCase = true)) {
-                    viewModel.clearWorkspaceForGoLive(goLiveIncludeMasters) {
-                        onUpdateSettings { it.copy(showSampleAndDefaultLoaders = false) }
-                        showGoLiveCleanupDialog = false
+                    val includeMasters = goLiveIncludeMasters
+                    showGoLiveCleanupDialog = false
+                    requireStepUp(
+                        action = "Go-Live Cleanup",
+                        sensitivity = StepUpSensitivity.STRICT_ADMIN_REAUTH
+                    ) {
+                        viewModel.clearWorkspaceForGoLive(includeMasters) {
+                            onUpdateSettings { it.copy(showSampleAndDefaultLoaders = false) }
+                        }
                     }
                 } else {
                     viewModel.showMessage("Type CLEAR in the box below to confirm Go-Live cleanup.")

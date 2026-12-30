@@ -942,4 +942,20 @@ class NexusDeviceBridge(private val context: Context) {
         }
         error("App '$appName' is not mapped for direct launch.")
     }
+
+    companion object {
+        private val bridgeReplayGuard = com.example.data.BridgeReplayGuard()
+
+        fun signBridgeEnvelope(
+            payloadJson: String,
+            sharedSecret: String
+        ): com.example.data.SignedBridgeEnvelope =
+            com.example.data.EnterpriseSecurityGuards.signBridgeEnvelope(payloadJson, sharedSecret)
+
+        fun verifyBridgeEnvelope(
+            envelope: com.example.data.SignedBridgeEnvelope,
+            sharedSecret: String
+        ): com.example.data.BridgeReplayResult =
+            bridgeReplayGuard.verifyEnvelope(envelope, sharedSecret)
+    }
 }

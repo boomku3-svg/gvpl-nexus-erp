@@ -739,6 +739,22 @@ object UniversalStorageEngine {
         if (scheme != "https" && scheme != "http") {
             return EndpointValidationResult(valid = false, reason = "Only HTTP or HTTPS endpoints are supported.")
         }
+        val ssrfCheck = EnterpriseSecurityGuards.validateOutboundUrl(
+            rawUrl = normalized,
+            allowLanBridge = true
+        )
+        if (!ssrfCheck.allowed && (ssrfCheck.reason.contains("metadata", ignoreCase = true) ||
+                ssrfCheck.reason.contains("Embedded credentials", ignoreCase = true) ||
+                ssrfCheck.reason.contains("unsafe URI scheme", ignoreCase = true) ||
+                ssrfCheck.reason.contains("whitespace", ignoreCase = true) ||
+                ssrfCheck.reason.contains("Malformed", ignoreCase = true))
+        ) {
+            return EndpointValidationResult(
+                valid = false,
+                normalizedBaseUrl = normalized,
+                reason = ssrfCheck.reason
+            )
+        }
         val isLan = isPrivateLanHost(host)
         val isHttp = scheme == "http"
         if (isHttp) {

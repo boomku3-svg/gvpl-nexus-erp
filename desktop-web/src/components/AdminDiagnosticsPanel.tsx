@@ -20,6 +20,8 @@ import {
   type SmokeCheckResult,
 } from '../lib/preLaunchSmokeChecks';
 import { sharedJobQueue, type PriorityQueueSnapshot } from '../lib/priorityJobQueue';
+import { runSyntheticHealthProbes } from '../lib/crossSystemReconciliation';
+import { SAGA_TYPE_LABELS, sharedSagaRecovery } from '../lib/sagaRecoveryEngine';
 import { sharedCircuitBreaker } from '../lib/resilientFetch';
 import { APP_VERSION } from '../lib/updater';
 
@@ -64,6 +66,14 @@ export const AdminDiagnosticsPanel: React.FC = () => {
 
   const obsSnap = sharedWebObservability.snapshot(sharedCircuitBreaker.listOpenOrHalfOpen());
   const idemSummary = sharedWriteIdempotency.getSummary();
+  const sagaSummary = sharedSagaRecovery.summary();
+  const parkedSagas = sharedSagaRecovery.listParkedSagas();
+  const probes = runSyntheticHealthProbes({
+    obsSnapshot: obsSnap,
+    sagaSummary,
+    syncErrorCount: Object.keys(syncErrors).length,
+    pendingSyncCount,
+  });
 
   const handleRunSmokeChecks = async () => {
     setRunningChecks(true);
@@ -210,13 +220,13 @@ export const AdminDiagnosticsPanel: React.FC = () => {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
         <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3">
           <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--gvpl-text-meta)]">
-            Latency p50 / p95
+            Latency p50 / p95 / p99
           </div>
           <div className="mt-1 font-mono text-sm font-bold tabular-nums text-[var(--gvpl-text)]">
-            {obsSnap.p50Ms}ms / {obsSnap.p95Ms}ms
+            {obsSnap.p50Ms} / {obsSnap.p95Ms} / {obsSnap.p99Ms} ms
           </div>
           <div className="text-[10px] text-[var(--gvpl-text-sec)]">
-            {obsSnap.totalOps} ops | {obsSnap.slowOps} slow | {obsSnap.errorOps} errors
+            {obsSnap.totalOps} ops | {obsSnap.recentSpans.length} spans | {obsSnap.errorOps} err
           </div>
         </div>
 
@@ -234,13 +244,13 @@ export const AdminDiagnosticsPanel: React.FC = () => {
 
         <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3">
           <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--gvpl-text-meta)]">
-            Priority Job Queue
+            Bulkhead Queue &amp; Lag
           </div>
           <div className="mt-1 font-mono text-sm font-bold tabular-nums text-[var(--gvpl-text)]">
-            {queueSnap.activeCount} Running / {queueSnap.queuedCount} Queued
+            {queueSnap.activeCount} Run / {queueSnap.queuedCount} Q ({queueSnap.maxQueueLagMs}ms)
           </div>
           <div className="text-[10px] text-[var(--gvpl-text-sec)]">
-            {queueSnap.completedCount} done | {queueSnap.failedCount} failed
+            C:{queueSnap.laneCounts.CRITICAL} I:{queueSnap.laneCounts.INTERACTIVE} B:{queueSnap.laneCounts.BACKGROUND}
           </div>
         </div>
 
@@ -262,6 +272,71 @@ export const AdminDiagnosticsPanel: React.FC = () => {
           <div className="text-[10px] text-[var(--gvpl-text-sec)]">
             Pending writes: {pendingSyncCount} | Cached: {fromCacheCount}
           </div>
+        </div>
+      </div>
+
+      {/* Synthetic Health Probes & Saga Recovery Queue */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+        <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3 space-y-1.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--gvpl-text-meta)]">
+            Synthetic Health Probes ({obsSnap.listenerHealth.activeListeners} active / {obsSnap.listenerHealth.staleListeners} stale listeners)
+          </div>
+          {probes.map((probe) => (
+            <div key={probe.id} className="flex items-center justify-between gap-2 py-0.5">
+              <span className="font-medium text-[var(--gvpl-text)] truncate">{probe.name}</span>
+              <span
+                className={`font-mono text-[10px] font-bold shrink-0 ${
+                  probe.status === 'FAIL'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : probe.status === 'WARN'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                {probe.status} &middot; {probe.detail}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] p-3 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--gvpl-text-meta)]">
+              Saga Recovery Queue ({sagaSummary.totalParked} parked)
+            </span>
+            <span className="font-mono text-[10px] text-[var(--gvpl-text-sec)]">
+              {sagaSummary.needsManualCompensation} manual / {sagaSummary.resolvedCount} resolved
+            </span>
+          </div>
+          {parkedSagas.length === 0 ? (
+            <div className="text-[11px] text-[var(--gvpl-text-sec)] py-1">
+              No compensated or failed multi-step sagas parked.
+            </div>
+          ) : (
+            <div className="space-y-1 max-h-28 overflow-y-auto">
+              {parkedSagas.map((s) => (
+                <div key={s.sagaId} className="flex items-center justify-between gap-2 rounded border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] px-2 py-1.5">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[var(--gvpl-text)] truncate">
+                      {SAGA_TYPE_LABELS[s.type]} &middot; {s.referenceId}
+                    </div>
+                    <div className="text-[10px] text-[var(--gvpl-text-sec)] truncate">{s.errorSummary}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sharedSagaRecovery.markResolved(s.sagaId);
+                      setTick((t) => t + 1);
+                      notify(`Marked saga ${s.referenceId} resolved.`, 'success');
+                    }}
+                    className="shrink-0 px-2 py-1 rounded border border-[var(--gvpl-border)] text-[10px] font-semibold hover:border-[var(--gvpl-accent)]"
+                  >
+                    Resolve
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

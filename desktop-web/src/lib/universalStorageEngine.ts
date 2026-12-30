@@ -3,6 +3,7 @@ import {
   buildStorageFilePath,
   sanitizeRootFolder,
 } from './storagePathBuilder.ts';
+import { validateOutboundUrl } from './enterpriseSecurityGuards.ts';
 
 function buildDriveAttachmentUrlPure(file: {
   id: string;
@@ -617,6 +618,19 @@ export function validateStorageEndpoint(
       isLanHost: false,
       usesCleartextHttp: false,
       reason: 'Only HTTP or HTTPS endpoints are supported.',
+    };
+  }
+  const ssrfCheck = validateOutboundUrl(normalizedBaseUrl, { allowLanBridge: true });
+  if (
+    !ssrfCheck.allowed &&
+    /metadata|Embedded credentials|unsafe URI scheme|whitespace|Malformed/i.test(ssrfCheck.reason)
+  ) {
+    return {
+      valid: false,
+      normalizedBaseUrl,
+      isLanHost: false,
+      usesCleartextHttp: scheme === 'http',
+      reason: ssrfCheck.reason,
     };
   }
   const isLanHost = isPrivateLanHost(host);

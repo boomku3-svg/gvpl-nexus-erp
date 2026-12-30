@@ -39,6 +39,7 @@ import {
   findLinkedEmployee,
   findLinkedMember,
 } from '../lib/userValidation';
+import { resolveStepUpDecision } from '../lib/enterpriseSecurityGuards';
 
 export const UserMasterView: React.FC = () => {
   const {
@@ -58,6 +59,10 @@ export const UserMasterView: React.FC = () => {
     seedUserMasterDefaults,
     showSampleAndDefaultLoaders,
     resyncAll,
+    webAppSettings,
+    verifyPinOrRun,
+    reauthenticateCurrentUser,
+    notify,
   } = useErp();
 
   const [activeFilter, setActiveFilter] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
@@ -878,7 +883,29 @@ export const UserMasterView: React.FC = () => {
                 onClick={() => {
                   const { member, makeAdmin } = adminConfirm;
                   setAdminConfirm(null);
-                  void approveOrUpdateMember(member, makeAdmin ? 'admin' : 'staff', true);
+                  const actionLabel = makeAdmin ? 'Grant Admin Role' : 'Remove Admin Role';
+                  const hasPin = Boolean(webAppSettings.pinLockEnabled && webAppSettings.pinHash);
+                  const decision = resolveStepUpDecision({
+                    action: actionLabel,
+                    sensitivity: 'STRICT_ADMIN_REAUTH',
+                    hasPinConfigured: hasPin,
+                    isAdmin,
+                  });
+                  const execute = () => {
+                    void approveOrUpdateMember(member, makeAdmin ? 'admin' : 'staff', true);
+                  };
+                  if (decision.required === 'NONE') {
+                    execute();
+                  } else if (decision.required === 'PIN') {
+                    verifyPinOrRun(actionLabel, decision.reason, execute);
+                  } else if (decision.required === 'GOOGLE_REAUTH') {
+                    void reauthenticateCurrentUser().then((res) => {
+                      if (res.ok) execute();
+                      else notify(res.error || 'Admin verification failed.', 'error');
+                    });
+                  } else {
+                    notify(decision.reason, 'error');
+                  }
                 }}
                 className={`px-3.5 py-1.5 rounded-md text-xs font-semibold text-white ${
                   adminConfirm.makeAdmin ? 'bg-[var(--gvpl-accent)]' : 'bg-amber-600'

@@ -41,7 +41,9 @@ import com.example.BuildConfig
 import com.example.data.AndroidSmokeCheckInput
 import com.example.data.AppJobQueue
 import com.example.data.AppObservability
+import com.example.data.AppSagaRecovery
 import com.example.data.BackgroundJobStatus
+import com.example.data.CrossSystemReconciliation
 import com.example.data.JobPriority
 import com.example.data.PreLaunchSmokeChecks
 import com.example.data.SmokeCheckResult
@@ -137,14 +139,14 @@ fun AdminDiagnosticsCard(
                     border = BorderStroke(1.dp, t.border)
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
-                        Text("Latency p50 / p95", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                        Text("Latency p50 / p95 / p99", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
                         Text(
-                            text = "${obsSnap.p50Ms}ms / ${obsSnap.p95Ms}ms",
+                            text = "${obsSnap.p50Ms} / ${obsSnap.p95Ms} / ${obsSnap.p99Ms} ms",
                             style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
                             color = t.textPrimary
                         )
                         Text(
-                            text = "${obsSnap.totalOps} ops | ${obsSnap.errorOps} err",
+                            text = "${obsSnap.totalOps} ops | ${obsSnap.recentSpans.size} spans | ${obsSnap.errorOps} err",
                             style = MaterialTheme.typography.labelSmall,
                             color = t.textSecondary
                         )
@@ -156,18 +158,70 @@ fun AdminDiagnosticsCard(
                     color = t.pageBackground,
                     border = BorderStroke(1.dp, t.border)
                 ) {
+                    val queueLag = remember(jobs) { AppJobQueue.shared.bulkheadMetrics().maxQueueLagMs }
+                    val sagaSum = remember(obsSnap) { AppSagaRecovery.shared.summary() }
                     Column(modifier = Modifier.padding(10.dp)) {
-                        Text("Idempotency & Queue", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
+                        Text("Queue, Lag & Saga Recovery", style = MaterialTheme.typography.labelSmall, color = t.textMeta)
                         Text(
-                            text = "$idempotencyDedupedHits blocked / $idempotencyTracked keys",
+                            text = "$idempotencyDedupedHits blocked / ${queueLag}ms lag",
                             style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
                             color = t.accentPrimary
                         )
                         Text(
-                            text = "$activeJobsCount active jobs | $pendingSyncCount pending",
+                            text = "$activeJobsCount jobs | ${sagaSum.totalParked} parked sagas | $pendingSyncCount sync",
                             style = MaterialTheme.typography.labelSmall,
                             color = t.textSecondary
                         )
+                    }
+                }
+            }
+
+            // Synthetic Health Probes Strip
+            val probes = remember(obsSnap, pendingSyncCount, syncErrorCount) {
+                CrossSystemReconciliation.runSyntheticHealthProbes(
+                    obsSnapshot = obsSnap,
+                    sagaSummary = AppSagaRecovery.shared.summary(),
+                    syncErrorCount = syncErrorCount,
+                    pendingSyncCount = pendingSyncCount
+                )
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = t.pageBackground,
+                border = BorderStroke(1.dp, t.border)
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Synthetic Health Probes & Listener Health (${obsSnap.listenerHealth.activeListeners} active / ${obsSnap.listenerHealth.staleListeners} stale)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = t.textMeta
+                    )
+                    probes.forEach { probe ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = probe.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = t.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${probe.status} (${probe.detail})",
+                                style = MonoCodeStyle,
+                                color = when (probe.status) {
+                                    "FAIL" -> t.dangerInk
+                                    "WARN" -> t.warningInk
+                                    else -> t.accentPrimary
+                                }
+                            )
+                        }
                     }
                 }
             }

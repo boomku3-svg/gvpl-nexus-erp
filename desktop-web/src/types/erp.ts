@@ -1329,7 +1329,7 @@ export interface PresenceSessionRecord {
   deviceId: string;
   sessionId: string;
   platform: PresencePlatform;
-  status: 'online' | 'offline';
+  status: 'online' | 'offline' | 'revoked';
   displayName: string;
   role: string;
   appVersion?: string;

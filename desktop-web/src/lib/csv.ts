@@ -1,20 +1,21 @@
 import { buildCsvInWorker } from './erpWorkerClient';
 
+export function escapeCsvCell(val: string | number | boolean | null | undefined): string {
+  const raw = val === null || val === undefined ? '' : String(val);
+  const isNumeric = typeof val === 'number' || /^-?\d+(\.\d+)?$/.test(raw.trim());
+  const str = !isNumeric && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export function exportToCsv(filename: string, headers: string[], rows: Array<Array<string | number | boolean | null | undefined>>): void {
   if (rows.length > 400) {
     void exportToCsvAsync(filename, headers, rows);
     return;
   }
-  const escapeCell = (val: string | number | boolean | null | undefined) => {
-    const raw = val === null || val === undefined ? '' : String(val);
-    const isNumeric = typeof val === 'number' || /^-?\d+(\.\d+)?$/.test(raw.trim());
-    const str = !isNumeric && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-    if (/[",\n\r]/.test(str)) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
-  const lines = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))];
+  const lines = [headers.map(escapeCsvCell).join(','), ...rows.map((r) => r.map(escapeCsvCell).join(','))];
   triggerCsvDownload(filename, lines.join('\r\n'));
 }
 

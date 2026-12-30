@@ -44,7 +44,7 @@ object StorageAdapters {
     private const val MAX_DIRECT_UPLOAD_BYTES = 80L * 1024L * 1024L
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        NetworkResilience.sharedHttpClient.newBuilder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(90, TimeUnit.SECONDS)

@@ -171,6 +171,80 @@ export interface OfflinePresenceBeaconParams {
   memberUids: string[];
 }
 
+export interface ActiveDeviceSessionItem {
+  docId: string;
+  uid: string;
+  sessionId: string;
+  deviceId: string;
+  platform: PresencePlatform;
+  status: 'online' | 'offline' | 'revoked';
+  displayName: string;
+  role: string;
+  appVersion: string;
+  lastSeenMs: number;
+  lastSeenText: string;
+  isCurrentDevice: boolean;
+  isOnlineNow: boolean;
+  isRevoked: boolean;
+}
+
+export function isPresenceSessionRevoked(session: Partial<PresenceSessionRecord> | null | undefined): boolean {
+  return String(session?.status || '').trim().toLowerCase() === 'revoked';
+}
+
+export function listActiveDeviceSessions(
+  sessions: PresenceSessionRecord[],
+  currentSessionDocId: string,
+  currentSessionId: string,
+  nowMs: number = Date.now(),
+  ttlMs: number = PRESENCE_TTL_MS
+): ActiveDeviceSessionItem[] {
+  return sessions
+    .filter((s) => Boolean(s.uid && s.sessionId))
+    .map((s) => {
+      const seenMs = resolveSessionLastSeenMs(s);
+      const docId = s.id || buildPresenceDocId(s.uid, s.deviceId, s.sessionId);
+      const isCurrentDevice =
+        docId === currentSessionDocId || (Boolean(currentSessionId) && s.sessionId === currentSessionId);
+      const revoked = isPresenceSessionRevoked(s);
+      const online = !revoked && isPresenceSessionOnline(s, nowMs, ttlMs);
+      const plat: PresencePlatform =
+        s.platform === 'android' || s.platform === 'desktop' ? s.platform : 'web';
+      const lastSeenText =
+        seenMs > 0
+          ? new Date(seenMs).toLocaleString('en-IN', {
+              day: '2-digit',
+              month: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            })
+          : '-';
+      return {
+        docId,
+        uid: s.uid,
+        sessionId: s.sessionId,
+        deviceId: s.deviceId,
+        platform: plat,
+        status: (revoked ? 'revoked' : online ? 'online' : 'offline') as 'online' | 'offline' | 'revoked',
+        displayName: s.displayName || 'GVPL Staff',
+        role: s.role || 'staff',
+        appVersion: s.appVersion || '',
+        lastSeenMs: seenMs,
+        lastSeenText,
+        isCurrentDevice,
+        isOnlineNow: online,
+        isRevoked: revoked,
+      };
+    })
+    .filter((s) => !s.isRevoked && (s.isOnlineNow || s.isCurrentDevice || nowMs - s.lastSeenMs <= 24 * 60 * 60 * 1000))
+    .sort((a, b) => {
+      if (a.isCurrentDevice !== b.isCurrentDevice) return a.isCurrentDevice ? -1 : 1;
+      if (a.isOnlineNow !== b.isOnlineNow) return a.isOnlineNow ? -1 : 1;
+      return b.lastSeenMs - a.lastSeenMs;
+    });
+}
+
 /**
  * Uses fetch(..., { keepalive: true }) against Firestore REST API so tab close / browser quit
  * completes the offline status write even after Chromium tears down JS execution.

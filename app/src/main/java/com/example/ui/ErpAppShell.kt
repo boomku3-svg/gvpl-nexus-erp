@@ -118,6 +118,8 @@ import com.example.data.ErpConstants
 import com.example.data.ErpDestination
 import com.example.data.ErpRepository
 import com.example.data.FinancialYearHelper
+import com.example.data.OnboardingTourEngine
+import com.example.ui.components.OnboardingTourDialog
 import com.example.ui.components.AutoFixDiagnosticsDialog
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.DostMascotMood
@@ -763,7 +765,17 @@ private fun AdaptiveErpShell(
     val showCopilotSheetEvent by viewModel.showCopilotSheetEvent.collectAsStateWithLifecycle()
     val screenSubSectionHint by viewModel.screenSubSectionHint.collectAsStateWithLifecycle()
     val copilotGenerating by viewModel.screenCopilotGenerating.collectAsStateWithLifecycle()
+    val sessionRevoked by viewModel.sessionRevokedEvent.collectAsStateWithLifecycle()
+    val replayOnboarding by viewModel.replayOnboardingEvent.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val shellContext = LocalContext.current
+
+    LaunchedEffect(sessionRevoked) {
+        if (sessionRevoked) {
+            viewModel.consumeSessionRevokedEvent()
+            onSignOut()
+        }
+    }
 
     val onlineStaffCount = onlineUsers.size
     val pendingApprovalCount = remember(members) {
@@ -833,7 +845,30 @@ private fun AdaptiveErpShell(
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showTrainAiDialog by remember { mutableStateOf(false) }
     var showApprovalsInbox by remember { mutableStateOf(false) }
+    var showOnboardingTour by remember { mutableStateOf(false) }
     var showSyncDiagnosticsDialog by remember { mutableStateOf(false) }
+    val activeOnboardingUid = session.member?.uid?.ifBlank { null }
+    val activeOnboardingProfile = remember(session.member?.role, session.member?.department, session.isAdmin) {
+        OnboardingTourEngine.resolveTourProfile(
+            role = session.member?.role,
+            department = session.member?.department,
+            isAdmin = session.isAdmin
+        )
+    }
+    LaunchedEffect(session.status, activeOnboardingUid) {
+        if (session.status == AccessStatus.AUTHORIZED && !activeOnboardingUid.isNullOrBlank()) {
+            if (!OnboardingTourEngine.isTourCompleted(shellContext, activeOnboardingUid)) {
+                showOnboardingTour = true
+            }
+        }
+    }
+    LaunchedEffect(replayOnboarding) {
+        if (replayOnboarding) {
+            OnboardingTourEngine.resetTourForReplay(shellContext, activeOnboardingUid)
+            showOnboardingTour = true
+            viewModel.consumeReplayOnboardingTour()
+        }
+    }
     var syncDiagCopied by remember { mutableStateOf(false) }
     var dismissedSyncBannerSignature by remember { mutableStateOf<String?>(null) }
     var dataHealthDismissed by remember { mutableStateOf(false) }
@@ -2019,6 +2054,17 @@ private fun AdaptiveErpShell(
         ApprovalsInboxDialog(
             viewModel = viewModel,
             onDismiss = { showApprovalsInbox = false }
+        )
+    }
+
+    if (showOnboardingTour) {
+        OnboardingTourDialog(
+            profile = activeOnboardingProfile,
+            onJumpToDestination = { dest -> viewModel.navigateTo(dest) },
+            onSkipOrComplete = {
+                OnboardingTourEngine.markTourCompleted(shellContext, activeOnboardingUid)
+                showOnboardingTour = false
+            }
         )
     }
 

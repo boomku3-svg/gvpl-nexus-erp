@@ -1,4 +1,5 @@
 import { loadWebVaultSecret, saveWebVaultSecret } from './webSecretVault';
+import { validateOutboundUrl } from './enterpriseSecurityGuards';
 
 export type AiProviderId = 'DEFAULT' | 'NVIDIA_NEMOTRON' | 'OPENROUTER';
 
@@ -304,15 +305,17 @@ export function validateNvidiaConfig(config: NvidiaProviderConfig): NvidiaConfig
   const warnings: string[] = [];
 
   const base = normalizeNvidiaBaseUrl(config.baseUrl);
-  if (!/^https?:\/\/\S+$/i.test(base)) {
-    errors.push('Base URL must start with https:// or http:// and contain no spaces.');
-  } else if (base.startsWith('http://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(base)) {
-    warnings.push('Using plain HTTP for a remote endpoint. HTTPS is strongly recommended to protect your API key.');
+  const baseCheck = validateOutboundUrl(base, { allowLanBridge: false });
+  if (!baseCheck.allowed) {
+    errors.push(`Invalid Base URL: ${baseCheck.reason}`);
   }
 
   const proxy = normalizeCorsProxyUrl(config.corsProxyUrl);
-  if (proxy && !/^https?:\/\/\S+$/i.test(proxy)) {
-    errors.push('CORS Proxy URL must start with https:// or http:// and contain no spaces.');
+  if (proxy) {
+    const proxyCheck = validateOutboundUrl(proxy, { allowLanBridge: false });
+    if (!proxyCheck.allowed) {
+      errors.push(`Invalid CORS Proxy URL: ${proxyCheck.reason}`);
+    }
   }
 
   const isOr = isOpenRouterEndpoint(base);

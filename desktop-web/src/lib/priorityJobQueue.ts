@@ -5,6 +5,7 @@
  * cancellation tokens, and retry support so the UI never freezes.
  */
 
+export type JobBulkheadLane = 'CRITICAL' | 'INTERACTIVE' | 'BACKGROUND';
 export type JobPriority = 'HIGH' | 'NORMAL' | 'LOW';
 export type BackgroundJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -20,6 +21,7 @@ export interface BackgroundJobRecord {
   title: string;
   category: string;
   priority: JobPriority;
+  lane: JobBulkheadLane;
   status: BackgroundJobStatus;
   progressPct: number;
   detail: string;
@@ -27,6 +29,7 @@ export interface BackgroundJobRecord {
   createdAtMs: number;
   startedAtMs?: number;
   completedAtMs?: number;
+  queueLagMs?: number;
   error?: string;
 }
 
@@ -36,9 +39,24 @@ export interface PriorityQueueSnapshot {
   queuedCount: number;
   completedCount: number;
   failedCount: number;
+  laneCounts: Record<JobBulkheadLane, number>;
+  avgQueueLagMs: number;
+  maxQueueLagMs: number;
 }
 
 type JobExecutor = (ctx: BackgroundJobContext) => Promise<void>;
+
+const LANE_WEIGHT: Record<JobBulkheadLane, number> = {
+  CRITICAL: 3,
+  INTERACTIVE: 2,
+  BACKGROUND: 1,
+};
+
+const PRIORITY_TO_LANE: Record<JobPriority, JobBulkheadLane> = {
+  HIGH: 'CRITICAL',
+  NORMAL: 'INTERACTIVE',
+  LOW: 'BACKGROUND',
+};
 
 const PRIORITY_WEIGHT: Record<JobPriority, number> = {
   HIGH: 3,
@@ -91,12 +109,21 @@ export class PriorityBackgroundJobQueue {
       }
       return b.createdAtMs - a.createdAtMs || b.seq - a.seq;
     });
+    const queued = list.filter((j) => j.status === 'queued');
+    const lags = list.filter((j) => typeof j.queueLagMs === 'number').map((j) => j.queueLagMs ?? 0);
     return {
       jobs: list,
       activeCount: list.filter((j) => j.status === 'running').length,
-      queuedCount: list.filter((j) => j.status === 'queued').length,
+      queuedCount: queued.length,
       completedCount: list.filter((j) => j.status === 'completed').length,
       failedCount: list.filter((j) => j.status === 'failed').length,
+      laneCounts: {
+        CRITICAL: queued.filter((j) => j.lane === 'CRITICAL').length,
+        INTERACTIVE: queued.filter((j) => j.lane === 'INTERACTIVE').length,
+        BACKGROUND: queued.filter((j) => j.lane === 'BACKGROUND').length,
+      },
+      avgQueueLagMs: lags.length ? Math.round(lags.reduce((a, b) => a + b, 0) / lags.length) : 0,
+      maxQueueLagMs: lags.length ? Math.max(...lags) : 0,
     };
   }
 
@@ -105,6 +132,7 @@ export class PriorityBackgroundJobQueue {
       title: string;
       category?: string;
       priority?: JobPriority;
+      lane?: JobBulkheadLane;
       initialDetail?: string;
       autoStart?: boolean;
     },
@@ -112,12 +140,14 @@ export class PriorityBackgroundJobQueue {
   ): string {
     this.seqCounter += 1;
     const id = `job_${Date.now()}_${this.seqCounter}`;
+    const priority: JobPriority = params.priority || 'NORMAL';
     const record: BackgroundJobRecord = {
       id,
       seq: this.seqCounter,
       title: params.title.trim() || 'Background Task',
       category: params.category?.trim() || 'EXPORT',
-      priority: params.priority || 'NORMAL',
+      priority,
+      lane: params.lane || PRIORITY_TO_LANE[priority],
       status: 'queued',
       progressPct: 0,
       detail: params.initialDetail?.trim() || 'Queued',
@@ -202,8 +232,9 @@ export class PriorityBackgroundJobQueue {
         best = job;
         continue;
       }
+      const lDiff = LANE_WEIGHT[job.lane] - LANE_WEIGHT[best.lane];
       const pDiff = PRIORITY_WEIGHT[job.priority] - PRIORITY_WEIGHT[best.priority];
-      if (pDiff > 0 || (pDiff === 0 && job.seq < best.seq)) {
+      if (lDiff > 0 || (lDiff === 0 && pDiff > 0) || (lDiff === 0 && pDiff === 0 && job.seq < best.seq)) {
         best = job;
       }
     }
@@ -241,11 +272,13 @@ export class PriorityBackgroundJobQueue {
         }
         const flag = { aborted: false };
         this.abortFlags.set(next.id, flag);
+        const startedAtMs = Date.now();
         this.jobs.set(next.id, {
           ...next,
           status: 'running',
           attempts: next.attempts + 1,
-          startedAtMs: Date.now(),
+          startedAtMs,
+          queueLagMs: Math.max(0, startedAtMs - next.createdAtMs),
           detail: 'Running...',
         });
         this.emit();

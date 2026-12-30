@@ -5,6 +5,7 @@ import {
   Database,
   Download,
   ExternalLink,
+  Globe,
   KeyRound,
   Lock,
   LogOut,
@@ -14,6 +15,7 @@ import {
   RotateCcw,
   Shield,
   Sliders,
+  Smartphone,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -56,8 +58,16 @@ import {
   type DensityMode,
   type SettingsResetCategory,
 } from '../lib/appSettingsEngine';
+import { dispatchReplayOnboardingEvent } from '../lib/onboardingTour';
 import { StorageHubSection } from './StorageHubSection';
 import { type AccentPalette, type ThemeMode } from '../types/erp';
+import {
+  resolveStepUpDecision,
+  validateUploadFile,
+  type StepUpSensitivity,
+} from '../lib/enterpriseSecurityGuards';
+import { formatPlatformBadgeLabel, listActiveDeviceSessions } from '../lib/presenceEngine';
+import { sharedWebRateLimiter } from '../lib/rateLimiter';
 
 type SettingsTabId = 'DISPLAY' | 'STORAGE' | 'UPDATES' | 'ALERTS' | 'SECURITY' | 'PRINT' | 'DEFAULTS';
 
@@ -190,9 +200,36 @@ export const AppSettingsWebView: React.FC<{
     clearWorkspaceForGoLive,
     executeFyCarryForward,
     loadEnterpriseDemoScenario,
+    reauthenticateCurrentUser,
+    presenceSessions,
+    currentSessionDocId,
+    currentSessionId,
+    revokeRemoteSession,
     confirmAction,
     notify,
   } = useErp();
+
+  const runWithStepUp = (action: string, sensitivity: StepUpSensitivity, fn: () => void) => {
+    const hasPin = Boolean(webAppSettings.pinLockEnabled && webAppSettings.pinHash);
+    const decision = resolveStepUpDecision({
+      action,
+      sensitivity,
+      hasPinConfigured: hasPin,
+      isAdmin,
+    });
+    if (decision.required === 'NONE') {
+      fn();
+    } else if (decision.required === 'PIN') {
+      verifyPinOrRun(action, decision.reason, fn);
+    } else if (decision.required === 'GOOGLE_REAUTH') {
+      void reauthenticateCurrentUser().then((res) => {
+        if (res.ok) fn();
+        else notify(res.error || 'Verification failed.', 'error');
+      });
+    } else {
+      notify(decision.reason, 'error');
+    }
+  };
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>('DISPLAY');
   const [dostPrefs, setDostPrefs] = useState<DostUserPrefs>(() => loadDostPrefs());
@@ -295,6 +332,10 @@ export const AppSettingsWebView: React.FC<{
   };
 
   const doExportBackup = () => {
+    if (!sharedWebRateLimiter.tryAcquire('backup_export_json', { minIntervalMs: 3000, maxPerWindow: 6, windowMs: 60_000 })) {
+      notify('Please wait a few seconds before exporting another backup snapshot.', 'info');
+      return;
+    }
     const json = buildWorkspaceBackupJson();
     const integrity = verifyBackupBundleIntegrity(json);
     if (integrity.malformedDocs > 0) {
@@ -485,6 +526,20 @@ export const AppSettingsWebView: React.FC<{
                   notify(v ? 'Sample & default loaders enabled.' : 'Sample & default loaders hidden.', 'info');
                 }}
               />
+            </div>
+            <div className="pt-2 border-t border-[var(--gvpl-border)] flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-[var(--gvpl-text-sec)]">
+                Need a quick walkthrough of modules tailored to your role?
+              </div>
+              <button
+                type="button"
+                data-testid="btn-replay-onboarding-tour"
+                onClick={() => dispatchReplayOnboardingEvent()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)] hover:border-[var(--gvpl-accent)] text-xs font-semibold text-[var(--gvpl-text)] transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[var(--gvpl-accent)]" />
+                Replay Role Onboarding Tour
+              </button>
             </div>
             <ResetTabBar label="Display" onReset={() => handleResetCategory('DISPLAY', 'Display & Theme')} />
           </div>
@@ -775,14 +830,10 @@ export const AppSettingsWebView: React.FC<{
                 setPinError(null);
                 setPinModalOpen(true);
               } else if (!enable && webAppSettings.pinHash) {
-                verifyPinOrRun(
-                  'Disable App Lock PIN',
-                  'Enter your current 4-digit PIN to disable App Lock protection.',
-                  () => {
-                    updateWebAppSettings({ pinLockEnabled: false });
-                    notify('App Lock PIN disabled.', 'info');
-                  }
-                );
+                runWithStepUp('Disable App Lock PIN', 'PIN_OR_REAUTH', () => {
+                  updateWebAppSettings({ pinLockEnabled: false });
+                  notify('App Lock PIN disabled.', 'info');
+                });
               } else {
                 updateWebAppSettings({ pinLockEnabled: enable });
               }
@@ -800,11 +851,7 @@ export const AppSettingsWebView: React.FC<{
                   setPinModalOpen(true);
                 };
                 if (webAppSettings.pinHash) {
-                  verifyPinOrRun(
-                    'Verify Current PIN',
-                    'Enter your existing 4-digit PIN before changing it.',
-                    openSetup
-                  );
+                  runWithStepUp('Change Security PIN', 'PIN_OR_REAUTH', openSetup);
                 } else {
                   openSetup();
                 }
@@ -904,6 +951,91 @@ export const AppSettingsWebView: React.FC<{
               <LogOut className="w-3.5 h-3.5" />
               Sign Out of Google Workspace
             </button>
+          </div>
+
+          <div className="pt-4 border-t border-[var(--gvpl-border)] space-y-3">
+            <div>
+              <h4 className="text-sm font-bold text-[var(--gvpl-text)]">Active Logged-In Devices &amp; Sessions</h4>
+              <p className="text-xs text-[var(--gvpl-text-sec)]">
+                Monitor connected Android, Web, and PC sessions. Administrators can revoke remote sessions immediately.
+              </p>
+            </div>
+            {(() => {
+              const activeDevices = listActiveDeviceSessions(
+                presenceSessions,
+                currentSessionDocId,
+                currentSessionId
+              );
+              if (activeDevices.length === 0) {
+                return (
+                  <div className="text-xs text-[var(--gvpl-text-sec)] p-3 rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-bg)]">
+                    No active device sessions reported yet.
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-2">
+                  {activeDevices.map((dev) => {
+                    const DeviceIcon =
+                      dev.platform === 'android'
+                        ? Smartphone
+                        : dev.platform === 'desktop'
+                          ? Monitor
+                          : Globe;
+                    return (
+                      <div
+                        key={dev.docId}
+                        className={`flex flex-wrap items-center justify-between gap-3 p-3 rounded-md border bg-[var(--gvpl-bg)] ${
+                          dev.isCurrentDevice
+                            ? 'border-[var(--gvpl-accent)]'
+                            : 'border-[var(--gvpl-border)]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <DeviceIcon
+                            className={`w-4 h-4 shrink-0 ${
+                              dev.isOnlineNow ? 'text-[var(--gvpl-accent)]' : 'text-[var(--gvpl-text-meta)]'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-[var(--gvpl-text)] truncate">
+                                {dev.displayName}
+                              </span>
+                              <StatusBadge label={formatPlatformBadgeLabel(dev.platform)} />
+                            </div>
+                            <div className="text-[11px] text-[var(--gvpl-text-sec)] font-mono">
+                              {dev.role.toUpperCase()} &bull; Last seen {dev.lastSeenText}
+                              {dev.appVersion ? ` • v${dev.appVersion}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {dev.isCurrentDevice ? (
+                            <StatusBadge label="Current Device" />
+                          ) : isAdmin ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                runWithStepUp('Revoke Remote Session', 'STRICT_ADMIN_REAUTH', () => {
+                                  void revokeRemoteSession(
+                                    dev.docId,
+                                    `${dev.displayName} (${formatPlatformBadgeLabel(dev.platform)})`
+                                  );
+                                });
+                              }}
+                              className="min-h-[36px] px-3 rounded-md border border-rose-300 text-rose-600 dark:text-rose-300 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                            >
+                              Revoke
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -1319,12 +1451,22 @@ export const AppSettingsWebView: React.FC<{
                         const file = e.target.files?.[0];
                         e.target.value = '';
                         if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          const text = typeof reader.result === 'string' ? reader.result : '';
+                        void file.arrayBuffer().then((buf) => {
+                          const bytes = new Uint8Array(buf);
+                          const check = validateUploadFile({
+                            fileName: file.name,
+                            mimeType: file.type,
+                            bytes,
+                            allowedKinds: ['JSON'],
+                            maxBytes: 32 * 1024 * 1024,
+                          });
+                          if (!check.valid) {
+                            notify(check.reason, 'error');
+                            return;
+                          }
+                          const text = new TextDecoder('utf-8').decode(bytes);
                           setPendingRestore({ fileName: file.name, json: text });
-                        };
-                        reader.readAsText(file);
+                        });
                       }}
                     />
                   </label>
@@ -1406,7 +1548,11 @@ export const AppSettingsWebView: React.FC<{
                         cancelLabel: 'Cancel',
                         tone: 'warning',
                       });
-                      if (ok) void executeFyCarryForward(fyPreview.nextFy);
+                      if (ok) {
+                        runWithStepUp('Execute Financial Year Rollover', 'STRICT_ADMIN_REAUTH', () => {
+                          void executeFyCarryForward(fyPreview.nextFy);
+                        });
+                      }
                     })();
                   }}
                   className="w-full min-h-[38px] px-3.5 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-bold"
@@ -1543,7 +1689,9 @@ export const AppSettingsWebView: React.FC<{
                 onClick={() => {
                   const json = pendingRestore.json;
                   setPendingRestore(null);
-                  void restoreWorkspaceBackupJson(json);
+                  runWithStepUp('Restore Workspace JSON Backup', 'STRICT_ADMIN_REAUTH', () => {
+                    void restoreWorkspaceBackupJson(json);
+                  });
                 }}
                 className="min-h-[38px] px-4 rounded-md bg-[var(--gvpl-accent)] text-white text-xs font-bold disabled:opacity-40"
               >
@@ -1598,10 +1746,13 @@ export const AppSettingsWebView: React.FC<{
               type="button"
               disabled={clearingGoLive || goLiveConfirmText.trim().toUpperCase() !== 'CLEAR'}
               onClick={() => {
-                setClearingGoLive(true);
-                void clearWorkspaceForGoLive(goLiveIncludeMasters).finally(() => {
-                  setClearingGoLive(false);
-                  setGoLiveModalOpen(false);
+                const includeMasters = goLiveIncludeMasters;
+                setGoLiveModalOpen(false);
+                runWithStepUp('Go-Live Cleanup', 'STRICT_ADMIN_REAUTH', () => {
+                  setClearingGoLive(true);
+                  void clearWorkspaceForGoLive(includeMasters).finally(() => {
+                    setClearingGoLive(false);
+                  });
                 });
               }}
               className="min-h-[38px] px-4 rounded-md bg-rose-600 text-white text-xs font-bold disabled:opacity-40"

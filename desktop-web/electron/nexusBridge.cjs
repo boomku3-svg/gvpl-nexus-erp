@@ -1263,6 +1263,72 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
   });
 }
 
+function signBridgeEnvelope(payloadJson, sharedSecret, timestampMs = Date.now(), nonce) {
+  const crypto = require('crypto');
+  const cleanNonce =
+    typeof nonce === 'string' && nonce.trim().length >= 8
+      ? nonce.trim()
+      : crypto.randomBytes(16).toString('hex');
+  const canonical = `${timestampMs}.${cleanNonce}.${payloadJson}`;
+  const signatureHex = crypto
+    .createHmac('sha256', String(sharedSecret || ''))
+    .update(canonical, 'utf8')
+    .digest('hex');
+  return { timestampMs, nonce: cleanNonce, signatureHex, payloadJson };
+}
+
+function createBridgeReplayGuard(opts = {}) {
+  const crypto = require('crypto');
+  const windowMs = Number(opts.windowMs) > 0 ? Number(opts.windowMs) : 120_000;
+  const maxTrackedNonces = Number(opts.maxTrackedNonces) > 0 ? Number(opts.maxTrackedNonces) : 1000;
+  const nowProvider = typeof opts.nowProvider === 'function' ? opts.nowProvider : () => Date.now();
+  const seenNonces = new Map();
+
+  return {
+    verifyEnvelope(envelope, sharedSecret) {
+      if (!sharedSecret || !String(sharedSecret).trim()) {
+        return { accepted: false, reason: 'Bridge shared secret is not configured.' };
+      }
+      if (!envelope || typeof envelope !== 'object') {
+        return { accepted: false, reason: 'Malformed bridge envelope.' };
+      }
+      const cleanNonce = String(envelope.nonce || '').trim();
+      if (cleanNonce.length < 8 || cleanNonce.length > 128) {
+        return { accepted: false, reason: 'Invalid bridge nonce.' };
+      }
+      const ts = Number(envelope.timestampMs);
+      const now = nowProvider();
+      if (!Number.isFinite(ts) || Math.abs(now - ts) > windowMs) {
+        return { accepted: false, reason: `Bridge request timestamp outside allowed ${Math.round(windowMs / 1000)}s window.` };
+      }
+      const expected = signBridgeEnvelope(String(envelope.payloadJson || ''), sharedSecret, ts, cleanNonce).signatureHex;
+      const provided = String(envelope.signatureHex || '').trim().toLowerCase();
+      if (provided.length !== expected.length) {
+        return { accepted: false, reason: 'Invalid bridge HMAC signature.' };
+      }
+      const sigOk = crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(provided, 'utf8'));
+      if (!sigOk) {
+        return { accepted: false, reason: 'Invalid bridge HMAC signature.' };
+      }
+      for (const [k, seenAt] of seenNonces.entries()) {
+        if (now - seenAt > windowMs * 2) {
+          seenNonces.delete(k);
+        }
+      }
+      if (seenNonces.has(cleanNonce)) {
+        return { accepted: false, reason: 'Replayed bridge nonce rejected.' };
+      }
+      seenNonces.set(cleanNonce, now);
+      while (seenNonces.size > maxTrackedNonces) {
+        const oldest = seenNonces.keys().next().value;
+        if (oldest === undefined) break;
+        seenNonces.delete(oldest);
+      }
+      return { accepted: true, reason: '' };
+    },
+  };
+}
+
 module.exports = {
   registerNexusBridge,
   buildSanitizedChildEnv,
@@ -1274,4 +1340,6 @@ module.exports = {
   lookupOuiVendor,
   parseXmlTag,
   resolveWorkspaceTarget,
+  signBridgeEnvelope,
+  createBridgeReplayGuard,
 };

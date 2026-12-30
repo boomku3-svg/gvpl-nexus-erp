@@ -201,8 +201,25 @@ function isAllowedGithubUpdateUrl(rawUrl) {
 }
 
 ipcMain.on('gvpl:open-external', (_event, url) => {
-  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
-    shell.openExternal(url).catch(() => {});
+  if (typeof url !== 'string' || /[\x00-\x1F\s]/.test(url)) return;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return;
+    if (u.username || u.password) return;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      host === '169.254.169.254' ||
+      host.startsWith('169.254.') ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata.google' ||
+      host === 'metadata.azure.com' ||
+      host === '100.100.100.200'
+    ) {
+      return;
+    }
+    shell.openExternal(u.toString()).catch(() => {});
+  } catch {
+    // ignore malformed URL
   }
 });
 
@@ -654,17 +671,30 @@ ipcMain.handle('gvpl:download-reveal', async (_event, filePath) => {
 });
 
 function isAllowedAiStreamUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || /[\x00-\x1F\s]/.test(rawUrl)) return false;
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== 'https:') return false;
-    const host = u.hostname.toLowerCase();
+    if (u.username || u.password) return false;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (
+      !host ||
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata.google' ||
+      host === 'metadata.azure.com' ||
+      host === '100.100.100.200' ||
       host.startsWith('169.254.') ||
       host.startsWith('10.') ||
+      host.startsWith('127.') ||
       host.startsWith('192.168.') ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80:') ||
       /^172\.(1[6-9]|2\d|3[01])\./.test(host)
     ) {
       return false;

@@ -1485,7 +1485,7 @@ service cloud.firestore {
         reqString(data, 'deviceId', 2, 64) &&
         reqString(data, 'sessionId', 2, 64) &&
         data.platform in ['web', 'android', 'desktop'] &&
-        data.status in ['online', 'offline'] &&
+        data.status in ['online', 'offline', 'revoked'] &&
         reqString(data, 'displayName', 1, 120) &&
         reqString(data, 'role', 1, 32) &&
         optString(data, 'appVersion', 40) &&
@@ -2438,14 +2438,18 @@ service cloud.firestore {
           isValidPresenceSession(incoming());
         allow update: if isSignedIn() && isValidId(sessionDocId) &&
           isActiveMember(workspaceId) &&
-          existing().uid == request.auth.uid &&
           incoming().uid == existing().uid &&
           incoming().deviceId == existing().deviceId &&
           incoming().sessionId == existing().sessionId &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
-          isValidPresenceSession(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'status', 'displayName', 'role', 'appVersion', 'lastSeen', 'clientHeartbeatMs', 'memberUids', 'updatedAt']);
+          isValidPresenceSession(incoming()) && (
+            (existing().uid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'status', 'displayName', 'role', 'appVersion', 'lastSeen', 'clientHeartbeatMs', 'memberUids', 'updatedAt'])) ||
+            (isWorkspaceAdmin(workspaceId) &&
+              incoming().status == 'revoked' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
         allow delete: if isSignedIn() && isValidId(sessionDocId) &&
           (existing().uid == request.auth.uid || isWorkspaceAdmin(workspaceId));
       }

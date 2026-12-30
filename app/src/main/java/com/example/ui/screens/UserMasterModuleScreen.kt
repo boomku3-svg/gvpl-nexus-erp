@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,11 +39,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auth.reauthenticateWithGoogleErp
 import com.example.data.ConfigMasterRecord
 import com.example.data.EmployeeRecord
+import com.example.data.EnterpriseSecurityGuards
 import com.example.data.ErpDestination
 import com.example.data.GvplUserCatalog
+import com.example.data.StepUpChallengeType
+import com.example.data.StepUpSensitivity
 import com.example.data.UserMasterSection
 import com.example.data.UserValidation
 import com.example.data.WorkspaceMember
@@ -84,11 +90,14 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     val t = LocalGvplTheme.current
     val showSampleLoaders = LocalShowSampleAndDefaultLoaders.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val employees by viewModel.employees.collectAsStateWithLifecycle()
     val members by viewModel.members.collectAsStateWithLifecycle()
     val configMasters by viewModel.configMasters.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val isSeeding by viewModel.isSeeding.collectAsStateWithLifecycle()
     val pendingSubSection by viewModel.pendingSubSection.collectAsStateWithLifecycle()
 
@@ -103,10 +112,36 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
     var editingEmp by remember { mutableStateOf<EmployeeRecord?>(null) }
     var editingMember by remember { mutableStateOf<WorkspaceMember?>(null) }
     var adminConfirmTarget by remember { mutableStateOf<Pair<WorkspaceMember, Boolean>?>(null) }
+    var pendingAdminPinVerify by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
     var memberSyncConfirm by remember { mutableStateOf<PendingMemberSyncConfirm?>(null) }
     var empToggleConfirm by remember { mutableStateOf<PendingEmpToggleConfirm?>(null) }
     var showAddHrConfig by remember { mutableStateOf(false) }
     var editingHrConfig by remember { mutableStateOf<ConfigMasterRecord?>(null) }
+
+    fun requireAdminStepUp(action: String, onAuthorized: () -> Unit) {
+        val hasPin = appSettings.pinLockEnabled && appSettings.pinHash.isNotBlank()
+        val decision = EnterpriseSecurityGuards.resolveStepUpDecision(
+            action = action,
+            sensitivity = StepUpSensitivity.STRICT_ADMIN_REAUTH,
+            hasPinConfigured = hasPin,
+            isAdmin = session.isAdmin
+        )
+        when (decision.required) {
+            StepUpChallengeType.NONE -> onAuthorized()
+            StepUpChallengeType.PIN -> pendingAdminPinVerify = Triple(action, decision.reason, onAuthorized)
+            StepUpChallengeType.GOOGLE_REAUTH -> {
+                reauthenticateWithGoogleErp(
+                    context = context,
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    onSuccess = onAuthorized,
+                    onError = { err -> viewModel.showMessage(err) },
+                    onCancelled = { viewModel.showMessage("Admin verification cancelled.") }
+                )
+            }
+            StepUpChallengeType.DENIED -> viewModel.showMessage(decision.reason)
+        }
+    }
 
     LaunchedEffect(pendingSubSection) {
         val sub = pendingSubSection ?: return@LaunchedEffect
@@ -989,8 +1024,11 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                     onClick = {
                         val role = if (makeAdmin) "admin" else "staff"
                         val perms = GvplUserCatalog.buildRolePreset(role)
+                        val label = if (makeAdmin) "Grant Admin Role" else "Remove Admin Role"
                         adminConfirmTarget = null
-                        requestMemberAccessUpdate(targetMember, role, true, perms)
+                        requireAdminStepUp(label) {
+                            requestMemberAccessUpdate(targetMember, role, true, perms)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (makeAdmin) t.accentPrimary else t.warningInk
@@ -1121,6 +1159,35 @@ fun UserMasterModuleScreen(viewModel: ErpViewModel) {
                 viewModel.saveConfigMaster(it)
                 showAddHrConfig = false
                 editingHrConfig = null
+            }
+        )
+    }
+
+    pendingAdminPinVerify?.let { (title, desc, onAuthorized) ->
+        VerifyPinDialog(
+            title = title,
+            description = desc,
+            expectedPinHash = appSettings.pinHash,
+            failedAttempts = appSettings.pinFailedAttempts,
+            lockoutUntilMs = appSettings.pinLockoutUntilMs,
+            onLockoutChanged = { tries, until ->
+                viewModel.updateAppSettings { it.copy(pinFailedAttempts = tries, pinLockoutUntilMs = until) }
+            },
+            onReauthVerify = { onOk, onErr ->
+                reauthenticateWithGoogleErp(
+                    context = context,
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    onSuccess = onOk,
+                    onError = onErr,
+                    onCancelled = { onErr("Google verification cancelled.") }
+                )
+            },
+            confirmLabel = "Verify & Apply",
+            onDismiss = { pendingAdminPinVerify = null },
+            onVerified = {
+                pendingAdminPinVerify = null
+                onAuthorized()
             }
         )
     }

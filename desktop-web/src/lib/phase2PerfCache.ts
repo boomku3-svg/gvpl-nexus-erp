@@ -19,7 +19,9 @@ export interface CacheStats {
   misses: number;
   coalesced: number;
   staleFallbacks: number;
+  evictions: number;
   size: number;
+  hitRatePercent: number;
 }
 
 interface CacheEntry<T> {
@@ -42,6 +44,7 @@ export class SingleFlightTtlCache<T = unknown> {
   private misses = 0;
   private coalesced = 0;
   private staleFallbacks = 0;
+  private evictions = 0;
 
   constructor(options?: {
     defaultTtlMs?: number;
@@ -76,6 +79,7 @@ export class SingleFlightTtlCache<T = unknown> {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey === undefined) break;
       this.entries.delete(oldestKey);
+      this.evictions += 1;
     }
   }
 
@@ -143,12 +147,16 @@ export class SingleFlightTtlCache<T = unknown> {
   }
 
   getStats(): CacheStats {
+    const total = this.hits + this.misses + this.coalesced;
+    const hitRate = total > 0 ? Math.round(((this.hits + this.coalesced) / total) * 1000) / 10 : 0;
     return {
       hits: this.hits,
       misses: this.misses,
       coalesced: this.coalesced,
       staleFallbacks: this.staleFallbacks,
+      evictions: this.evictions,
       size: this.entries.size,
+      hitRatePercent: hitRate,
     };
   }
 }

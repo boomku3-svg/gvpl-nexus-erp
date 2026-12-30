@@ -120,7 +120,7 @@ object GitHubUpdater {
     }
 
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        com.example.data.NetworkResilience.sharedHttpClient.newBuilder()
             .dns(ipv4FirstDns)
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)

@@ -2,11 +2,13 @@ package com.example.data
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.math.pow
 import kotlin.random.Random
 
@@ -97,6 +99,18 @@ class CircuitBreakerRegistry(
 
 object NetworkResilience {
     val circuitBreaker = CircuitBreakerRegistry()
+    val sharedConnectionPool: ConnectionPool by lazy {
+        ConnectionPool(12, 5, TimeUnit.MINUTES)
+    }
+    val sharedHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(sharedConnectionPool)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
     private val TRANSIENT_CODES = setOf(408, 429, 500, 502, 503, 504)
 
     suspend fun executeWithBackoffAndCircuit(

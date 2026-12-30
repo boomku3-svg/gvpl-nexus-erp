@@ -451,13 +451,16 @@ async function postGeminiGenerateContent(params: {
   temperature?: number;
   maxOutputTokens?: number;
 }): Promise<{ rawText: string; status: number }> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 35000);
   try {
     const resp = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': params.apiKey,
+      },
       signal: controller.signal,
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: params.systemInstruction }] },

@@ -232,12 +232,9 @@ object AiProviderEngine {
         val warnings = mutableListOf<String>()
 
         val base = normalizeBaseUrl(config.baseUrl)
-        if (!Regex("^https?://\\S+$", RegexOption.IGNORE_CASE).matches(base)) {
-            errors += "Base URL must start with https:// or http:// and contain no spaces."
-        } else if (base.startsWith("http://", ignoreCase = true) &&
-            !Regex("^http://(localhost|127\\.0\\.0\\.1)(:\\d+)?(/|$)", RegexOption.IGNORE_CASE).containsMatchIn(base)
-        ) {
-            warnings += "Using plain HTTP for a remote endpoint. HTTPS is strongly recommended."
+        val urlCheck = EnterpriseSecurityGuards.validateOutboundUrl(base, allowLanBridge = false)
+        if (!urlCheck.allowed) {
+            errors += "Invalid Base URL: ${urlCheck.reason}"
         }
 
         val isOr = isOpenRouterEndpoint(base)

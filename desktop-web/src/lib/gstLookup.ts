@@ -1,6 +1,8 @@
 import { verifyIndianGstin } from '../data/gvplCatalogs';
 import { resilientFetch } from './resilientFetch';
 import { loadWebVaultSecret, saveWebVaultSecret } from './webSecretVault';
+import { validateOutboundUrl } from './enterpriseSecurityGuards';
+import { sharedWebRateLimiter } from './rateLimiter';
 
 const GST_API_KEY_STORAGE = 'gvpl_gst_lookup_api_key';
 const GST_API_KEY_SEALED_SLOT = 'gvpl_web_sec::gst_lookup_key';
@@ -122,13 +124,26 @@ export async function lookupGstinOnline(
     url: `https://commonapi.mastersindia.co/commonapis/searchgstin?gstin=${encodeURIComponent(gstin)}`,
   });
 
-  for (const ep of endpoints) {
-    try {
-      const res = await resilientFetch(
-        ep.url,
-        { headers: { Accept: 'application/json' } },
-        { timeoutMs: 6500, maxRetries: 1, circuitKey: `gst_lookup_${ep.source}`, failureThreshold: 3, cooldownMs: 30_000 }
-      );
+  const rateAllowed = sharedWebRateLimiter.tryAcquire('gst_online_lookup', {
+    minIntervalMs: 600,
+    maxPerWindow: 12,
+    windowMs: 60_000,
+  });
+
+  if (rateAllowed) {
+    for (const ep of endpoints) {
+      const urlCheck = validateOutboundUrl(ep.url, {
+        allowLanBridge: false,
+        requireTrustedHost: true,
+        extraAllowedHosts: ['commonapi.mastersindia.co'],
+      });
+      if (!urlCheck.allowed) continue;
+      try {
+        const res = await resilientFetch(
+          urlCheck.normalizedUrl,
+          { headers: { Accept: 'application/json' } },
+          { timeoutMs: 6500, maxRetries: 1, circuitKey: `gst_lookup_${ep.source}`, failureThreshold: 3, cooldownMs: 30_000 }
+        );
       if (!res.ok) continue;
       const json = (await res.json()) as Record<string, unknown>;
       const dataObj = ((json.data as Record<string, unknown> | undefined) || json) as Record<string, unknown>;
@@ -177,8 +192,9 @@ export async function lookupGstinOnline(
         sourceLabel: ep.source,
         message: `${ep.source} matched: ${bestName} | Status: ${sts} | ${state} (${stateCode}) | ${taxRegime}`,
       };
-    } catch {
-      // Try next endpoint or fall back to instant decoder
+      } catch {
+        // Try next endpoint or fall back to instant decoder
+      }
     }
   }
 

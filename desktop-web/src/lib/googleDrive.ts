@@ -16,6 +16,7 @@ import {
   resolveErpTreeFolder,
   sanitizePathSegment,
 } from './storagePathBuilder';
+import { validateUploadFile } from './enterpriseSecurityGuards';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
@@ -290,6 +291,21 @@ export async function uploadFileToGoogleDrive(
     targetParentId = await ensureTreeDriveFolder(accessToken, rootFolder.id, opts?.categoryPrefix, opts?.refNo);
   } catch {
     targetParentId = rootFolder.id;
+  }
+  const maxUploadBytes = 25 * 1024 * 1024;
+  if (file.size > maxUploadBytes) {
+    throw new Error('File exceeds max allowed size (25 MB).');
+  }
+  const headerSlice = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+  const uploadCheck = validateUploadFile({
+    fileName: file.name,
+    mimeType: file.type,
+    bytes: headerSlice,
+    allowedKinds: ['PDF', 'PNG', 'JPEG', 'WEBP', 'JSON'],
+    maxBytes: maxUploadBytes,
+  });
+  if (!uploadCheck.valid) {
+    throw new Error(uploadCheck.reason);
   }
   const finalName = buildStorageFileName(file.name, opts?.categoryPrefix, opts?.refNo);
 

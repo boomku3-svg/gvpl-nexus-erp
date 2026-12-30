@@ -92,21 +92,26 @@ jobs:
             fs.writeFileSync(".env", lines.join("\n") + "\n");
           '
 
-      - name: Install dependencies, test & build Web PWA
+      - name: Install dependencies, audit, test & build Web PWA
         working-directory: desktop-web
         run: |
-          npm install --no-audit --no-fund
+          npm install --no-fund
+          npm audit --omit=dev --audit-level=high || echo "::warning::Review high-severity npm audit advisories."
           node --check electron/main.cjs electron/preload.cjs electron/nexusBridge.cjs
           npm run typecheck
           npm test
           npx vite build
+          node ../scripts/check-bundle-budget.mjs
+          npm ls --omit=dev --json > GVPL-Nexus-ERP-Web-SBOM.json || true
           cd dist && zip -r ../GVPL-Nexus-ERP-Web.zip .
 
       - name: Upload Web PWA artifact
         uses: actions/upload-artifact@v4
         with:
           name: GVPL-Nexus-ERP-Web
-          path: desktop-web/GVPL-Nexus-ERP-Web.zip
+          path: |
+            desktop-web/GVPL-Nexus-ERP-Web.zip
+            desktop-web/GVPL-Nexus-ERP-Web-SBOM.json
           retention-days: 30
 
       - name: Upload GitHub Pages bundle

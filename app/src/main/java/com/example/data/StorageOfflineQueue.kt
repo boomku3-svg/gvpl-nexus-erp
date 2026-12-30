@@ -126,13 +126,17 @@ object StorageOfflineQueue {
 
     fun enqueueItem(context: Context, item: OfflineStorageQueueItem): List<OfflineStorageQueueItem> = synchronized(lock) {
         val current = getItems(context).toMutableList()
-        // Deduplicate MIRROR_DOC updates on same collection/docId so latest payload wins
+        val incomingKey = computeOutboxIdempotencyKey(item)
+        // Deduplicate MIRROR_DOC updates on same collection/docId so latest payload wins,
+        // and suppress exact duplicate non-mirror outbox entries using deterministic idempotency key.
         if (item.kind == OfflineQueueKind.MIRROR_DOC) {
             current.removeAll {
                 it.kind == OfflineQueueKind.MIRROR_DOC &&
                     it.collectionName == item.collectionName &&
                     it.docId == item.docId
             }
+        } else if (current.any { computeOutboxIdempotencyKey(it) == incomingKey }) {
+            return sortOutboxCausally(current)
         }
         current.add(item)
         while (current.size > MAX_QUEUE_ITEMS) {
@@ -141,8 +145,38 @@ object StorageOfflineQueue {
         while (current.sumOf { it.payloadJson.length.toLong() } > MAX_QUEUE_TOTAL_BYTES && current.size > 1) {
             current.removeAt(0)
         }
-        saveItemsLocked(context, current)
-        current
+        val ordered = sortOutboxCausally(current)
+        saveItemsLocked(context, ordered)
+        ordered
+    }
+
+    fun getOrderedOutboxItems(context: Context): List<OfflineStorageQueueItem> =
+        sortOutboxCausally(getItems(context))
+
+    fun computeOutboxIdempotencyKey(item: OfflineStorageQueueItem): String {
+        val base = listOf(
+            item.kind.name,
+            item.profileId.trim(),
+            item.collectionName.trim(),
+            item.docId.trim(),
+            item.relativeTreePath.trim(),
+            item.fileName.trim(),
+            item.sha256Hex.trim().ifEmpty { item.payloadJson.hashCode().toUInt().toString(16) }
+        ).joinToString("|")
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return md.digest(base.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(24)
+    }
+
+    fun sortOutboxCausally(items: List<OfflineStorageQueueItem>): List<OfflineStorageQueueItem> {
+        return items.sortedWith(
+            compareBy<OfflineStorageQueueItem>(
+                { it.createdAtIso.ifBlank { "9999-12-31T23:59:59Z" } },
+                { if (it.kind == OfflineQueueKind.MIRROR_DOC) 0 else 1 },
+                { it.id }
+            )
+        )
     }
 
     fun removeItem(context: Context, id: String): List<OfflineStorageQueueItem> = synchronized(lock) {

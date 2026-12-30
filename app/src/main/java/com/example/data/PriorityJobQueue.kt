@@ -14,10 +14,16 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-enum class JobPriority(val weight: Int) {
-    HIGH(3),
-    NORMAL(2),
-    LOW(1)
+enum class JobBulkheadLane(val weight: Int) {
+    CRITICAL(3),
+    INTERACTIVE(2),
+    BACKGROUND(1)
+}
+
+enum class JobPriority(val weight: Int, val defaultLane: JobBulkheadLane) {
+    HIGH(3, JobBulkheadLane.CRITICAL),
+    NORMAL(2, JobBulkheadLane.INTERACTIVE),
+    LOW(1, JobBulkheadLane.BACKGROUND)
 }
 
 enum class BackgroundJobStatus {
@@ -40,7 +46,18 @@ data class BackgroundJobRecord(
     val attempts: Int = 0,
     val createdAtMs: Long = System.currentTimeMillis(),
     val completedAtMs: Long? = null,
-    val error: String? = null
+    val error: String? = null,
+    val lane: JobBulkheadLane = priority.defaultLane,
+    val startedAtMs: Long? = null,
+    val queueLagMs: Long = 0L
+)
+
+data class QueueBulkheadMetrics(
+    val criticalQueued: Int,
+    val interactiveQueued: Int,
+    val backgroundQueued: Int,
+    val avgQueueLagMs: Long,
+    val maxQueueLagMs: Long
 )
 
 class BackgroundJobContext(
@@ -168,10 +185,27 @@ class PriorityJobQueue(
         publish()
     }
 
+    fun bulkheadMetrics(): QueueBulkheadMetrics {
+        val all = jobs.values.toList()
+        val queued = all.filter { it.status == BackgroundJobStatus.QUEUED }
+        val lags = all.filter { it.startedAtMs != null }.map { it.queueLagMs }
+        return QueueBulkheadMetrics(
+            criticalQueued = queued.count { it.lane == JobBulkheadLane.CRITICAL },
+            interactiveQueued = queued.count { it.lane == JobBulkheadLane.INTERACTIVE },
+            backgroundQueued = queued.count { it.lane == JobBulkheadLane.BACKGROUND },
+            avgQueueLagMs = if (lags.isEmpty()) 0L else lags.sum() / lags.size,
+            maxQueueLagMs = lags.maxOrNull() ?: 0L
+        )
+    }
+
     private fun pickNextQueued(): BackgroundJobRecord? {
         return jobs.values
             .filter { it.status == BackgroundJobStatus.QUEUED }
-            .sortedWith(compareByDescending<BackgroundJobRecord> { it.priority.weight }.thenBy { it.seq })
+            .sortedWith(
+                compareByDescending<BackgroundJobRecord> { it.lane.weight }
+                    .thenByDescending { it.priority.weight }
+                    .thenBy { it.seq }
+            )
             .firstOrNull()
     }
 
@@ -199,9 +233,12 @@ class PriorityJobQueue(
                 }
                 val flag = AtomicBoolean(false)
                 abortFlags[next.id] = flag
+                val startedAt = System.currentTimeMillis()
                 jobs[next.id] = next.copy(
                     status = BackgroundJobStatus.RUNNING,
                     attempts = next.attempts + 1,
+                    startedAtMs = startedAt,
+                    queueLagMs = (startedAt - next.createdAtMs).coerceAtLeast(0L),
                     detail = "Running..."
                 )
                 publish()

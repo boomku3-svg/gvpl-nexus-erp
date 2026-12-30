@@ -492,6 +492,9 @@ interface ErpContextValue {
   unlockApp: () => void;
   verifyPinOrRun: (title: string, description: string, action: () => void) => void;
   reauthenticateCurrentUser: () => Promise<{ ok: boolean; error?: string }>;
+  currentSessionDocId: string;
+  currentSessionId: string;
+  revokeRemoteSession: (sessionDocId: string, targetLabel?: string) => Promise<void>;
   pendingDeletes: PendingDeleteNotice[];
   undoPendingDelete: (token: string) => void;
   toasts: ToastMessage[];
@@ -2769,6 +2772,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const writeSessionStatus = async (status: 'online' | 'offline') => {
+      if (sessionRevokedHandledRef.current) return;
+      const myLiveRec = rawPresenceSessionsRef.current.find(
+        (s) => (s.id || buildPresenceDocId(s.uid, s.deviceId, s.sessionId)) === sessionDocId
+      );
+      if (myLiveRec && String(myLiveRec.status || '').toLowerCase() === 'revoked') {
+        return;
+      }
       const nowMs = Date.now();
       if (status === 'online' && nowMs < presenceQuotaBackoffUntilRef.current) return;
       const { displayName, role, memberList } = readIdentity();
@@ -2797,6 +2807,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!presenceDocCreatedRef.current) {
           const snap = await getDoc(sessionRef);
           presenceDocCreatedRef.current = snap.exists();
+          if (snap.exists() && String((snap.data() as Record<string, unknown>)?.status || '').toLowerCase() === 'revoked') {
+            return;
+          }
         }
         if (presenceDocCreatedRef.current) {
           await updateDoc(sessionRef, updatePayload);
@@ -2908,6 +2921,35 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [rawPresenceSessions, members, presenceClockMs]
   );
 
+  const rawPresenceSessionsRef = useRef<PresenceSessionRecord[]>(rawPresenceSessions);
+  rawPresenceSessionsRef.current = rawPresenceSessions;
+  const sessionRevokedHandledRef = useRef<boolean>(false);
+
+  const currentSessionId = presenceSessionIdRef.current;
+  const currentSessionDocId = useMemo(
+    () => (user?.uid ? buildPresenceDocId(user.uid, presenceDeviceIdRef.current, presenceSessionIdRef.current) : ''),
+    [user?.uid]
+  );
+
+  useEffect(() => {
+    if (!handles || !user || accessStatus !== 'ACTIVE' || !currentSessionDocId) {
+      sessionRevokedHandledRef.current = false;
+      return;
+    }
+    const mine = rawPresenceSessions.find(
+      (s) => (s.id || buildPresenceDocId(s.uid, s.deviceId, s.sessionId)) === currentSessionDocId
+    );
+    if (mine && String(mine.status || '').toLowerCase() === 'revoked' && !sessionRevokedHandledRef.current) {
+      sessionRevokedHandledRef.current = true;
+      notify('This device session was revoked by a Workspace Administrator.', 'error');
+      clearListeners();
+      void signOutFirebase(handles.auth).then(() => {
+        setDriveSession(null);
+        setDriveLink(null);
+      });
+    }
+  }, [handles, user, accessStatus, currentSessionDocId, rawPresenceSessions, notify]);
+
   const currentMember = useMemo(
     () => members.find((m) => m.uid === user?.uid || m.id === user?.uid) || null,
     [members, user]
@@ -2916,6 +2958,39 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isAdmin = useMemo(
     () => isBootstrappedAdminUser(user) || (currentMember?.active === true && currentMember?.role === 'admin'),
     [user, currentMember]
+  );
+
+  const revokeRemoteSession = useCallback(
+    async (sessionDocId: string, targetLabel?: string) => {
+      if (!handles || !user) return;
+      if (!isAdmin) {
+        notify('Only Workspace Administrators can revoke device sessions.', 'error');
+        return;
+      }
+      const cleanId = sessionDocId.trim();
+      if (!cleanId) return;
+      try {
+        await updateDoc(
+          doc(handles.db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID, FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS, cleanId),
+          {
+            status: 'revoked',
+            updatedAt: serverTimestamp(),
+          }
+        );
+        await writeAudit(
+          handles.db,
+          user,
+          'Security Sessions',
+          'ADMIN_OVERRIDE',
+          cleanId,
+          `Revoked remote session ${targetLabel || cleanId}`
+        );
+        notify(`Session revoked: ${targetLabel || cleanId}`, 'success');
+      } catch (err) {
+        notify(formatCloudError(err, 'Failed to revoke device session.'), 'error');
+      }
+    },
+    [handles, user, isAdmin, notify]
   );
 
   // Align PC Financial Year cleanly with Workspace FY rollover (unless manually overridden by user)
@@ -10170,6 +10245,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     unlockApp,
     verifyPinOrRun,
     reauthenticateCurrentUser,
+    currentSessionDocId,
+    currentSessionId,
+    revokeRemoteSession,
     pendingDeletes,
     undoPendingDelete,
     toasts: EMPTY_TOASTS,

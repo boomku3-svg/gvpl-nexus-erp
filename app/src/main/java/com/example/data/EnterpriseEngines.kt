@@ -318,7 +318,10 @@ object EnterpriseEngines {
         return sb.toString()
     }
 
-    private fun csvCell(s: String): String = "\"${s.replace("\"", "\"\"")}\""
+    private fun csvCell(s: String): String {
+        val guarded = EnterpriseSecurityGuards.escapeCsvCellSafe(s)
+        return if (guarded.startsWith("\"")) guarded else "\"$guarded\""
+    }
 
     /**
      * GSTR-1 Outward Supplies (B2B, B2CS/B2CL, Exports EXPWP/EXPWOP, Credit/Debit Notes) + HSN Summary CSV.

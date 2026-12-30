@@ -3,10 +3,26 @@
  * Computes rolling p50 / p95 latencies, flags slow operations (>= 800ms),
  * redacts secrets from event logs, and reports open circuit breakers cleanly.
  */
+import { scrubSensitiveSecrets } from './enterpriseSecurityGuards';
 
 export const SLOW_OP_THRESHOLD_MS = 800;
 const MAX_SAMPLES = 80;
 const MAX_EVENTS = 40;
+
+export interface TraceSpanRecord {
+  traceId: string;
+  spanName: string;
+  durationMs: number;
+  ok: boolean;
+  timestamp: string;
+  attributes: Record<string, string>;
+}
+
+export interface ListenerHealthSummary {
+  activeListeners: number;
+  staleListeners: number;
+  staleNames: string[];
+}
 
 export interface ObservabilityEvent {
   timestamp: string;
@@ -15,6 +31,7 @@ export interface ObservabilityEvent {
   ok: boolean;
   slow: boolean;
   detail: string;
+  traceId?: string;
 }
 
 export interface OperationLatencySummary {
@@ -24,6 +41,7 @@ export interface OperationLatencySummary {
   slowCount: number;
   p50Ms: number;
   p95Ms: number;
+  p99Ms: number;
   maxMs: number;
 }
 
@@ -33,23 +51,17 @@ export interface ObservabilitySnapshot {
   slowOps: number;
   p50Ms: number;
   p95Ms: number;
+  p99Ms: number;
   slowThresholdMs: number;
   operations: OperationLatencySummary[];
   recentEvents: ObservabilityEvent[];
+  recentSpans: TraceSpanRecord[];
   openCircuits: string[];
+  listenerHealth: ListenerHealthSummary;
 }
 
 export function scrubObservabilityText(raw: string): string {
-  return String(raw || '')
-    .replace(/AIza[0-9A-Za-z\-_]{20,}/g, '[REDACTED]')
-    .replace(/nvapi-[0-9A-Za-z\-_]{16,}/g, '[REDACTED]')
-    .replace(/github_pat_[0-9A-Za-z_]{16,}/g, '[REDACTED]')
-    .replace(/ghp_[0-9A-Za-z]{16,}/g, '[REDACTED]')
-    .replace(/sk-or-v1-[0-9A-Za-z\-_]{8,}/g, '[REDACTED]')
-    .replace(/sk-or-[0-9A-Za-z\-_]{8,}/g, '[REDACTED]')
-    .replace(/sk-[0-9A-Za-z\-_]{16,}/g, '[REDACTED]')
-    .replace(/(Bearer\s+)[A-Za-z0-9._\-]{12,}/gi, '$1[REDACTED]')
-    .slice(0, 180);
+  return scrubSensitiveSecrets(raw).slice(0, 180);
 }
 
 export function computePercentile(samples: readonly number[], percentile: number): number {
@@ -74,6 +86,9 @@ export class ObservabilityTracker {
   private readonly buckets = new Map<string, MetricBucket>();
   private readonly globalSamples: number[] = [];
   private readonly events: ObservabilityEvent[] = [];
+  private readonly spans: TraceSpanRecord[] = [];
+  private readonly listenerHeartbeats = new Map<string, number>();
+  private spanCounter = 0;
   private totalOps = 0;
   private errorOps = 0;
   private slowOps = 0;
@@ -83,7 +98,47 @@ export class ObservabilityTracker {
     this.slowThresholdMs = Math.max(50, slowThresholdMs);
   }
 
-  recordOperation(operation: string, durationMs: number, ok: boolean, detail = ''): void {
+  recordListenerHeartbeat(listenerName: string, nowMs: number = Date.now()): void {
+    const clean = (listenerName || '').trim().slice(0, 64);
+    if (!clean) return;
+    this.listenerHeartbeats.set(clean, nowMs);
+  }
+
+  recordSpan(params: {
+    spanName: string;
+    durationMs: number;
+    ok: boolean;
+    traceId?: string;
+    attributes?: Record<string, string>;
+    detail?: string;
+  }): TraceSpanRecord {
+    this.spanCounter += 1;
+    const cleanTrace =
+      (params.traceId || '').trim() ||
+      `gvpl-${Date.now().toString(16)}-${this.spanCounter.toString(16).padStart(4, '0')}`;
+    const cleanSpan = (params.spanName || 'erp.op').trim().slice(0, 64) || 'erp.op';
+    const dur = Math.max(0, Math.round(Number.isFinite(params.durationMs) ? params.durationMs : 0));
+    const scrubbedAttrs: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params.attributes || {}).slice(0, 8)) {
+      scrubbedAttrs[k.slice(0, 32)] = scrubObservabilityText(v).slice(0, 80);
+    }
+    const rec: TraceSpanRecord = {
+      traceId: cleanTrace,
+      spanName: cleanSpan,
+      durationMs: dur,
+      ok: params.ok,
+      timestamp: new Date().toISOString().slice(11, 19),
+      attributes: scrubbedAttrs,
+    };
+    this.spans.unshift(rec);
+    if (this.spans.length > MAX_EVENTS) {
+      this.spans.pop();
+    }
+    this.recordOperation(cleanSpan, dur, params.ok, params.detail || '', cleanTrace);
+    return rec;
+  }
+
+  recordOperation(operation: string, durationMs: number, ok: boolean, detail = '', traceId = ''): void {
     const cleanOp = (operation || 'unknown').trim().slice(0, 64) || 'unknown';
     const dur = Math.max(0, Math.round(Number.isFinite(durationMs) ? durationMs : 0));
     const isSlow = dur >= this.slowThresholdMs;
@@ -119,6 +174,7 @@ export class ObservabilityTracker {
         ok,
         slow: isSlow,
         detail: scrubObservabilityText(detail),
+        traceId: traceId || undefined,
       });
       if (this.events.length > MAX_EVENTS) {
         this.events.pop();
@@ -126,7 +182,11 @@ export class ObservabilityTracker {
     }
   }
 
-  snapshot(openCircuits: string[] = []): ObservabilitySnapshot {
+  snapshot(
+    openCircuits: string[] = [],
+    nowMs: number = Date.now(),
+    staleListenerThresholdMs = 120_000
+  ): ObservabilitySnapshot {
     const operations: OperationLatencySummary[] = Array.from(this.buckets.entries())
       .map(([operation, b]) => ({
         operation,
@@ -135,9 +195,15 @@ export class ObservabilityTracker {
         slowCount: b.slowCount,
         p50Ms: computePercentile(b.samples, 50),
         p95Ms: computePercentile(b.samples, 95),
+        p99Ms: computePercentile(b.samples, 99),
         maxMs: b.maxMs,
       }))
       .sort((a, b) => b.p95Ms - a.p95Ms);
+
+    const staleNames = Array.from(this.listenerHeartbeats.entries())
+      .filter(([, lastMs]) => nowMs - lastMs > staleListenerThresholdMs)
+      .map(([name]) => name)
+      .sort();
 
     return {
       totalOps: this.totalOps,
@@ -145,10 +211,17 @@ export class ObservabilityTracker {
       slowOps: this.slowOps,
       p50Ms: computePercentile(this.globalSamples, 50),
       p95Ms: computePercentile(this.globalSamples, 95),
+      p99Ms: computePercentile(this.globalSamples, 99),
       slowThresholdMs: this.slowThresholdMs,
       operations,
       recentEvents: [...this.events],
+      recentSpans: [...this.spans],
       openCircuits: [...openCircuits],
+      listenerHealth: {
+        activeListeners: this.listenerHeartbeats.size,
+        staleListeners: staleNames.length,
+        staleNames,
+      },
     };
   }
 
@@ -156,6 +229,8 @@ export class ObservabilityTracker {
     this.buckets.clear();
     this.globalSamples.length = 0;
     this.events.length = 0;
+    this.spans.length = 0;
+    this.listenerHeartbeats.clear();
     this.totalOps = 0;
     this.errorOps = 0;
     this.slowOps = 0;
