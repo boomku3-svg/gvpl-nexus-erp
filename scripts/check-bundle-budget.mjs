@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
-const distDir = path.resolve(process.cwd(), 'desktop-web', 'dist', 'assets');
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+const distDir = path.resolve(repoRoot, 'desktop-web', 'dist', 'assets');
 const maxEntryGzipKb = Number(process.env.GVPL_MAX_ENTRY_GZIP_KB || 850);
 const maxCssGzipKb = Number(process.env.GVPL_MAX_CSS_GZIP_KB || 40);
 
