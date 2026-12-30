@@ -331,10 +331,13 @@ object AiProviderEngine {
             val first = choices.optJSONObject(0) ?: return null
             val delta = first.optJSONObject("delta") ?: first.optJSONObject("message") ?: return null
             val contentDelta = if (delta.has("content") && !delta.isNull("content")) delta.optString("content", "") else ""
-            val reasoningDelta = if (delta.has("reasoning_content") && !delta.isNull("reasoning_content")) {
+            val rc = if (delta.has("reasoning_content") && !delta.isNull("reasoning_content")) {
                 delta.optString("reasoning_content", "")
             } else {
                 ""
+            }
+            val reasoningDelta = rc.ifEmpty {
+                if (delta.has("reasoning") && !delta.isNull("reasoning")) delta.optString("reasoning", "") else ""
             }
             if (contentDelta.isEmpty() && reasoningDelta.isEmpty()) null
             else NvidiaParsedSseEvent(done = false, contentDelta = contentDelta, reasoningDelta = reasoningDelta)
@@ -343,7 +346,17 @@ object AiProviderEngine {
         }
     }
 
-    fun classifyHttpError(status: Int, bodyText: String, modelId: String = ""): NvidiaApiException {
+    fun classifyHttpError(
+        status: Int,
+        bodyText: String,
+        modelId: String = "",
+        baseUrl: String = DEFAULT_BASE_URL
+    ): NvidiaApiException {
+        val providerLabel = when {
+            isOpenRouterEndpoint(baseUrl) -> "OpenRouter"
+            isNvidiaEndpoint(baseUrl) -> "NVIDIA"
+            else -> "AI Endpoint"
+        }
         val detail = try {
             val obj = JSONObject(bodyText)
             when {
@@ -357,17 +370,17 @@ object AiProviderEngine {
         }
         val suffix = if (detail.isNotBlank()) " (${detail.take(150)})" else ""
         return when (status) {
-            401 -> NvidiaApiException("401 Invalid Key — check your NVIDIA API key in AI Provider Settings.$suffix", NvidiaErrorCode.INVALID_KEY_401, 401)
+            401 -> NvidiaApiException("401 Invalid Key — check your $providerLabel API key in AI Provider Settings.$suffix", NvidiaErrorCode.INVALID_KEY_401, 401)
             403 -> NvidiaApiException("403 Forbidden — your API key lacks access to this endpoint or model.$suffix", NvidiaErrorCode.FORBIDDEN_403, 403)
             404 -> NvidiaApiException(
                 "404 Model Not Enabled on Account${if (modelId.isNotBlank()) " ($modelId)" else ""} — enable this model or pick another preset.$suffix",
                 NvidiaErrorCode.MODEL_NOT_ENABLED_404,
                 404
             )
-            429 -> NvidiaApiException("429 Rate Limit — NVIDIA quota exceeded. Retry shortly.$suffix", NvidiaErrorCode.RATE_LIMIT_429, 429)
+            429 -> NvidiaApiException("429 Rate Limit — $providerLabel quota exceeded. Retry shortly.$suffix", NvidiaErrorCode.RATE_LIMIT_429, 429)
             400, 415, 422 -> NvidiaApiException("$status Bad Request — check model ID, parameters, or image support.$suffix", NvidiaErrorCode.BAD_REQUEST_400, status)
-            in 500..599 -> NvidiaApiException("$status NVIDIA Server Error — endpoint temporarily unavailable.$suffix", NvidiaErrorCode.SERVER_ERROR, status)
-            else -> NvidiaApiException("HTTP $status error from NVIDIA endpoint.$suffix", NvidiaErrorCode.UNKNOWN, status)
+            in 500..599 -> NvidiaApiException("$status $providerLabel Server Error — endpoint temporarily unavailable.$suffix", NvidiaErrorCode.SERVER_ERROR, status)
+            else -> NvidiaApiException("HTTP $status error from $providerLabel endpoint.$suffix", NvidiaErrorCode.UNKNOWN, status)
         }
     }
 
@@ -378,10 +391,13 @@ object AiProviderEngine {
             if (choices.length() == 0) return "" to ""
             val msg = choices.optJSONObject(0)?.optJSONObject("message") ?: return "" to ""
             val content = if (msg.has("content") && !msg.isNull("content")) msg.optString("content", "") else ""
-            val reasoning = if (msg.has("reasoning_content") && !msg.isNull("reasoning_content")) {
+            val rc = if (msg.has("reasoning_content") && !msg.isNull("reasoning_content")) {
                 msg.optString("reasoning_content", "")
             } else {
                 ""
+            }
+            val reasoning = rc.ifEmpty {
+                if (msg.has("reasoning") && !msg.isNull("reasoning")) msg.optString("reasoning", "") else ""
             }
             content to reasoning
         } catch (_: Exception) {

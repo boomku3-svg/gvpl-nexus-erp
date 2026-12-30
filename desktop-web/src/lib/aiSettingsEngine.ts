@@ -191,9 +191,10 @@ export function evaluateAiSettingsStatus(params: {
   if (!personalCheck.isBlank && (!personalCheck.isValid || personalCheck.isWarningOnly)) {
     warnings.push(`Personal Key: ${personalCheck.message}`);
   }
+  let wsCheck: ApiKeyValidationResult | null = null;
   if (params.isAdmin) {
     const wsKey = (params.adminSharedKey ?? params.sharedPublic?.sharedApiKey ?? '').trim();
-    const wsCheck = validateApiKeyFormat(wsKey);
+    wsCheck = validateApiKeyFormat(wsKey);
     if (!wsCheck.isBlank && (!wsCheck.isValid || wsCheck.isWarningOnly)) {
       warnings.push(`Workspace Key: ${wsCheck.message}`);
     }
@@ -214,10 +215,14 @@ export function evaluateAiSettingsStatus(params: {
     }
   }
 
+  const activePersonalInvalid = resolved.source === 'PERSONAL' && !personalCheck.isValid;
+  const activeWorkspaceInvalid = resolved.source === 'WORKSPACE' && wsCheck !== null && !wsCheck.isValid;
   const readiness: AiSettingsStatus['readiness'] =
     !resolved.apiKey
       ? 'NEEDS_KEY'
-      : warnings.some((w) => w.startsWith('Personal Key:') && !personalCheck.isValid)
+      : activePersonalInvalid ||
+          activeWorkspaceInvalid ||
+          warnings.some((w) => w.startsWith('Personal Key:') && !personalCheck.isValid)
         ? 'WARNING'
         : 'READY';
 

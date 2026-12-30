@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { History, RotateCcw } from 'lucide-react';
+import { notifyDraftClearedIfNoneRemain } from './swUpdateGuard';
 
 const DRAFT_PREFIX = 'gvpl_form_draft_v1:';
 const DEFAULT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -48,6 +49,7 @@ export function clearLocalDraft(draftKey: string): void {
   if (!draftKey) return;
   try {
     localStorage.removeItem(`${DRAFT_PREFIX}${draftKey}`);
+    notifyDraftClearedIfNoneRemain();
   } catch {
     // ignore
   }

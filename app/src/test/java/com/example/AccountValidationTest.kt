@@ -272,4 +272,23 @@ class AccountValidationTest {
         assertEquals(2.0, tds, 0.001)
         assertEquals(0.0, tcs, 0.001)
     }
+
+    @Test
+    fun mobileOnlyContactDuplicateAndNonFiniteDistanceHandledSafely() {
+        val existing = listOf(PartyContactItem(name = "", mobile = "9876543210"))
+        val dupMobileOnly = AccountValidation.validateContactToAdd(
+            PartyContactItem(name = "", mobile = "9876543210"),
+            existing
+        )
+        assertFalse(dupMobileOnly.isValid)
+        assertTrue(dupMobileOnly.hardErrors.any { it.contains("already added", ignoreCase = true) })
+
+        val infDistance = AccountValidation.validateAndNormalizeParty(
+            raw = sampleParty(distanceKm = Double.POSITIVE_INFINITY),
+            existingParties = emptyList(),
+            distanceKmText = "Infinity"
+        )
+        assertFalse(infDistance.isValid)
+        assertTrue(infDistance.hardErrors.any { it.contains("Distance", ignoreCase = true) })
+    }
 }

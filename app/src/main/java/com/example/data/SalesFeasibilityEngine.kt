@@ -238,6 +238,7 @@ object SalesFeasibilityEngine {
 
         // Explode all SO lines into required components
         val aggregated = linkedMapOf<String, ComponentAvailabilityRow>()
+        val consumedFgByKey = mutableMapOf<String, Double>()
         var totalValveOrderQty = 0.0
         var maxRoutingDays = 0.0
         var maxOutsourcedDays = 0.0
@@ -258,7 +259,11 @@ object SalesFeasibilityEngine {
             val fgStock = (matchedFg?.stockQty ?: 0.0).coerceAtLeast(0.0)
             val fgReserved = (reservedByName[fgKey] ?: 0.0).coerceAtLeast(0.0)
             val fgFree = (fgStock - fgReserved).coerceAtLeast(0.0)
-            val fgToBuild = (orderQty - fgFree).coerceAtLeast(0.0)
+            val alreadyConsumedFg = consumedFgByKey[fgKey] ?: 0.0
+            val remainingFgFree = (fgFree - alreadyConsumedFg).coerceAtLeast(0.0)
+            val usedFgFromStock = minOf(orderQty, remainingFgFree)
+            consumedFgByKey[fgKey] = round2(alreadyConsumedFg + usedFgFromStock)
+            val fgToBuild = round2((orderQty - usedFgFromStock).coerceAtLeast(0.0))
             if (fgToBuild > 0.0) fgStockCoversAll = false
 
             val exploded = if (fgToBuild > 0.0) {
@@ -271,26 +276,27 @@ object SalesFeasibilityEngine {
                 // Direct FG availability row
                 val qcQty = (matchedFg?.pendingQcQty ?: 0.0).coerceAtLeast(0.0)
                 val poQty = (openPoByName[fgKey] ?: 0.0).coerceAtLeast(0.0)
-                val shortage = fgToBuild
+                val prev = aggregated[fgKey]
+                val totalReq = round2((prev?.requiredQty ?: 0.0) + orderQty)
+                val shortage = round2((totalReq - fgFree).coerceAtLeast(0.0))
                 val st = when {
                     shortage <= 0.0 -> "AVAILABLE"
                     qcQty >= shortage -> "IN_QC"
                     else -> "SHORTAGE"
                 }
-                val prev = aggregated[fgKey]
                 val row = ComponentAvailabilityRow(
                     itemName = line.itemName,
                     item = matchedFg,
                     uom = line.uom.ifBlank { matchedFg?.uom ?: "NOS" },
                     sourceType = matchedFg?.itemType ?: "FINISH_GOODS",
                     level = 0,
-                    requiredQty = round2((prev?.requiredQty ?: 0.0) + orderQty),
+                    requiredQty = totalReq,
                     freeStockQty = round2(fgFree),
                     reservedQty = round2(fgReserved),
                     pendingQcQty = round2(qcQty),
                     onOrderPoQty = round2(poQty),
                     clientSuppliedQty = 0.0,
-                    shortageQty = round2((prev?.shortageQty ?: 0.0) + shortage),
+                    shortageQty = shortage,
                     status = st
                 )
                 aggregated[fgKey] = row

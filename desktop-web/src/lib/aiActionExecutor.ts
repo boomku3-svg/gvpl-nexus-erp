@@ -1,5 +1,21 @@
-import { FIRESTORE_COLLECTIONS, type ErpDestination } from '../types/erp';
+import {
+  FIRESTORE_COLLECTIONS,
+  type ErpDestination,
+  type FinanceVoucherRecord,
+  type ItemRecord,
+  type PartyRecord,
+  type PurchaseDocRecord,
+  type StoreTxnRecord,
+} from '../types/erp';
+import { validateAndNormalizeParty } from './accountValidation';
+import {
+  nextSequentialDocNo,
+  nextVoucherDocNo,
+  round2,
+  validateVoucher,
+} from './accountsGstValidation';
 import type { AgentAction } from './geminiAi';
+import { validateAndNormalizeItem } from './itemValidation';
 
 export interface AiActionContextBridge {
   financialYear: string;
@@ -52,6 +68,7 @@ export interface AiActionContextBridge {
   }>;
   storeTxns?: Array<{
     id?: string;
+    docNo?: string;
     txnNo?: string;
     txnType?: string;
     itemName?: string;
@@ -69,6 +86,7 @@ export interface AiActionContextBridge {
     qty?: number;
     completedQty?: number;
     pendingQcQty?: number;
+    currentStage?: string;
     status?: string;
   }>;
   qcRecords?: Array<{
@@ -82,6 +100,13 @@ export interface AiActionContextBridge {
     qcModule?: string;
     testCategory?: string;
   }>;
+  purchaseDocs?: Array<{ id?: string; docNo?: string } & Partial<PurchaseDocRecord>>;
+  parties?: PartyRecord[];
+  outsourceChallans?: Array<{ challanNo?: string }>;
+  machineDowntime?: Array<{ logNo?: string }>;
+  salesDocs?: Array<{ docNo?: string }>;
+  crmServiceRecords?: Array<{ docNo?: string }>;
+  financeVouchers?: FinanceVoucherRecord[];
   notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -102,11 +127,24 @@ function todayIso(): string {
   return `${y}-${m}-${day}`;
 }
 
-function makeDocNo(prefix: string): string {
-  const d = new Date();
-  const yr = String(d.getFullYear()).slice(-2);
-  const rand = String(Math.floor(1000 + Math.random() * 8999));
-  return `${prefix}-${yr}-${rand}`;
+let docSeqFallback = 1;
+
+function nextDocNo(prefix: string, existingNos: Array<string | undefined | null>, fy: string): string {
+  const cleanFy = (fy || '').trim() || '26-27';
+  const list = existingNos.map((n) => String(n || '').trim()).filter(Boolean);
+  const existingSet = new Set(list.map((n) => n.toUpperCase()));
+  let candidate = nextSequentialDocNo(prefix, cleanFy, list, 3);
+  let attempts = 0;
+  while (existingSet.has(candidate.toUpperCase()) && attempts < 50) {
+    attempts += 1;
+    list.push(candidate);
+    candidate = nextSequentialDocNo(prefix, cleanFy, list, 3);
+  }
+  if (existingSet.has(candidate.toUpperCase())) {
+    const yr = String(new Date().getFullYear()).slice(-2);
+    candidate = `${prefix.trim().toUpperCase()}/${cleanFy}/${yr}${docSeqFallback++}`;
+  }
+  return candidate;
 }
 
 function numVal(v: unknown, fallback = 0): number {
@@ -275,8 +313,14 @@ export function validateAgentActionPayload(
     case 'CREATE_OUTSOURCE_CHALLAN':
       if (hasKey('vendorName') && !raw('vendorName')) return 'Vendor Name cannot be blank.';
       return checkPositive('challanQty', 'Challan Qty');
-    case 'CREATE_FINANCE_VOUCHER_DRAFT':
-      return checkPositive('amount', 'Amount');
+    case 'CREATE_FINANCE_VOUCHER_DRAFT': {
+      const amtRaw = raw('amount');
+      const n = Number(amtRaw);
+      if (!amtRaw || !Number.isFinite(n) || n <= 0) {
+        return 'Amount must be a positive number.';
+      }
+      return null;
+    }
     case 'SEND_TEAM_CHAT_MESSAGE':
       if (raw('channel').toUpperCase() === 'DIRECT') {
         return 'AI Action Cards can only post to group channels (#GENERAL, #PRODUCTION, #QUALITY, #DISPATCH).';
@@ -403,6 +447,8 @@ export async function executeConfirmedAgentAction(
     };
   }
 
+  const activeFy = strVal(bridge.financialYear, '26-27');
+
   try {
     switch (type) {
       case 'CREATE_PURCHASE_INDENT':
@@ -411,11 +457,15 @@ export async function executeConfirmedAgentAction(
         const docType =
           type === 'CREATE_RFQ_DRAFT' ? 'RFQ' : type === 'CREATE_PO_DRAFT' ? 'PO' : 'INDENT';
         const prefix = docType === 'RFQ' ? 'RFQ' : docType === 'PO' ? 'PO' : 'IND';
-        const docNo = makeDocNo(prefix);
+        const docNo = nextDocNo(
+          prefix,
+          (bridge.purchaseDocs || []).map((d) => d.docNo),
+          activeFy
+        );
         const itemName = strVal(p.itemName, '2" Class 150 Gate Valve Body');
         const qty = Math.max(1, numVal(p.qty, 10));
         const rate = Math.max(0, numVal(p.rate, 0));
-        const subTotal = Number((qty * rate).toFixed(2));
+        const subTotal = round2(qty * rate);
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.PURCHASE_ORDERS,
           null,
@@ -463,47 +513,72 @@ export async function executeConfirmedAgentAction(
 
       case 'CREATE_ITEM_DRAFT': {
         const itemName = strVal(p.itemName, 'New Valve Component');
-        const itemCode = strVal(p.itemCode, makeDocNo('GV'));
+        const itemCode = strVal(
+          p.itemCode,
+          nextDocNo(
+            'GV',
+            bridge.items.map((i) => i.itemCode),
+            activeFy
+          )
+        );
         const itemTypeRaw = strVal(p.itemType, 'RAW_MATERIAL').toUpperCase();
-        const itemType = ['FINISH_GOODS', 'RAW_MATERIAL', 'SEMI_FINISH', 'CONSUMABLE', 'PACKING_MATERIAL', 'PRODUCT_GROUP'].includes(itemTypeRaw)
-          ? itemTypeRaw
-          : 'RAW_MATERIAL';
+        const itemType = (
+          ['FINISH_GOODS', 'RAW_MATERIAL', 'SEMI_FINISH', 'CONSUMABLE', 'PACKING_MATERIAL', 'PRODUCT_GROUP'].includes(itemTypeRaw)
+            ? itemTypeRaw
+            : 'RAW_MATERIAL'
+        ) as ItemRecord['itemType'];
+        const rawCandidate = {
+          itemType,
+          itemCode,
+          itemName,
+          category: strVal(p.category, 'Valve Components'),
+          groupName: strVal(p.groupName, 'General'),
+          customerName: '',
+          enquiryStatus: 'EXISTING',
+          materialGrade: strVal(p.materialGrade, 'CF8M'),
+          uom: strVal(p.uom, 'NOS'),
+          hsnCode: strVal(p.hsnCode, '8481'),
+          gstPercent: numVal(p.gstPercent, 18),
+          price: numVal(p.price, 0),
+          weightKg: numVal(p.weightKg, 0),
+          minStockQty: numVal(p.minStockQty, 10),
+          stockQty: numVal(p.stockQty, 0),
+          wipQty: 0,
+          demandQty: 0,
+          poQty: 0,
+          pendingQcQty: 0,
+          mfgStatus: 'ACTIVE',
+          makeBrand: 'GVPL',
+          packingType: 'Standard',
+          bomSummary: '',
+          remark: strVal(p.remark, 'Created via GVPL Dost AI Action Card'),
+        } as Omit<ItemRecord, 'id' | 'memberUids' | 'createdBy'>;
+
+        const itemCheck = validateAndNormalizeItem({
+          raw: rawCandidate,
+          existingItems: bridge.items as unknown as ItemRecord[],
+          lockStockOnEdit: false,
+        });
+        if (!itemCheck.isValid) {
+          return {
+            ok: false,
+            message: itemCheck.hardErrors[0] || 'Invalid item data.',
+          };
+        }
+        const normalizedItem = itemCheck.normalized;
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.ITEMS,
           null,
-          {
-            itemType,
-            itemCode,
-            itemName,
-            category: strVal(p.category, 'Valve Components'),
-            groupName: strVal(p.groupName, 'General'),
-            materialGrade: strVal(p.materialGrade, 'CF8M'),
-            uom: strVal(p.uom, 'NOS'),
-            hsnCode: strVal(p.hsnCode, '8481'),
-            gstPercent: numVal(p.gstPercent, 18),
-            price: numVal(p.price, 0),
-            weightKg: numVal(p.weightKg, 0),
-            minStockQty: Math.max(0, numVal(p.minStockQty, 10)),
-            stockQty: Math.max(0, numVal(p.stockQty, 0)),
-            wipQty: 0,
-            demandQty: 0,
-            poQty: 0,
-            pendingQcQty: 0,
-            mfgStatus: 'ACTIVE',
-            makeBrand: 'GVPL',
-            packingType: 'Standard',
-            bomSummary: '',
-            remark: strVal(p.remark, 'Created via GVPL Dost AI Action Card'),
-          },
+          normalizedItem as unknown as Record<string, unknown>,
           'Item Master',
-          itemCode
+          normalizedItem.itemCode
         );
         return {
           ok: true,
-          docNo: itemCode,
+          docNo: normalizedItem.itemCode,
           jumpDestination: 'ITEM_MASTER',
-          jumpSubSection: itemType,
-          message: `Created Item ${itemName} (${itemCode}) in Item Master.`,
+          jumpSubSection: normalizedItem.itemType,
+          message: `Created Item ${normalizedItem.itemName} (${normalizedItem.itemCode}) in Item Master.`,
         };
       }
 
@@ -534,47 +609,69 @@ export async function executeConfirmedAgentAction(
       case 'CREATE_PARTY_DRAFT': {
         const companyName = strVal(p.companyName, 'New GVPL Partner');
         const partyTypeRaw = strVal(p.partyType, 'SUPPLIER').toUpperCase();
-        const partyType = ['CUSTOMER', 'LEAD', 'SUPPLIER', 'VENDOR', 'BOTH'].includes(partyTypeRaw)
-          ? partyTypeRaw
-          : 'SUPPLIER';
-        const partyCode = makeDocNo('PTY');
+        const partyType = (
+          ['CUSTOMER', 'LEAD', 'SUPPLIER', 'VENDOR', 'BOTH'].includes(partyTypeRaw) ? partyTypeRaw : 'SUPPLIER'
+        ) as PartyRecord['partyType'];
+        const partyCode = strVal(
+          p.partyCode,
+          nextDocNo(
+            'PTY',
+            (bridge.parties || []).map((pt) => pt.partyCode),
+            activeFy
+          )
+        );
+        const gstin = strVal(p.gstin).toUpperCase();
+        const regType = strVal(p.registrationType, gstin ? 'Registered' : 'Unregistered');
+        const rawParty = {
+          partyType,
+          partyCode,
+          companyName,
+          salesExecutive: '',
+          contactPerson: strVal(p.contactPerson),
+          designation: '',
+          mobile: strVal(p.mobile),
+          whatsapp: strVal(p.whatsapp, strVal(p.mobile)),
+          email: strVal(p.email),
+          gstin,
+          pan: '',
+          creditDays: numVal(p.creditDays, 30),
+          registrationType: regType,
+          currency: 'INR',
+          distanceKm: 0,
+          country: 'India',
+          state: strVal(p.state, 'Gujarat'),
+          city: strVal(p.city, 'Rajkot'),
+          pincode: '',
+          address: strVal(p.address),
+          extraContacts: '',
+          gstDetails: '',
+          vendorProcesses: strVal(p.vendorProcesses),
+          active: true,
+        } as Omit<PartyRecord, 'id' | 'memberUids' | 'createdBy'>;
+
+        const partyCheck = validateAndNormalizeParty({
+          raw: rawParty,
+          existingParties: bridge.parties || [],
+        });
+        if (!partyCheck.isValid) {
+          return {
+            ok: false,
+            message: partyCheck.hardErrors[0] || 'Invalid account master data.',
+          };
+        }
+        const normalizedParty = partyCheck.normalized;
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.PARTIES,
           null,
-          {
-            partyType,
-            partyCode,
-            companyName,
-            salesExecutive: '',
-            contactPerson: strVal(p.contactPerson),
-            designation: '',
-            mobile: strVal(p.mobile),
-            whatsapp: strVal(p.mobile),
-            email: strVal(p.email),
-            gstin: strVal(p.gstin).toUpperCase(),
-            pan: '',
-            creditDays: Math.max(0, numVal(p.creditDays, 30)),
-            registrationType: strVal(p.gstin) ? 'REGULAR' : 'UNREGISTERED',
-            currency: 'INR',
-            distanceKm: 0,
-            country: 'India',
-            state: strVal(p.state, 'Gujarat'),
-            city: strVal(p.city, 'Rajkot'),
-            pincode: '',
-            address: strVal(p.address),
-            extraContacts: '',
-            gstDetails: '',
-            vendorProcesses: strVal(p.vendorProcesses),
-            active: true,
-          },
+          normalizedParty as unknown as Record<string, unknown>,
           'Account Master',
-          companyName
+          normalizedParty.companyName
         );
         return {
           ok: true,
-          docNo: partyCode,
+          docNo: normalizedParty.partyCode,
           jumpDestination: 'ACCOUNT_MASTER',
-          message: `Saved ${partyType} ${companyName} (${partyCode}) to Account Master.`,
+          message: `Saved ${normalizedParty.partyType} ${normalizedParty.companyName} (${normalizedParty.partyCode}) to Account Master.`,
         };
       }
 
@@ -598,7 +695,11 @@ export async function executeConfirmedAgentAction(
               : txnType === 'MANUAL_REJECTION'
                 ? 'REJ'
                 : 'OCH';
-        const docNo = makeDocNo(prefix);
+        const docNo = nextDocNo(
+          prefix,
+          (bridge.storeTxns || []).map((t) => t.docNo || (t as { txnNo?: string }).txnNo || ''),
+          activeFy
+        );
         const itemName = strVal(p.itemName, 'Raw Material Item');
         const qty = Math.max(0.01, numVal(p.qty, 10));
         await bridge.saveRecord(
@@ -642,7 +743,19 @@ export async function executeConfirmedAgentAction(
       }
 
       case 'PLAN_PRC_ORDER': {
-        const prcNo = makeDocNo('PRC');
+        const prcNo = nextDocNo(
+          'PRC',
+          (bridge.prcOrders || []).map((r) => r.prcNo),
+          activeFy
+        );
+        const batchNo = strVal(
+          p.batchNo,
+          nextDocNo(
+            'BCH',
+            (bridge.prcOrders || []).map((r) => r.batchNo),
+            activeFy
+          )
+        );
         const productName = strVal(p.productName, '2" Class 150 Gate Valve');
         const qty = Math.max(1, numVal(p.qty, 10));
         await bridge.saveRecord(
@@ -658,7 +771,7 @@ export async function executeConfirmedAgentAction(
             productName,
             valveCategory: strVal(p.valveCategory, 'Gate Valve'),
             mfgRoute: 'Machining -> Assembly -> Hydro Test',
-            batchNo: strVal(p.batchNo, makeDocNo('BCH')),
+            batchNo,
             heatNo: strVal(p.heatNo),
             qty,
             completedQty: 0,
@@ -684,23 +797,39 @@ export async function executeConfirmedAgentAction(
       }
 
       case 'LOG_PRODUCTION_STAGE': {
-        const logNo = makeDocNo('PLOG');
-        const prcNo = strVal(p.prcNo, 'PRC-DRAFT');
-        const stageName = strVal(p.stageName, 'Finish Machining');
+        const logNo = nextDocNo('PLOG', [], activeFy);
+        const requestedPrcNo = strVal(p.prcNo);
+        const prcList = bridge.prcOrders || [];
+        const matchedPrc = requestedPrcNo
+          ? prcList.find(
+              (r) => String(r.prcNo || '').trim().toLowerCase() === requestedPrcNo.toLowerCase()
+            )
+          : undefined;
+        if (!matchedPrc) {
+          return {
+            ok: false,
+            message: requestedPrcNo
+              ? `PRC ${requestedPrcNo} not found. Create the PRC first before logging a production stage.`
+              : 'Specify a valid PRC number (prcNo) to log a production stage.',
+          };
+        }
+        const prcNo = matchedPrc.prcNo || requestedPrcNo;
+        const stageName = strVal(p.stageName, matchedPrc.currentStage || 'Finish Machining');
+        const nextStage = strVal(p.nextStage, 'Line Inspection');
         const acceptedQty = Math.max(0, numVal(p.acceptedQty, 10));
         const rejectedQty = Math.max(0, numVal(p.rejectedQty, 0));
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.PROCESS_LOGS,
           null,
           {
-            prcId: '',
+            prcId: matchedPrc.id,
             prcNo,
-            productName: strVal(p.productName, ''),
-            batchNo: strVal(p.batchNo, ''),
+            productName: strVal(p.productName, matchedPrc.productName || ''),
+            batchNo: strVal(p.batchNo, matchedPrc.batchNo || ''),
             stageName,
             processFrom: stageName,
-            nextStage: 'Line Inspection',
-            actionType: 'STAGE_LOG',
+            nextStage,
+            actionType: 'ACCEPT',
             logDate: todayIso(),
             acceptedQty,
             rejectedQty,
@@ -712,6 +841,25 @@ export async function executeConfirmedAgentAction(
           'Production',
           `${prcNo}:${logNo}`
         );
+        if (matchedPrc.id) {
+          const { id: _id, memberUids: _m, createdBy: _c, ...prcRest } = matchedPrc as typeof matchedPrc & {
+            memberUids?: unknown;
+            createdBy?: unknown;
+          };
+          await bridge
+            .saveRecord(
+              FIRESTORE_COLLECTIONS.PRCS,
+              matchedPrc.id,
+              {
+                ...prcRest,
+                currentStage: nextStage || stageName,
+                status: String(matchedPrc.status || '').toUpperCase() === 'PLANNING' ? 'IN_PROGRESS' : matchedPrc.status,
+              },
+              'Production',
+              prcNo
+            )
+            .catch(() => {});
+        }
         return {
           ok: true,
           docNo: prcNo,
@@ -722,7 +870,11 @@ export async function executeConfirmedAgentAction(
       }
 
       case 'CREATE_OUTSOURCE_CHALLAN': {
-        const challanNo = makeDocNo('OCH');
+        const challanNo = nextDocNo(
+          'OCH',
+          (bridge.outsourceChallans || []).map((c) => c.challanNo),
+          activeFy
+        );
         const challanQty = Math.max(1, numVal(p.challanQty, 10));
         const vendorName = strVal(p.vendorName, 'Jobwork Vendor');
         await bridge.saveRecord(
@@ -767,7 +919,11 @@ export async function executeConfirmedAgentAction(
       case 'LOG_QC_INSPECTION':
       case 'LOG_HYDRO_TEST': {
         const isHydro = type === 'LOG_HYDRO_TEST';
-        const reportNo = makeDocNo(isHydro ? 'HYD' : 'QC');
+        const reportNo = nextDocNo(
+          isHydro ? 'HYD' : 'QC',
+          (bridge.qcRecords || []).map((q) => q.reportNo),
+          activeFy
+        );
         const rawProductName = strVal(p.productName);
         if (!rawProductName) {
           return {
@@ -831,6 +987,17 @@ export async function executeConfirmedAgentAction(
           };
         }
 
+        const qcModule =
+          normalizedCategory === 'FINAL_INSPECTION'
+            ? 'FINAL_INSPECTION'
+            : normalizedCategory === 'INWARD_QC'
+              ? 'INWARD_QC'
+              : normalizedCategory === 'HYDRO_PNEUMATIC' || normalizedCategory === 'NDT'
+                ? 'HYDRO_NDT'
+                : normalizedCategory === 'TP_QC' || normalizedCategory === 'VENDOR_INSPECTION' || normalizedCategory === 'PDI' || normalizedCategory === 'REJECTION_REVIEW'
+                  ? normalizedCategory
+                  : 'LINE_QC';
+
         const prcNo = strVal(p.prcNo);
         const grnNo = strVal(p.grnNo || p.refDocNo);
         const prcList = bridge.prcOrders || [];
@@ -841,7 +1008,9 @@ export async function executeConfirmedAgentAction(
           ? prcList.find((r) => String(r.prcNo || '').trim().toLowerCase() === prcNo.toLowerCase())
           : undefined;
         const matchedGrn = grnNo
-          ? txnList.find((t) => String(t.txnNo || '').trim().toLowerCase() === grnNo.toLowerCase())
+          ? txnList.find(
+              (t) => String(t.docNo || (t as { txnNo?: string }).txnNo || '').trim().toLowerCase() === grnNo.toLowerCase()
+            )
           : undefined;
 
         let maxInspectable = 0;
@@ -855,12 +1024,23 @@ export async function executeConfirmedAgentAction(
             .reduce((s, q) => s + (Number(q.inspectedQty) || 0), 0);
           maxInspectable = Math.max(0, (Number(matchedGrn.qty) || 0) - alreadyInspected);
         } else if (matchedPrc) {
-          maxInspectable = Math.max(
+          const prcKey = String(matchedPrc.prcNo || '').trim().toLowerCase();
+          const alreadyInspectedPrc = existingQc
+            .filter(
+              (q) =>
+                String(q.prcNo || '').trim().toLowerCase() === prcKey &&
+                String(q.productName || '').trim().toLowerCase() === productName.toLowerCase() &&
+                (String(q.qcModule || '').toUpperCase() === qcModule.toUpperCase() ||
+                  String(q.testCategory || '').toUpperCase() === normalizedCategory.toUpperCase())
+            )
+            .reduce((s, q) => s + (Number(q.inspectedQty) || 0), 0);
+          const baseMax = Math.max(
             0,
             Number(matchedPrc.pendingQcQty || 0),
             Number(matchedPrc.completedQty || 0),
             Number(matchedPrc.qty || 0)
           );
+          maxInspectable = Math.max(0, baseMax - alreadyInspectedPrc);
         } else {
           const itemStock = Math.max(0, Number(matchedItem.stockQty) || 0);
           const pendingPrcSum = prcList
@@ -882,8 +1062,11 @@ export async function executeConfirmedAgentAction(
         }
 
         if (inspectedQty > maxInspectable + 0.001) {
+          const matchedGrnDocNo = matchedGrn
+            ? matchedGrn.docNo || (matchedGrn as { txnNo?: string }).txnNo || grnNo
+            : '';
           const docCtx = matchedGrn
-            ? `GRN ${matchedGrn.txnNo}`
+            ? `GRN ${matchedGrnDocNo}`
             : matchedPrc
               ? `PRC ${matchedPrc.prcNo}`
               : 'this item';
@@ -893,18 +1076,9 @@ export async function executeConfirmedAgentAction(
           };
         }
 
-        const resultRaw = strVal(p.result, 'PASS').toUpperCase();
-        const result = ['PASS', 'FAIL', 'PENDING', 'HOLD'].includes(resultRaw) ? resultRaw : 'PASS';
-        const qcModule =
-          normalizedCategory === 'FINAL_INSPECTION'
-            ? 'FINAL_INSPECTION'
-            : normalizedCategory === 'INWARD_QC'
-              ? 'INWARD_QC'
-              : normalizedCategory === 'HYDRO_PNEUMATIC' || normalizedCategory === 'NDT'
-                ? 'HYDRO_NDT'
-                : normalizedCategory === 'TP_QC' || normalizedCategory === 'VENDOR_INSPECTION' || normalizedCategory === 'PDI' || normalizedCategory === 'REJECTION_REVIEW'
-                  ? normalizedCategory
-                  : 'LINE_QC';
+        const defaultResult = acceptedQty <= 0 && rejectedQty > 0 ? 'FAIL' : 'PASS';
+        const resultRaw = strVal(p.result, defaultResult).toUpperCase();
+        const result = ['PASS', 'FAIL', 'PENDING', 'HOLD'].includes(resultRaw) ? resultRaw : defaultResult;
 
         const tabMeta =
           qcModule === 'FINAL_INSPECTION'
@@ -934,8 +1108,8 @@ export async function executeConfirmedAgentAction(
             reportNo,
             inspectionDate: todayIso(),
             prcNo: matchedPrc?.prcNo || prcNo,
-            grnNo: matchedGrn?.txnNo || grnNo,
-            refDocNo: matchedGrn?.txnNo || grnNo || matchedPrc?.prcNo || prcNo,
+            grnNo: matchedGrn ? matchedGrn.docNo || (matchedGrn as { txnNo?: string }).txnNo || grnNo : grnNo,
+            refDocNo: (matchedGrn ? matchedGrn.docNo || (matchedGrn as { txnNo?: string }).txnNo || grnNo : grnNo) || matchedPrc?.prcNo || prcNo,
             batchNo: strVal(p.batchNo, matchedPrc?.batchNo || ''),
             heatNo: strVal(p.heatNo, matchedPrc?.heatNo || matchedGrn?.heatBatchNo || ''),
             itemId: matchedItem.id,
@@ -979,7 +1153,11 @@ export async function executeConfirmedAgentAction(
       case 'LOG_MACHINE_BREAKDOWN':
       case 'SCHEDULE_PM_TASK': {
         const isPm = type === 'SCHEDULE_PM_TASK';
-        const logNo = makeDocNo(isPm ? 'PM' : 'MNT');
+        const logNo = nextDocNo(
+          isPm ? 'PM' : 'MNT',
+          (bridge.machineDowntime || []).map((m) => m.logNo),
+          activeFy
+        );
         const machineName = strVal(p.machineName, 'CNC-01');
         const catRaw = strVal(p.category, isPm ? 'PREVENTIVE' : 'MECHANICAL').toUpperCase();
         const category = ['MECHANICAL', 'ELECTRICAL', 'TOOLING', 'POWER', 'PREVENTIVE'].includes(catRaw)
@@ -1024,10 +1202,20 @@ export async function executeConfirmedAgentAction(
       case 'CREATE_QUOTATION_DRAFT': {
         const isQuote = type === 'CREATE_QUOTATION_DRAFT';
         const docType = isQuote ? 'QUOTATION' : 'ENQUIRY';
-        const docNo = makeDocNo(isQuote ? 'SQ' : 'SE');
+        const docNo = nextDocNo(
+          isQuote ? 'SQ' : 'SE',
+          (bridge.salesDocs || []).map((s) => s.docNo),
+          activeFy
+        );
         const customerName = strVal(p.customerName, 'Valued Customer');
         const summary = strVal(p.itemSummary, 'Industrial Valve Requirement');
-        const netAmount = Math.max(0, numVal(p.netAmount, 0));
+        const qty = Math.max(1, numVal(p.qty, 1));
+        const rawNet = Math.max(0, numVal(p.netAmount, 0));
+        const explicitPrice = Math.max(0, numVal(p.price, numVal(p.rate, 0)));
+        const unitPrice = rawNet > 0 ? round2(rawNet / qty) : round2(explicitPrice);
+        const netAmount = rawNet > 0 ? round2(rawNet) : round2(qty * unitPrice);
+        const gstPercent = Math.max(0, Math.min(100, numVal(p.gstPercent, 18)));
+        const uom = strVal(p.uom, 'NOS');
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.SALES_DOCS,
           null,
@@ -1047,7 +1235,7 @@ export async function executeConfirmedAgentAction(
             sourceDocNo: '',
             feasibleStatus: 'PENDING',
             status: 'PENDING',
-            itemsJson: JSON.stringify([{ itemName: summary, qty: Math.max(1, numVal(p.qty, 1)), rate: netAmount }]),
+            itemsJson: JSON.stringify([{ itemName: summary, qty, price: unitPrice, gstPercent, uom }]),
             subTotal: netAmount,
             freightAmount: 0,
             packingAmount: 0,
@@ -1077,7 +1265,11 @@ export async function executeConfirmedAgentAction(
       case 'LOG_CRM_FOLLOWUP':
       case 'LOG_WARRANTY_TICKET': {
         const isWarranty = type === 'LOG_WARRANTY_TICKET';
-        const docNo = makeDocNo(isWarranty ? 'SRV' : 'CRM');
+        const docNo = nextDocNo(
+          isWarranty ? 'SRV' : 'CRM',
+          (bridge.crmServiceRecords || []).map((c) => c.docNo),
+          activeFy
+        );
         const customerName = strVal(p.customerName, 'Customer');
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS,
@@ -1148,28 +1340,60 @@ export async function executeConfirmedAgentAction(
       }
 
       case 'CREATE_FINANCE_VOUCHER_DRAFT': {
-        const voucherNo = makeDocNo('JV');
-        const amount = Math.max(0, numVal(p.amount, 0));
+        const voucherType = strVal(p.voucherType, 'PAYMENT').toUpperCase() as FinanceVoucherRecord['voucherType'];
+        const existingVouchers = bridge.financeVouchers || [];
+        const voucherNo = nextVoucherDocNo(voucherType, activeFy, existingVouchers);
+        const amount = round2(numVal(p.amount, 0));
+        const voucherDraft: Omit<FinanceVoucherRecord, 'id' | 'memberUids' | 'createdBy'> = {
+          voucherNo,
+          voucherDate: todayIso(),
+          dueDate: strVal(p.dueDate, todayIso()),
+          voucherType,
+          partyName: strVal(p.partyName, 'Factory Expense'),
+          partyGstin: strVal(p.partyGstin),
+          partyType: strVal(p.partyType, voucherType === 'RECEIPT' ? 'CUSTOMER' : 'SUPPLIER'),
+          gstType: 'CGST_SGST',
+          paymentMode: strVal(p.paymentMode, 'BANK') as FinanceVoucherRecord['paymentMode'],
+          paymentRef: strVal(p.paymentRef),
+          refDocNo: strVal(p.refDocNo, 'AI-DOST'),
+          soOrPoNo: strVal(p.soOrPoNo),
+          ewayBillNo: '',
+          vehicleNo: '',
+          transportName: '',
+          itemsJson: '[]',
+          subTotal: amount,
+          freightAmount: 0,
+          packingAmount: 0,
+          cgstAmount: 0,
+          sgstAmount: 0,
+          igstAmount: 0,
+          tcsAmount: 0,
+          tdsAmount: 0,
+          roundOffAmount: 0,
+          netAmount: amount,
+          paidAmount: 0,
+          balanceAmount: amount,
+          status: 'UNPAID',
+          remark: strVal(p.narration, 'Drafted via GVPL Dost AI'),
+        };
+        const vCheck = validateVoucher({
+          voucher: voucherDraft,
+          existingVouchers,
+          purchaseDocs: (bridge.purchaseDocs || []) as PurchaseDocRecord[],
+          storeTxns: (bridge.storeTxns || []) as StoreTxnRecord[],
+          isAdmin: bridge.isAdmin,
+          strictThreeWay: voucherType === 'PURCHASE_BILL',
+        });
+        if (!vCheck.isValid) {
+          return {
+            ok: false,
+            message: vCheck.hardErrors[0] || 'Invalid finance voucher data.',
+          };
+        }
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
           null,
-          {
-            voucherNo,
-            voucherDate: todayIso(),
-            voucherType: strVal(p.voucherType, 'EXPENSE').toUpperCase(),
-            partyName: strVal(p.partyName, 'Factory Expense'),
-            paymentMode: strVal(p.paymentMode, 'BANK'),
-            refDocNo: 'AI-DOST',
-            subTotal: amount,
-            cgstAmount: 0,
-            sgstAmount: 0,
-            igstAmount: 0,
-            netAmount: amount,
-            paidAmount: 0,
-            balanceAmount: amount,
-            status: 'DRAFT',
-            remark: strVal(p.narration, 'Drafted via GVPL Dost AI'),
-          },
+          voucherDraft as unknown as Record<string, unknown>,
           'Accounts & Billing',
           voucherNo
         );

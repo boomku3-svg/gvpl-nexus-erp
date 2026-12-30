@@ -264,6 +264,7 @@ export function evaluateSalesFeasibility(params: {
   };
 
   const aggregated = new Map<string, ComponentAvailabilityRow>();
+  const consumedFgByKey = new Map<string, number>();
   let totalValveOrderQty = 0;
   let maxRoutingDays = 0;
   let maxOutsourcedDays = 0;
@@ -284,7 +285,11 @@ export function evaluateSalesFeasibility(params: {
     const fgStock = Math.max(0, matchedFg?.stockQty || 0);
     const fgReserved = Math.max(0, reservedByName.get(fgKey) || 0);
     const fgFree = Math.max(0, fgStock - fgReserved);
-    const fgToBuild = Math.max(0, orderQty - fgFree);
+    const alreadyConsumedFg = consumedFgByKey.get(fgKey) || 0;
+    const remainingFgFree = Math.max(0, fgFree - alreadyConsumedFg);
+    const usedFgFromStock = Math.min(orderQty, remainingFgFree);
+    consumedFgByKey.set(fgKey, round2(alreadyConsumedFg + usedFgFromStock));
+    const fgToBuild = round2(Math.max(0, orderQty - usedFgFromStock));
     if (fgToBuild > 0) fgStockCoversAll = false;
 
     const exploded =
@@ -294,7 +299,8 @@ export function evaluateSalesFeasibility(params: {
       const qcQty = Math.max(0, matchedFg?.pendingQcQty || 0);
       const poQty = Math.max(0, openPoByName.get(fgKey) || 0);
       const prev = aggregated.get(fgKey);
-      const shortage = fgToBuild;
+      const totalReq = round2((prev?.requiredQty || 0) + orderQty);
+      const shortage = round2(Math.max(0, totalReq - fgFree));
       const status: ComponentAvailabilityRow['status'] =
         shortage <= 0 ? 'AVAILABLE' : qcQty >= shortage ? 'IN_QC' : 'SHORTAGE';
       aggregated.set(fgKey, {
@@ -303,13 +309,13 @@ export function evaluateSalesFeasibility(params: {
         uom: line.uom || matchedFg?.uom || 'NOS',
         sourceType: matchedFg?.itemType || 'FINISH_GOODS',
         level: 0,
-        requiredQty: round2((prev?.requiredQty || 0) + orderQty),
+        requiredQty: totalReq,
         freeStockQty: round2(fgFree),
         reservedQty: round2(fgReserved),
         pendingQcQty: round2(qcQty),
         onOrderPoQty: round2(poQty),
         clientSuppliedQty: 0,
-        shortageQty: round2((prev?.shortageQty || 0) + shortage),
+        shortageQty: shortage,
         status,
       });
     } else {

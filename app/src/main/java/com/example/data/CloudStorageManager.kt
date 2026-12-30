@@ -6,10 +6,15 @@ import android.net.Uri
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -43,10 +48,12 @@ data class StorageUsageReport(
     val estimatedBytes: Long = 0L,
     val sparkQuotaBytes: Long = 1024L * 1024L * 1024L, // 1 GiB Spark free tier
     val stats: List<CollectionUsageStat> = emptyList(),
-    val measuredAt: String = ""
+    val measuredAt: String = "",
+    val failedCollections: Map<String, String> = emptyMap()
 ) {
     val estimatedMb: Double get() = estimatedBytes / (1024.0 * 1024.0)
     val usagePercent: Float get() = ((estimatedBytes.toDouble() / sparkQuotaBytes.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
+    val hasPartialFailures: Boolean get() = failedCollections.isNotEmpty()
 }
 
 data class StorageTransferProgress(
@@ -57,12 +64,22 @@ data class StorageTransferProgress(
     val totalCollections: Int = 36,
     val copiedDocs: Int = 0,
     val lastSummary: String = "",
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val failedCollections: Map<String, String> = emptyMap()
 )
 
 object CloudStorageManager {
     const val PRIMARY_PROJECT_ID = "gen-lang-client-0238064153"
     private const val SECONDARY_APP_NAME = "gvpl-custom-storage"
+    private val APPEND_ONLY_COLLECTIONS: Set<String> = setOf("audit_logs", "team_messages")
+    private val OPTIONAL_BACKUP_COLLECTIONS: Set<String> = setOf("system_counters", "erp_rollups")
+    private val secondaryLifecycleMutex = Mutex()
+
+    @Volatile
+    private var cachedSecondaryConfigKey: String = ""
+
+    @Volatile
+    private var cachedSecondaryDb: FirebaseFirestore? = null
 
     val WORKSPACE_COLLECTIONS: List<Pair<String, String>> = listOf(
         "company_info" to "Company Info",
@@ -133,24 +150,233 @@ object CloudStorageManager {
         }
     }
 
+    fun isTransientStorageError(t: Throwable): Boolean {
+        if (t is FirebaseFirestoreException) {
+            return when (t.code) {
+                FirebaseFirestoreException.Code.UNAVAILABLE,
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+                FirebaseFirestoreException.Code.ABORTED,
+                FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED,
+                FirebaseFirestoreException.Code.INTERNAL,
+                FirebaseFirestoreException.Code.UNKNOWN -> true
+                else -> false
+            }
+        }
+        val msg = (t.message ?: "").lowercase(Locale.US)
+        if ("permission_denied" in msg || "permission denied" in msg ||
+            "unauthenticated" in msg || "invalid_argument" in msg
+        ) {
+            return false
+        }
+        return "timeout" in msg || "unavailable" in msg || "network" in msg || "reset" in msg
+    }
+
+    fun formatStorageError(t: Throwable): String {
+        if (t is FirebaseFirestoreException) {
+            return when (t.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "PERMISSION_DENIED (Firestore rules/auth denied access)"
+                FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                    "UNAUTHENTICATED (sign-in required on target project)"
+                FirebaseFirestoreException.Code.NOT_FOUND ->
+                    "NOT_FOUND (check database ID or project)"
+                FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ->
+                    "RESOURCE_EXHAUSTED (Spark/Blaze quota exceeded)"
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                    "NETWORK_UNAVAILABLE (${t.localizedMessage ?: t.code.name})"
+                else -> "${t.code.name}: ${t.localizedMessage ?: "Firestore error"}"
+            }
+        }
+        return t.localizedMessage ?: t.message ?: t::class.java.simpleName
+    }
+
+    fun summarizeFailures(failed: Map<String, String>): String {
+        if (failed.isEmpty()) return ""
+        val preview = failed.entries.take(4).joinToString("; ") { "${it.key}: ${it.value}" }
+        val suffix = if (failed.size > 4) " (+${failed.size - 4} more)" else ""
+        return "Failed collections (${failed.size}): $preview$suffix"
+    }
+
+    internal suspend fun <T> retryWithBackoff(
+        maxAttempts: Int = 3,
+        initialDelayMs: Long = 250L,
+        block: suspend () -> T
+    ): T {
+        var attempt = 0
+        var delayMs = initialDelayMs
+        var lastError: Throwable? = null
+        while (attempt < maxAttempts) {
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                lastError = t
+                attempt += 1
+                if (attempt >= maxAttempts || !isTransientStorageError(t)) {
+                    throw t
+                }
+                delay(delayMs)
+                delayMs = (delayMs * 2L).coerceAtMost(2_000L)
+            }
+        }
+        throw lastError ?: IllegalStateException("Storage operation failed")
+    }
+
+    /**
+     * Parses a collection node from backup JSON supporting BOTH canonical docId-keyed JSONObject
+     * (`{ "docId": { ... } }`) and legacy JSONArray (`[ { "_id": "docId", ... } ]`).
+     */
+    fun extractRestoreEntries(colName: String, colRaw: Any?): List<Pair<String, Map<String, Any?>>> {
+        val entries = mutableListOf<Pair<String, Map<String, Any?>>>()
+        when (colRaw) {
+            is JSONObject -> {
+                val docIds = colRaw.keys()
+                while (docIds.hasNext()) {
+                    val id = docIds.next().trim()
+                    if (id.isEmpty()) continue
+                    val docObj = colRaw.optJSONObject(id) ?: continue
+                    val map = jsonObjectToFirestoreMap(docObj).toMutableMap()
+                    map.remove("_id")
+                    entries.add(id to map)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until colRaw.length()) {
+                    val docObj = colRaw.optJSONObject(i) ?: continue
+                    val explicitId = docObj.optString("_id").trim()
+                        .ifBlank { docObj.optString("id").trim() }
+                    val docId = explicitId.ifBlank { "${colName}_rst_${i + 1}" }
+                    val map = jsonObjectToFirestoreMap(docObj).toMutableMap()
+                    map.remove("_id")
+                    entries.add(docId to map)
+                }
+            }
+        }
+        return entries
+    }
+
+    private fun buildSecondaryConfigKey(cfg: CustomFirebaseConfig): String = listOf(
+        cfg.apiKey.trim(),
+        cfg.projectId.trim(),
+        cfg.appId.trim(),
+        cfg.storageBucket.trim(),
+        cfg.normalizedDatabaseId()
+    ).joinToString("|")
+
+    /**
+     * Suspend-safe lifecycle manager that awaits Firestore `terminate()` on an IO thread before
+     * calling `FirebaseApp.delete()`, preventing in-flight gRPC/SQLite teardown races.
+     */
+    suspend fun getOrCreateSecondaryFirestoreAsync(context: Context, cfg: CustomFirebaseConfig): FirebaseFirestore {
+        require(cfg.isComplete()) { "Project ID, Web/Android API Key, and App ID are required." }
+        val appCtx = context.applicationContext
+        val desiredBucket = cfg.storageBucket.trim()
+        val desiredDbId = cfg.normalizedDatabaseId()
+        val desiredKey = buildSecondaryConfigKey(cfg)
+
+        return secondaryLifecycleMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val existing = FirebaseApp.getApps(appCtx).firstOrNull { it.name == SECONDARY_APP_NAME }
+                if (existing != null && cachedSecondaryConfigKey == desiredKey && cachedSecondaryDb != null) {
+                    return@withContext cachedSecondaryDb!!
+                }
+
+                val appOptionsChanged = existing == null ||
+                    existing.options.apiKey != cfg.apiKey.trim() ||
+                    existing.options.projectId != cfg.projectId.trim() ||
+                    existing.options.applicationId != cfg.appId.trim() ||
+                    (desiredBucket.isNotBlank() && existing.options.storageBucket != desiredBucket)
+
+                val secondaryApp = if (appOptionsChanged) {
+                    val prevDb = cachedSecondaryDb
+                    cachedSecondaryDb = null
+                    cachedSecondaryConfigKey = ""
+                    if (prevDb != null) {
+                        runCatching { prevDb.terminate().await() }
+                    }
+                    if (existing != null) {
+                        runCatching { existing.delete() }
+                    }
+                    val builder = FirebaseOptions.Builder()
+                        .setApiKey(cfg.apiKey.trim())
+                        .setProjectId(cfg.projectId.trim())
+                        .setApplicationId(cfg.appId.trim())
+                    if (desiredBucket.isNotBlank()) {
+                        builder.setStorageBucket(desiredBucket)
+                    }
+                    FirebaseApp.initializeApp(appCtx, builder.build(), SECONDARY_APP_NAME)
+                } else {
+                    existing!!
+                }
+
+                val db = if (desiredDbId == "(default)") {
+                    FirebaseFirestore.getInstance(secondaryApp)
+                } else {
+                    FirebaseFirestore.getInstance(secondaryApp, desiredDbId)
+                }
+                cachedSecondaryConfigKey = desiredKey
+                cachedSecondaryDb = db
+                db
+            }
+        }
+    }
+
+    suspend fun releaseSecondaryFirestoreAsync(context: Context) {
+        val appCtx = context.applicationContext
+        secondaryLifecycleMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val prevDb = cachedSecondaryDb
+                cachedSecondaryDb = null
+                cachedSecondaryConfigKey = ""
+                if (prevDb != null) {
+                    runCatching { prevDb.terminate().await() }
+                }
+                val existing = FirebaseApp.getApps(appCtx).firstOrNull { it.name == SECONDARY_APP_NAME }
+                if (existing != null) {
+                    runCatching { existing.delete() }
+                }
+            }
+        }
+    }
+
     /**
      * Initializes or replaces the isolated secondary FirebaseApp ("gvpl-custom-storage")
-     * without touching the default FirebaseApp (which continues powering Google Auth & Firebase AI Logic).
+     * safely without touching the default FirebaseApp (which continues powering Google Auth & Firebase AI Logic).
      */
     @Synchronized
     fun getOrCreateSecondaryFirestore(context: Context, cfg: CustomFirebaseConfig): FirebaseFirestore {
         require(cfg.isComplete()) { "Project ID, Web/Android API Key, and App ID are required." }
         val appCtx = context.applicationContext
-        val existing = FirebaseApp.getApps(appCtx).firstOrNull { it.name == SECONDARY_APP_NAME }
         val desiredBucket = cfg.storageBucket.trim()
-        val needsRecreate = existing == null ||
+        val desiredDbId = cfg.normalizedDatabaseId()
+        val desiredKey = buildSecondaryConfigKey(cfg)
+
+        val existing = FirebaseApp.getApps(appCtx).firstOrNull { it.name == SECONDARY_APP_NAME }
+        if (existing != null && cachedSecondaryConfigKey == desiredKey && cachedSecondaryDb != null) {
+            return cachedSecondaryDb!!
+        }
+
+        val appOptionsChanged = existing == null ||
             existing.options.apiKey != cfg.apiKey.trim() ||
             existing.options.projectId != cfg.projectId.trim() ||
             existing.options.applicationId != cfg.appId.trim() ||
             (desiredBucket.isNotBlank() && existing.options.storageBucket != desiredBucket)
 
-        val secondaryApp = if (needsRecreate) {
-            runCatching { existing?.delete() }
+        val secondaryApp = if (appOptionsChanged) {
+            if (existing != null) {
+                val prevDb = cachedSecondaryDb
+                cachedSecondaryDb = null
+                cachedSecondaryConfigKey = ""
+                if (prevDb != null) {
+                    runCatching { prevDb.terminate() }.getOrNull()?.addOnCompleteListener {
+                        runCatching { existing.delete() }
+                    } ?: runCatching { existing.delete() }
+                } else {
+                    runCatching { existing.delete() }
+                }
+            }
             val builder = FirebaseOptions.Builder()
                 .setApiKey(cfg.apiKey.trim())
                 .setProjectId(cfg.projectId.trim())
@@ -163,26 +389,73 @@ object CloudStorageManager {
             existing!!
         }
 
-        val dbId = cfg.normalizedDatabaseId()
-        return if (dbId == "(default)") {
+        val db = if (desiredDbId == "(default)") {
             FirebaseFirestore.getInstance(secondaryApp)
         } else {
-            FirebaseFirestore.getInstance(secondaryApp, dbId)
+            FirebaseFirestore.getInstance(secondaryApp, desiredDbId)
+        }
+        cachedSecondaryConfigKey = desiredKey
+        cachedSecondaryDb = db
+        return db
+    }
+
+    @Synchronized
+    fun releaseSecondaryFirestore(context: Context) {
+        val appCtx = context.applicationContext
+        val prevDb = cachedSecondaryDb
+        cachedSecondaryDb = null
+        cachedSecondaryConfigKey = ""
+        val existing = FirebaseApp.getApps(appCtx).firstOrNull { it.name == SECONDARY_APP_NAME }
+        if (prevDb != null && existing != null) {
+            runCatching { prevDb.terminate() }.getOrNull()?.addOnCompleteListener {
+                runCatching { existing.delete() }
+            } ?: runCatching { existing.delete() }
+        } else if (existing != null) {
+            runCatching { existing.delete() }
         }
     }
 
     suspend fun testSecondaryConnection(context: Context, cfg: CustomFirebaseConfig): Result<String> {
         return try {
-            val targetDb = getOrCreateSecondaryFirestore(context, cfg)
-            val snap = targetDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID).get().await()
+            val targetDb = getOrCreateSecondaryFirestoreAsync(context, cfg)
+            val secondaryApp = targetDb.app
+            val secondaryAuthUser = runCatching { FirebaseAuth.getInstance(secondaryApp).currentUser }.getOrNull()
+            val primaryAuthUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+            val snap = retryWithBackoff(maxAttempts = 2) {
+                targetDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID).get().await()
+            }
+            val authNote = when {
+                secondaryAuthUser != null -> " (auth: ${secondaryAuthUser.email ?: secondaryAuthUser.uid})"
+                primaryAuthUser != null -> " (secondary FirebaseAuth unsigned; rules must permit this project or sign in)"
+                else -> " (no FirebaseAuth session active)"
+            }
             val status = if (snap.exists()) {
-                "Connected to ${cfg.projectId} (${cfg.normalizedDatabaseId()}) - existing GVPL workspace found."
+                "Connected to ${cfg.projectId} (${cfg.normalizedDatabaseId()}) - existing GVPL workspace found$authNote."
             } else {
-                "Connected to ${cfg.projectId} (${cfg.normalizedDatabaseId()}) - ready for Auto Data Transfer."
+                "Connected to ${cfg.projectId} (${cfg.normalizedDatabaseId()}) - ready for Auto Data Transfer$authNote."
             }
             Result.success(status)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: FirebaseFirestoreException) {
+            val primaryEmail = runCatching { FirebaseAuth.getInstance().currentUser?.email }.getOrNull()
+            val secondaryEmail = runCatching {
+                FirebaseApp.getApps(context.applicationContext)
+                    .firstOrNull { it.name == SECONDARY_APP_NAME }
+                    ?.let { FirebaseAuth.getInstance(it).currentUser?.email }
+            }.getOrNull()
+            val identityNote = if (primaryEmail != null && secondaryEmail == null) {
+                " Primary account ($primaryEmail) is signed in, but the secondary FirebaseApp has no FirebaseAuth session."
+            } else {
+                ""
+            }
+            val authHint = when (e.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED,
+                FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                    "Secondary project '${cfg.projectId.trim()}' denied access (${e.code.name}).$identityNote Ensure its Firestore rules allow authenticated GVPL writes or match your primary project's Firebase Auth/member rules."
+                else -> formatStorageError(e)
+            }
+            Result.failure(IllegalStateException(authHint, e))
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -192,26 +465,45 @@ object CloudStorageManager {
         return try {
             val wsRef = sourceDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
             val stats = mutableListOf<CollectionUsageStat>()
+            val failures = linkedMapOf<String, String>()
             var totalDocs = 0
             var totalBytes = 0L
 
-            val wsSnap = runCatching { wsRef.get().await() }.getOrNull()
-            if (wsSnap != null && wsSnap.exists()) {
-                totalDocs += 1
-                totalBytes += estimateMapBytes(wsSnap.data)
+            try {
+                val wsSnap = retryWithBackoff(maxAttempts = 2) { wsRef.get().await() }
+                if (wsSnap.exists()) {
+                    totalDocs += 1
+                    totalBytes += estimateMapBytes(wsSnap.data)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failures["workspaces"] = formatStorageError(t)
             }
 
             for ((col, label) in WORKSPACE_COLLECTIONS) {
-                val snap = runCatching { wsRef.collection(col).get().await() }.getOrNull()
-                val docs = snap?.documents ?: emptyList()
-                var colBytes = 0L
-                docs.forEach { d ->
-                    // Firestore doc overhead (~32 bytes + doc name + fields)
-                    colBytes += 64L + d.id.length + estimateMapBytes(d.data)
+                try {
+                    val snap = retryWithBackoff(maxAttempts = 2) { wsRef.collection(col).get().await() }
+                    val docs = snap.documents
+                    var colBytes = 0L
+                    docs.forEach { d ->
+                        colBytes += 64L + d.id.length + estimateMapBytes(d.data)
+                    }
+                    totalDocs += docs.size
+                    totalBytes += colBytes
+                    stats.add(CollectionUsageStat(col, label, docs.size, colBytes))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    failures[col] = formatStorageError(t)
+                    stats.add(CollectionUsageStat(col, label, 0, 0L))
                 }
-                totalDocs += docs.size
-                totalBytes += colBytes
-                stats.add(CollectionUsageStat(col, label, docs.size, colBytes))
+            }
+
+            if (failures.size >= WORKSPACE_COLLECTIONS.size + 1) {
+                return Result.failure(
+                    IllegalStateException("Storage scan failed across all collections. ${summarizeFailures(failures)}")
+                )
             }
 
             val ts = SimpleDateFormat("dd-MM-yyyy HH:mm", Locale.US).format(Date())
@@ -220,7 +512,8 @@ object CloudStorageManager {
                     totalDocs = totalDocs,
                     estimatedBytes = totalBytes,
                     stats = stats.sortedByDescending { it.estimatedBytes },
-                    measuredAt = ts
+                    measuredAt = ts,
+                    failedCollections = failures.toMap()
                 )
             )
         } catch (e: CancellationException) {
@@ -239,6 +532,7 @@ object CloudStorageManager {
             val srcWs = sourceDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
             val dstWs = targetDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
             var copiedTotal = 0
+            val failures = linkedMapOf<String, String>()
 
             onProgress(
                 StorageTransferProgress(
@@ -251,10 +545,16 @@ object CloudStorageManager {
                 )
             )
 
-            val wsSnap = srcWs.get().await()
-            if (wsSnap.exists() && wsSnap.data != null) {
-                dstWs.set(wsSnap.data!!, SetOptions.merge()).await()
-                copiedTotal += 1
+            try {
+                val wsSnap = retryWithBackoff { srcWs.get().await() }
+                if (wsSnap.exists() && wsSnap.data != null) {
+                    retryWithBackoff { dstWs.set(wsSnap.data!!, SetOptions.merge()).await() }
+                    copiedTotal += 1
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                failures["workspaces"] = formatStorageError(t)
             }
 
             WORKSPACE_COLLECTIONS.forEachIndexed { idx, (colName, label) ->
@@ -265,22 +565,74 @@ object CloudStorageManager {
                         currentCollection = label,
                         collectionIndex = idx + 1,
                         totalCollections = WORKSPACE_COLLECTIONS.size,
-                        copiedDocs = copiedTotal
+                        copiedDocs = copiedTotal,
+                        failedCollections = failures.toMap()
                     )
                 )
-                val snap = runCatching { srcWs.collection(colName).get().await() }.getOrNull()
-                val docs = snap?.documents ?: emptyList()
-                docs.chunked(350).forEach { chunk ->
-                    val batch = targetDb.batch()
-                    chunk.forEach { doc ->
-                        val data = doc.data
-                        if (data != null) {
-                            batch.set(dstWs.collection(colName).document(doc.id), data, SetOptions.merge())
-                        }
+                try {
+                    val snap = retryWithBackoff { srcWs.collection(colName).get().await() }
+                    val existingAppendOnlyIds: Set<String> = if (colName in APPEND_ONLY_COLLECTIONS) {
+                        runCatching {
+                            retryWithBackoff(maxAttempts = 2) {
+                                dstWs.collection(colName).get().await().documents.map { it.id }.toSet()
+                            }
+                        }.getOrDefault(emptySet())
+                    } else {
+                        emptySet()
                     }
-                    batch.commit().await()
-                    copiedTotal += chunk.size
+                    val docsToCopy = snap.documents.filter { doc ->
+                        doc.data != null && (colName !in APPEND_ONLY_COLLECTIONS || doc.id !in existingAppendOnlyIds)
+                    }
+                    docsToCopy.chunked(350).forEach { chunk ->
+                        retryWithBackoff {
+                            val batch = targetDb.batch()
+                            chunk.forEach { doc ->
+                                val data = doc.data ?: return@forEach
+                                if (colName in APPEND_ONLY_COLLECTIONS) {
+                                    batch.set(dstWs.collection(colName).document(doc.id), data)
+                                } else {
+                                    batch.set(dstWs.collection(colName).document(doc.id), data, SetOptions.merge())
+                                }
+                            }
+                            batch.commit().await()
+                        }
+                        copiedTotal += chunk.size
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    failures[colName] = formatStorageError(t)
+                    onProgress(
+                        StorageTransferProgress(
+                            running = true,
+                            phase = "Failed on $label: ${formatStorageError(t)}",
+                            currentCollection = label,
+                            collectionIndex = idx + 1,
+                            totalCollections = WORKSPACE_COLLECTIONS.size,
+                            copiedDocs = copiedTotal,
+                            errorMessage = summarizeFailures(failures),
+                            failedCollections = failures.toMap()
+                        )
+                    )
                 }
+            }
+
+            if (failures.isNotEmpty()) {
+                val failureMsg = "Transfer incomplete ($copiedTotal docs copied). ${summarizeFailures(failures)}"
+                onProgress(
+                    StorageTransferProgress(
+                        running = false,
+                        phase = "Transfer failed on ${failures.size} collection(s)",
+                        currentCollection = "",
+                        collectionIndex = WORKSPACE_COLLECTIONS.size,
+                        totalCollections = WORKSPACE_COLLECTIONS.size,
+                        copiedDocs = copiedTotal,
+                        lastSummary = "",
+                        errorMessage = failureMsg,
+                        failedCollections = failures.toMap()
+                    )
+                )
+                return Result.failure(IllegalStateException(failureMsg))
             }
 
             val summary = "Transferred $copiedTotal documents across ${WORKSPACE_COLLECTIONS.size} collections."
@@ -303,7 +655,7 @@ object CloudStorageManager {
                 StorageTransferProgress(
                     running = false,
                     phase = "Transfer failed",
-                    errorMessage = e.localizedMessage ?: "Transfer failed"
+                    errorMessage = formatStorageError(e)
                 )
             )
             Result.failure(e)
@@ -316,29 +668,51 @@ object CloudStorageManager {
                 val srcWs = sourceDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
                 val root = JSONObject().apply {
                     put("app", "GVPL Nexus ERP")
-                    put("schemaVersion", 2)
+                    put("schemaVersion", "GVPL_NEXUS_BACKUP_V4")
                     put("workspaceId", ErpConstants.WORKSPACE_ID)
                     put("storageProfile", activeProfile)
                     put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date()))
                 }
-                val wsSnap = runCatching { srcWs.get().await() }.getOrNull()
-                if (wsSnap != null && wsSnap.exists() && wsSnap.data != null) {
-                    root.put("workspaceMeta", mapToJsonObject(wsSnap.data!!))
+                val failures = linkedMapOf<String, String>()
+
+                try {
+                    val wsSnap = retryWithBackoff { srcWs.get().await() }
+                    if (wsSnap.exists() && wsSnap.data != null) {
+                        root.put("workspaceMeta", mapToJsonObject(wsSnap.data!!))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    failures["workspaces"] = formatStorageError(t)
                 }
+
                 val colsObj = JSONObject()
                 var totalDocs = 0
                 for ((colName, _) in WORKSPACE_COLLECTIONS) {
-                    val snap = runCatching { srcWs.collection(colName).get().await() }.getOrNull()
                     val colMap = JSONObject()
-                    snap?.documents?.forEach { doc ->
-                        val data = doc.data
-                        if (data != null) {
-                            colMap.put(doc.id, mapToJsonObject(data))
-                            totalDocs += 1
+                    try {
+                        val snap = retryWithBackoff { srcWs.collection(colName).get().await() }
+                        snap.documents.forEach { doc ->
+                            val data = doc.data
+                            if (data != null) {
+                                colMap.put(doc.id, mapToJsonObject(data))
+                                totalDocs += 1
+                            }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        failures[colName] = formatStorageError(t)
                     }
                     colsObj.put(colName, colMap)
                 }
+
+                if (failures.isNotEmpty()) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Backup export aborted to prevent partial snapshot. ${summarizeFailures(failures)}")
+                    )
+                }
+
                 root.put("totalDocuments", totalDocs)
                 root.put("collections", colsObj)
                 Result.success(root.toString(2))
@@ -362,14 +736,24 @@ object CloudStorageManager {
 
             val dstWs = targetDb.collection("workspaces").document(ErpConstants.WORKSPACE_ID)
             var restored = 0
+            val failures = linkedMapOf<String, String>()
 
             val wsMeta = root.optJSONObject("workspaceMeta")
             if (wsMeta != null) {
-                dstWs.set(jsonObjectToFirestoreMap(wsMeta), SetOptions.merge()).await()
-                restored += 1
+                try {
+                    retryWithBackoff {
+                        dstWs.set(jsonObjectToFirestoreMap(wsMeta), SetOptions.merge()).await()
+                    }
+                    restored += 1
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    failures["workspaces"] = formatStorageError(t)
+                }
             }
 
-            val keys = WORKSPACE_COLLECTIONS.map { it.first }.filter { colsObj.has(it) }
+            val allKnownCols = WORKSPACE_COLLECTIONS.map { it.first } + OPTIONAL_BACKUP_COLLECTIONS
+            val keys = allKnownCols.distinct().filter { colsObj.has(it) }
             keys.forEachIndexed { idx, colName ->
                 val label = WORKSPACE_COLLECTIONS.firstOrNull { it.first == colName }?.second ?: colName
                 onProgress(
@@ -379,25 +763,62 @@ object CloudStorageManager {
                         currentCollection = label,
                         collectionIndex = idx + 1,
                         totalCollections = keys.size.coerceAtLeast(1),
-                        copiedDocs = restored
+                        copiedDocs = restored,
+                        failedCollections = failures.toMap()
                     )
                 )
-                val colJson = colsObj.optJSONObject(colName) ?: return@forEachIndexed
-                val entries = mutableListOf<Pair<String, Map<String, Any?>>>()
-                val docIds = colJson.keys()
-                while (docIds.hasNext()) {
-                    val id = docIds.next()
-                    val docObj = colJson.optJSONObject(id) ?: continue
-                    entries.add(id to jsonObjectToFirestoreMap(docObj))
-                }
-                entries.chunked(350).forEach { chunk ->
-                    val batch = targetDb.batch()
-                    chunk.forEach { (docId, data) ->
-                        batch.set(dstWs.collection(colName).document(docId), data, SetOptions.merge())
+                val colRaw = colsObj.opt(colName)
+                val entries = extractRestoreEntries(colName, colRaw)
+                if (entries.isEmpty()) return@forEachIndexed
+
+                try {
+                    val existingAppendOnlyIds: Set<String> = if (colName in APPEND_ONLY_COLLECTIONS) {
+                        runCatching {
+                            retryWithBackoff(maxAttempts = 2) {
+                                dstWs.collection(colName).get().await().documents.map { it.id }.toSet()
+                            }
+                        }.getOrDefault(emptySet())
+                    } else {
+                        emptySet()
                     }
-                    batch.commit().await()
-                    restored += chunk.size
+                    val writeEntries = entries.filter { (docId, _) ->
+                        colName !in APPEND_ONLY_COLLECTIONS || docId !in existingAppendOnlyIds
+                    }
+                    writeEntries.chunked(350).forEach { chunk ->
+                        retryWithBackoff {
+                            val batch = targetDb.batch()
+                            chunk.forEach { (docId, data) ->
+                                if (colName in APPEND_ONLY_COLLECTIONS) {
+                                    batch.set(dstWs.collection(colName).document(docId), data)
+                                } else {
+                                    batch.set(dstWs.collection(colName).document(docId), data, SetOptions.merge())
+                                }
+                            }
+                            batch.commit().await()
+                        }
+                        restored += chunk.size
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    failures[colName] = formatStorageError(t)
                 }
+            }
+
+            if (failures.isNotEmpty()) {
+                val failureMsg = "Restore completed with ${failures.size} failed collection(s) ($restored docs restored). ${summarizeFailures(failures)}"
+                onProgress(
+                    StorageTransferProgress(
+                        running = false,
+                        phase = "Restore failed on ${failures.size} collection(s)",
+                        collectionIndex = keys.size,
+                        totalCollections = keys.size.coerceAtLeast(1),
+                        copiedDocs = restored,
+                        errorMessage = failureMsg,
+                        failedCollections = failures.toMap()
+                    )
+                )
+                return Result.failure(IllegalStateException(failureMsg))
             }
 
             val summary = "Restored $restored documents from JSON backup."
@@ -419,7 +840,7 @@ object CloudStorageManager {
                 StorageTransferProgress(
                     running = false,
                     phase = "Restore failed",
-                    errorMessage = e.localizedMessage ?: "Restore failed"
+                    errorMessage = formatStorageError(e)
                 )
             )
             Result.failure(e)

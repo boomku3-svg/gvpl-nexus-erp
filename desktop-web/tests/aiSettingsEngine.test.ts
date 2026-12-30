@@ -162,3 +162,23 @@ test('Train My AI duplicate detection and JSON export/import round-trip', () => 
 
   assert.equal(parseRulesImportJson('{invalid json', existing).ok, false);
 });
+
+test('Admin with invalid active WORKSPACE key produces WARNING readiness', () => {
+  const sharedPublic: SharedAiConfig = {
+    id: 'main',
+    sharedApiKey: '',
+    defaultModel: 'gemini-3.5-flash-lite',
+    workspaceKeyEnabled: true,
+    aiAgentEnabled: true,
+  };
+  const status = evaluateAiSettingsStatus({
+    personalKey: '',
+    personalModel: 'gemini-3.5-flash-lite',
+    preference: 'WORKSPACE',
+    sharedPublic,
+    adminSharedKey: 'bad short',
+    isAdmin: true,
+  });
+  assert.equal(status.readiness, 'WARNING');
+  assert.ok(status.warnings.some((w) => /Workspace Key:/i.test(w)));
+});

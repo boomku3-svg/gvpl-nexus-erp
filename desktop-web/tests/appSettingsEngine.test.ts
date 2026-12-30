@@ -10,14 +10,27 @@ import {
   resetWebSettingsCategory,
   shouldAutoLockOnResume,
   validateGithubRepo,
+  verifyBackupBundleIntegrity,
   verifyChecksum,
 } from '../src/lib/appSettingsEngine.ts';
+import {
+  extractRestoreEntries,
+  isTransientStorageError,
+  retryWithBackoff,
+  summarizeStorageFailures,
+} from '../src/lib/storageTransferHelpers.ts';
 import {
   buildMirrorDownloadUrls,
   extractFilenameFromUrl,
   formatTransferBytes,
   getAssetSecurityMeta,
 } from '../src/lib/updater.ts';
+import {
+  DRAFT_STORAGE_PREFIX,
+  hasUnsavedFormDrafts,
+  listActiveFormDraftKeys,
+  setupDraftSafeSwUpdates,
+} from '../src/lib/swUpdateGuard.ts';
 
 test('validateGithubRepo accepts valid owner/repo and rejects invalid inputs', () => {
   const ok = validateGithubRepo('boomku3-svg', 'gvpl-nexus-erp');
@@ -146,4 +159,192 @@ test('updater helpers build mirrors, extract filenames, lookup checksums, and fo
   const meta = getAssetSecurityMeta(manifest, setupUrl);
   assert.equal(meta?.sizeBytes, 102348800);
   assert.equal(formatTransferBytes(102348800), '97.6 MB');
+});
+
+test('parseBackupPreview, verifyBackupBundleIntegrity, and extractRestoreEntries support object-map and array schemas', async () => {
+  const mixedBundle = JSON.stringify({
+    app: 'GVPL Nexus ERP',
+    schemaVersion: 2,
+    workspaceId: 'gvpl_main',
+    exportedAt: '2026-12-30T00:00:00Z',
+    collections: {
+      items: {
+        item_1: { _id: 'item_1', itemCode: 'GV-100', itemName: 'Gate Valve' },
+        item_2: { itemCode: 'GV-200', itemName: 'Globe Valve' },
+      },
+      parties: [
+        { _id: 'p_1', companyName: 'Alpha Valves' },
+        { id: 'p_2', companyName: 'Beta Castings' },
+      ],
+    },
+  });
+
+  const preview = parseBackupPreview(mixedBundle);
+  assert.equal(preview.ok, true);
+  assert.equal(preview.totalDocuments, 4);
+
+  const integrity = verifyBackupBundleIntegrity(mixedBundle);
+  assert.equal(integrity.valid, true);
+  assert.equal(integrity.verifiedCollections, 2);
+  assert.equal(integrity.malformedDocs, 0);
+
+  const malformed = verifyBackupBundleIntegrity(
+    JSON.stringify({
+      collections: {
+        items: { bad_doc: 'not-an-object' },
+      },
+    })
+  );
+  assert.equal(malformed.valid, false);
+  assert.equal(malformed.malformedDocs, 1);
+
+  const parsedCols = JSON.parse(mixedBundle).collections as Record<string, unknown>;
+  const itemEntries = extractRestoreEntries('items', parsedCols.items);
+  assert.equal(itemEntries.length, 2);
+  assert.equal(itemEntries[0][0], 'item_1');
+  assert.equal('_id' in itemEntries[0][1], false);
+
+  const partyEntries = extractRestoreEntries('parties', parsedCols.parties);
+  assert.equal(partyEntries.length, 2);
+  assert.equal(partyEntries[0][0], 'p_1');
+  assert.equal(partyEntries[1][0], 'p_2');
+
+  assert.equal(isTransientStorageError({ code: 'permission-denied', message: 'Missing permissions' }), false);
+  assert.equal(isTransientStorageError({ code: 'unavailable', message: 'Backend unavailable' }), true);
+
+  let transientAttempts = 0;
+  const okAfterRetry = await retryWithBackoff(
+    async () => {
+      transientAttempts += 1;
+      if (transientAttempts < 2) {
+        const err = new Error('temporary network timeout') as Error & { code?: string };
+        err.code = 'unavailable';
+        throw err;
+      }
+      return 'synced';
+    },
+    3,
+    5
+  );
+  assert.equal(okAfterRetry, 'synced');
+  assert.equal(transientAttempts, 2);
+
+  let permAttempts = 0;
+  await assert.rejects(async () => {
+    await retryWithBackoff(
+      async () => {
+        permAttempts += 1;
+        const err = new Error('permission denied') as Error & { code?: string };
+        err.code = 'permission-denied';
+        throw err;
+      },
+      3,
+      5
+    );
+  });
+  assert.equal(permAttempts, 1);
+
+  const summary = summarizeStorageFailures({
+    items: 'PERMISSION_DENIED',
+    parties: 'UNAVAILABLE',
+    prcs: 'DEADLINE_EXCEEDED',
+    sales_docs: 'TIMEOUT',
+    qc_records: 'RESOURCE_EXHAUSTED',
+  });
+  assert.match(summary, /Failed collections \(5\)/);
+  assert.match(summary, /\(\+1 more\)/);
+
+  const v4Optional = JSON.stringify({
+    app: 'GVPL Nexus ERP',
+    schemaVersion: 'GVPL_NEXUS_BACKUP_V4',
+    collections: {
+      system_counters: { valve_serial_counter: { prefix: 'GVPL-', lastSeq: 42 } },
+      erp_rollups: { fy_26_27: { totalSales: 150000 } },
+    },
+  });
+  const optPreview = parseBackupPreview(v4Optional);
+  assert.equal(optPreview.ok, true);
+  assert.equal(optPreview.warnings.length, 0);
+  assert.equal(verifyBackupBundleIntegrity(v4Optional).valid, true);
+});
+
+test('Service worker update guard defers auto-refresh while unsaved drafts exist and promotes when cleared', async () => {
+  const storeMap = new Map<string, string>([
+    [`${DRAFT_STORAGE_PREFIX}sales:new`, JSON.stringify({ updatedAt: Date.now(), data: { qty: 5 } })],
+  ]);
+  const mockStorage = {
+    get length() {
+      return storeMap.size;
+    },
+    key(index: number) {
+      return Array.from(storeMap.keys())[index] ?? null;
+    },
+    getItem(k: string) {
+      return storeMap.get(k) ?? null;
+    },
+  };
+
+  assert.equal(hasUnsavedFormDrafts(mockStorage), true);
+  assert.deepEqual(listActiveFormDraftKeys(mockStorage), [`${DRAFT_STORAGE_PREFIX}sales:new`]);
+
+  const postedMessages: unknown[] = [];
+  const waitingWorker = {
+    postMessage: (msg: unknown) => {
+      postedMessages.push(msg);
+    },
+  } as unknown as ServiceWorker;
+
+  const containerListeners = new Map<string, Set<() => void>>();
+  const mockSwContainer = {
+    controller: {} as ServiceWorker,
+    register: async () =>
+      ({
+        waiting: waitingWorker,
+        installing: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }) as unknown as ServiceWorkerRegistration,
+    addEventListener: (ev: string, cb: () => void) => {
+      if (!containerListeners.has(ev)) containerListeners.set(ev, new Set());
+      containerListeners.get(ev)!.add(cb);
+    },
+    removeEventListener: (ev: string, cb: () => void) => {
+      containerListeners.get(ev)?.delete(cb);
+    },
+  };
+
+  let deferredCount = 0;
+  let reloadCount = 0;
+  const dispose = await setupDraftSafeSwUpdates({
+    storage: mockStorage,
+    serviceWorker: mockSwContainer,
+    onDeferredUpdate: () => {
+      deferredCount += 1;
+    },
+    onReload: () => {
+      reloadCount += 1;
+    },
+  });
+
+  // With active draft present: must NOT skip waiting and must NOT reload on controllerchange
+  assert.equal(deferredCount, 1);
+  assert.equal(postedMessages.length, 0);
+  containerListeners.get('controllerchange')?.forEach((fn) => fn());
+  assert.equal(reloadCount, 0);
+  dispose();
+
+  // With zero drafts: waiting SW is promoted immediately and controllerchange triggers reload once
+  storeMap.clear();
+  assert.equal(hasUnsavedFormDrafts(mockStorage), false);
+  const disposeClean = await setupDraftSafeSwUpdates({
+    storage: mockStorage,
+    serviceWorker: mockSwContainer,
+    onReload: () => {
+      reloadCount += 1;
+    },
+  });
+  assert.deepEqual(postedMessages, [{ type: 'SKIP_WAITING' }]);
+  containerListeners.get('controllerchange')?.forEach((fn) => fn());
+  assert.equal(reloadCount, 1);
+  disposeClean();
 });

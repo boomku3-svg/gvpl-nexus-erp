@@ -7,6 +7,7 @@ import type {
   SalesDocRecord,
   StoreTxnRecord,
 } from '../types/erp';
+import { parsePurchaseLineItems } from '../data/purchaseCatalog';
 import { verifyIndianGstin } from '../data/gvplCatalogs';
 import { verifyGstinChecksum } from './accountValidation';
 import { parseSalesLines, type SalesLineItem } from './salesHelpers';
@@ -341,6 +342,153 @@ export function computeVoucherTotals(params: {
   };
 }
 
+/**
+ * Line-wise mixed-GST voucher calculator preserving per-item GST slabs (e.g. 5% + 12% + 18%).
+ * Freight & packing default to the weighted-average line GST rate unless explicitly overridden.
+ */
+export function computeMixedGstVoucherTotals(params: {
+  lines: SalesLineItem[];
+  gstType?: string;
+  freightAmount?: number;
+  packingAmount?: number;
+  freightPackingGstPercent?: number;
+  fallbackGstPercent?: number;
+  tcsPercent?: number;
+  tdsAmount?: number;
+  applyRoundOff?: boolean;
+}): VoucherTotals {
+  const normGst = String(params.gstType || 'CGST_SGST').trim().toUpperCase();
+  const fallbackGst =
+    params.fallbackGstPercent !== undefined && Number.isFinite(params.fallbackGstPercent) && params.fallbackGstPercent >= 0
+      ? params.fallbackGstPercent
+      : 18;
+  if (!params.lines || params.lines.length === 0) {
+    const effPct =
+      normGst === 'EXEMPT'
+        ? 0
+        : params.freightPackingGstPercent !== undefined && Number.isFinite(params.freightPackingGstPercent)
+          ? params.freightPackingGstPercent
+          : fallbackGst;
+    return computeVoucherTotals({
+      subTotal: 0,
+      freightAmount: params.freightAmount,
+      packingAmount: params.packingAmount,
+      gstType: params.gstType,
+      gstPercent: effPct,
+      tcsPercent: params.tcsPercent,
+      tdsAmount: params.tdsAmount,
+      applyRoundOff: params.applyRoundOff,
+    });
+  }
+  const freight =
+    params.freightAmount && Number.isFinite(params.freightAmount) && params.freightAmount > 0
+      ? params.freightAmount
+      : 0;
+  const packing =
+    params.packingAmount && Number.isFinite(params.packingAmount) && params.packingAmount > 0
+      ? params.packingAmount
+      : 0;
+  const tcsPct =
+    params.tcsPercent && Number.isFinite(params.tcsPercent) && params.tcsPercent > 0 ? params.tcsPercent : 0;
+  const tds =
+    params.tdsAmount && Number.isFinite(params.tdsAmount) && params.tdsAmount > 0 ? params.tdsAmount : 0;
+  const applyRoundOff = params.applyRoundOff ?? true;
+
+  let subTotalRaw = 0;
+  let cgstRaw = 0;
+  let sgstRaw = 0;
+  let igstRaw = 0;
+  params.lines.forEach((ln) => {
+    const qty = Number.isFinite(ln.qty) && ln.qty > 0 ? ln.qty : 0;
+    const price = Number.isFinite(ln.price) && ln.price > 0 ? ln.price : 0;
+    const gross = qty * price;
+    const disc = Number.isFinite(ln.discPercent) ? Math.min(100, Math.max(0, ln.discPercent)) : 0;
+    const lineTaxable = round2(gross - (gross * disc) / 100);
+    const lineGstPct =
+      normGst === 'EXEMPT' ? 0 : Number.isFinite(ln.gstPercent) && ln.gstPercent > 0 ? ln.gstPercent : 0;
+    subTotalRaw += lineTaxable;
+    if (normGst === 'CGST_SGST') {
+      const halfTax = round2((lineTaxable * (lineGstPct / 2)) / 100);
+      cgstRaw += halfTax;
+      sgstRaw += halfTax;
+    } else if (normGst === 'IGST') {
+      igstRaw += round2((lineTaxable * lineGstPct) / 100);
+    }
+  });
+
+  const fpTotal = round2(freight + packing);
+  if (fpTotal > 0 && normGst !== 'EXEMPT') {
+    const lineTaxSum = cgstRaw + sgstRaw + igstRaw;
+    const fpRate =
+      params.freightPackingGstPercent !== undefined &&
+      Number.isFinite(params.freightPackingGstPercent) &&
+      params.freightPackingGstPercent >= 0
+        ? params.freightPackingGstPercent
+        : subTotalRaw > 0
+          ? (lineTaxSum / subTotalRaw) * 100
+          : fallbackGst;
+    if (normGst === 'CGST_SGST') {
+      const halfFp = round2((fpTotal * (fpRate / 2)) / 100);
+      cgstRaw += halfFp;
+      sgstRaw += halfFp;
+    } else if (normGst === 'IGST') {
+      igstRaw += round2((fpTotal * fpRate) / 100);
+    }
+  }
+
+  const subTotal = round2(subTotalRaw);
+  const taxableTotal = round2(subTotal + freight + packing);
+  const cgstAmount = round2(cgstRaw);
+  const sgstAmount = round2(sgstRaw);
+  const igstAmount = round2(igstRaw);
+  const totalTax = round2(cgstAmount + sgstAmount + igstAmount);
+  const tcsBase = round2(taxableTotal + totalTax);
+  const tcsAmount = round2((tcsBase * tcsPct) / 100);
+  const grossBeforeRound = round2(tcsBase + tcsAmount - tds);
+  const netAmount = applyRoundOff ? Math.round(grossBeforeRound) : grossBeforeRound;
+  const roundOffAmount = round2(netAmount - grossBeforeRound);
+
+  return {
+    subTotal,
+    freightAmount: round2(freight),
+    packingAmount: round2(packing),
+    taxableTotal,
+    cgstAmount,
+    sgstAmount,
+    igstAmount,
+    totalTax,
+    tcsBase,
+    tcsAmount,
+    tdsAmount: round2(tds),
+    grossBeforeRound,
+    roundOffAmount,
+    netAmount: round2(netAmount),
+  };
+}
+
+const NON_BILLABLE_GRN_STATUSES: ReadonlySet<string> = new Set([
+  'REJECTED',
+  'HOLD',
+  'QC_HOLD',
+  'PENDING',
+  'PENDING_INSPECTION',
+  'INWARD_PENDING',
+  'DRAFT',
+]);
+
+export function resolveGrnBillableAcceptedQty(grn: StoreTxnRecord): number {
+  const statusUpper = String(grn.status || '').trim().toUpperCase();
+  if (NON_BILLABLE_GRN_STATUSES.has(statusUpper)) return 0;
+  const acc = Number(grn.acceptedQty);
+  if (Number.isFinite(acc) && acc > 0) return acc;
+  const rej = Number(grn.rejectedQty || 0);
+  const missed = Number(grn.missedQty || 0);
+  const scrap = Number(grn.scrapQty || 0);
+  if (rej > 0 || missed > 0 || scrap > 0) return 0;
+  const qty = Number(grn.qty);
+  return Number.isFinite(qty) && qty > 0 ? qty : 0;
+}
+
 export function isValidGstSlab(gstPercent: number): boolean {
   return Number.isFinite(gstPercent) && VALID_GST_SLABS.some((s) => Math.abs(s - gstPercent) < 0.001);
 }
@@ -541,24 +689,73 @@ export function evaluateThreeWayMatch(params: {
   }
 
   const grnReceivedQty = round2(
-    grnTxns.reduce((sum, it) => {
-      const acc = it.acceptedQty && it.acceptedQty > 0 ? it.acceptedQty : it.qty;
-      return sum + Math.max(0, acc || 0);
-    }, 0),
+    grnTxns.reduce((sum, it) => sum + resolveGrnBillableAcceptedQty(it), 0),
   );
+  if (grnReceivedQty <= 0) {
+    const blockedSummary = grnTxns
+      .map((it) => `${it.docNo || 'GRN'} (${it.status || 'UNINSPECTED'})`)
+      .join(', ');
+    issues.push(`GRN(s) against PO '${poNo}' have 0 billable accepted quantity (${blockedSummary}).`);
+  }
+  const poLinesQty = round2(
+    parsePurchaseLineItems(po).reduce((sum, ln) => sum + Math.max(0, ln.qty || 0), 0),
+  );
+  const poExpectedQty = poLinesQty > 0 ? poLinesQty : round2(Math.max(0, Number(po.orderQty) || 0));
+
   const billLines = parseSalesLines(bill.itemsJson);
   const billQty = round2(billLines.reduce((s, l) => s + Math.max(0, l.qty || 0), 0));
-  if (billQty > 0 && grnReceivedQty > 0 && billQty > grnReceivedQty + 0.001) {
-    issues.push(`Billed quantity (${billQty}) exceeds GRN accepted quantity (${grnReceivedQty}).`);
+
+  const priorBills = existingVouchers.filter(
+    (it) =>
+      it.id !== bill.id &&
+      String(it.voucherType || '').toUpperCase() === 'PURCHASE_BILL' &&
+      !isVoucherCancelled(it) &&
+      String(it.soOrPoNo || '').trim().toLowerCase() === poNo.toLowerCase(),
+  );
+  const priorBilledQty = round2(
+    priorBills.reduce(
+      (sum, pv) => sum + parseSalesLines(pv.itemsJson).reduce((s, l) => s + Math.max(0, l.qty || 0), 0),
+      0,
+    ),
+  );
+  const priorBilledAmt = round2(priorBills.reduce((sum, pv) => sum + Math.max(0, pv.netAmount || 0), 0));
+  const cumQty = round2(priorBilledQty + billQty);
+  const cumAmt = round2(priorBilledAmt + bill.netAmount);
+
+  if (cumQty > 0 && grnReceivedQty > 0 && cumQty > grnReceivedQty + 0.001) {
+    issues.push(
+      priorBilledQty > 0
+        ? `Cumulative billed quantity (${cumQty}: prior ${priorBilledQty} + current ${billQty}) exceeds GRN accepted quantity (${grnReceivedQty}).`
+        : `Billed quantity (${billQty}) exceeds GRN accepted quantity (${grnReceivedQty}).`,
+    );
   }
 
-  const varianceAmount = round2(bill.netAmount - po.netAmount);
-  if (po.netAmount > 0 && Math.abs(varianceAmount) > amountTolerance) {
-    issues.push(
-      `Bill amount (₹${bill.netAmount.toFixed(2)}) differs from PO amount (₹${po.netAmount.toFixed(2)}) by ₹${Math.abs(varianceAmount).toFixed(2)} (tolerance ₹${amountTolerance}).`,
-    );
-  } else if (po.netAmount > 0 && Math.abs(varianceAmount) > 0.01) {
-    warnings.push(`Minor rounding variance of ₹${varianceAmount.toFixed(2)} vs PO.`);
+  const varianceAmount = round2(cumAmt - po.netAmount);
+  if (po.netAmount > 0) {
+    if (cumAmt > po.netAmount + amountTolerance) {
+      issues.push(
+        priorBilledAmt > 0
+          ? `Cumulative billed amount (₹${cumAmt.toFixed(2)} = prior ₹${priorBilledAmt.toFixed(2)} + current ₹${bill.netAmount.toFixed(2)}) exceeds PO amount (₹${po.netAmount.toFixed(2)}) by ₹${varianceAmount.toFixed(2)} (tolerance ₹${amountTolerance}).`
+          : `Bill amount (₹${bill.netAmount.toFixed(2)}) differs from PO amount (₹${po.netAmount.toFixed(2)}) by ₹${Math.abs(varianceAmount).toFixed(2)} (tolerance ₹${amountTolerance}).`,
+      );
+    } else if (cumAmt < po.netAmount - amountTolerance) {
+      const isPartialBill =
+        priorBills.length > 0 ||
+        (billQty > 0 && grnReceivedQty > 0 && cumQty < grnReceivedQty - 0.001) ||
+        (billQty > 0 && poExpectedQty > 0 && cumQty < poExpectedQty - 0.001);
+      if (isPartialBill) {
+        const pending = round2(po.netAmount - cumAmt);
+        warnings.push(
+          `Partial billing active against PO '${poNo}': cumulative ₹${cumAmt.toFixed(2)} billed of ₹${po.netAmount.toFixed(2)} (₹${pending.toFixed(2)} remaining).`,
+        );
+      } else {
+        issues.push(
+          `Bill amount (₹${bill.netAmount.toFixed(2)}) differs from PO amount (₹${po.netAmount.toFixed(2)}) by ₹${Math.abs(varianceAmount).toFixed(2)} (tolerance ₹${amountTolerance}).`,
+        );
+      }
+    } else if (Math.abs(varianceAmount) > 0.01) {
+      warnings.push(`Minor rounding variance of ₹${varianceAmount.toFixed(2)} vs PO.`);
+    }
   }
 
   const isMatched = issues.length === 0;
@@ -771,9 +968,24 @@ export function buildInvoiceFromDispatchPlan(params: {
   dueDateIso: string;
   gstType?: 'CGST_SGST' | 'IGST' | 'EXEMPT';
   defaultGstPercent?: number;
+  freightAmount?: number;
+  packingAmount?: number;
+  tcsPercent?: number;
+  tdsPercent?: number;
 }): InvoiceFromDcPlan {
-  const { dc, salesDocs, existingVouchers, todayIso, dueDateIso, gstType = 'CGST_SGST', defaultGstPercent = 18 } =
-    params;
+  const {
+    dc,
+    salesDocs,
+    existingVouchers,
+    todayIso,
+    dueDateIso,
+    gstType = 'CGST_SGST',
+    defaultGstPercent = 18,
+    freightAmount = 0,
+    packingAmount = 0,
+    tcsPercent = 0,
+    tdsPercent = 0,
+  } = params;
   const hardErrors: string[] = [];
   const softWarnings: string[] = [];
 
@@ -888,18 +1100,24 @@ export function buildInvoiceFromDispatchPlan(params: {
           ? 'EXEMPT'
           : gstType;
 
-  const subTotal = round2(
-    resolvedLines.reduce((sum, ln) => {
-      const gross = ln.qty * ln.price;
-      const disc = Math.min(100, Math.max(0, ln.discPercent || 0));
-      return sum + gross - (gross * disc) / 100;
-    }, 0),
-  );
-  const effectiveGstPct = normGstType === 'EXEMPT' ? 0 : resolvedLines[0]?.gstPercent ?? defaultGstPercent;
-  const totals = computeVoucherTotals({
-    subTotal,
+  const baseTotals = computeMixedGstVoucherTotals({
+    lines: resolvedLines,
     gstType: normGstType,
-    gstPercent: effectiveGstPct,
+    freightAmount,
+    packingAmount,
+    fallbackGstPercent: defaultGstPercent,
+    applyRoundOff: false,
+  });
+  const safeTdsPct = Number.isFinite(tdsPercent) && tdsPercent > 0 ? tdsPercent : 0;
+  const computedTds = safeTdsPct > 0 ? round2((baseTotals.subTotal * safeTdsPct) / 100) : 0;
+  const totals = computeMixedGstVoucherTotals({
+    lines: resolvedLines,
+    gstType: normGstType,
+    freightAmount,
+    packingAmount,
+    fallbackGstPercent: defaultGstPercent,
+    tcsPercent,
+    tdsAmount: computedTds,
     applyRoundOff: true,
   });
 
@@ -932,13 +1150,13 @@ export function buildInvoiceFromDispatchPlan(params: {
       })),
     ),
     subTotal: totals.subTotal,
-    freightAmount: 0,
-    packingAmount: 0,
+    freightAmount: totals.freightAmount,
+    packingAmount: totals.packingAmount,
     cgstAmount: totals.cgstAmount,
     sgstAmount: totals.sgstAmount,
     igstAmount: totals.igstAmount,
-    tcsAmount: 0,
-    tdsAmount: 0,
+    tcsAmount: totals.tcsAmount,
+    tdsAmount: totals.tdsAmount,
     roundOffAmount: totals.roundOffAmount,
     netAmount: totals.netAmount,
     paidAmount: 0,
@@ -1160,6 +1378,18 @@ export function validateTdsTcsEntry(params: {
   }
   if (!Number.isFinite(record.amount) || record.amount <= 0) {
     hardErrors.push('Computed TDS/TCS amount must be greater than zero.');
+  } else if (
+    Number.isFinite(record.taxableBase) &&
+    record.taxableBase > 0 &&
+    Number.isFinite(record.ratePercent) &&
+    record.ratePercent > 0
+  ) {
+    const expectedAmt = round2((record.taxableBase * record.ratePercent) / 100);
+    if (Math.abs(record.amount - expectedAmt) > 1) {
+      hardErrors.push(
+        `Entered TDS/TCS amount (₹${record.amount.toFixed(2)}) does not match ₹${expectedAmt.toFixed(2)} (${record.ratePercent}% of ₹${record.taxableBase.toFixed(2)}, ±₹1 rounding allowed).`,
+      );
+    }
   }
 
   const refClean = String(record.voucherRefNo || '').trim().toLowerCase();

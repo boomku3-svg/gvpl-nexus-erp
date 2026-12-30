@@ -198,6 +198,8 @@ class AppSettingsEngineTest {
             currencySymbol = "USD",
             pinLockEnabled = true,
             pinHash = "salted-hash-123",
+            pinFailedAttempts = 4,
+            pinLockoutUntilMs = 1_900_000_000_000L,
             autoLockMinutes = 1,
             requirePinForDelete = true,
             requirePinForExport = true,
@@ -225,6 +227,8 @@ class AppSettingsEngineTest {
         // Preserved state
         assertTrue(safeReset.pinLockEnabled)
         assertEquals("salted-hash-123", safeReset.pinHash)
+        assertEquals(4, safeReset.pinFailedAttempts)
+        assertEquals(1_900_000_000_000L, safeReset.pinLockoutUntilMs)
         assertEquals(1, safeReset.autoLockMinutes)
         assertTrue(safeReset.requirePinForDelete)
         assertTrue(safeReset.requirePinForExport)
@@ -264,5 +268,52 @@ class AppSettingsEngineTest {
 
         assertEquals(0L, AppSettingsEngine.normalizeDownloadPartialBytes(500L, 400L))
         assertEquals(300L, AppSettingsEngine.normalizeDownloadPartialBytes(300L, 400L))
+    }
+
+    @Test
+    fun parseBackupPreviewAndIntegrity_supportBothObjectMapAndArraySchemas() {
+        val objectMapJson = """
+            {
+              "app": "GVPL Nexus ERP",
+              "schemaVersion": "GVPL_NEXUS_BACKUP_V4",
+              "workspaceId": "gvpl-prod",
+              "exportedAt": "2026-12-30T00:00:00Z",
+              "collections": {
+                "items": {
+                  "item_1": {"itemCode": "V-01", "itemName": "Gate Valve"},
+                  "item_2": {"itemCode": "V-02", "itemName": "Globe Valve"}
+                },
+                "parties": [
+                  {"id": "p1", "companyName": "Alpha Valves"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val preview = AppSettingsEngine.parseBackupPreview(objectMapJson)
+        assertTrue(preview.ok)
+        assertEquals(3, preview.totalDocuments)
+
+        val integrity = AppSettingsEngine.verifyBackupBundleIntegrity(objectMapJson)
+        assertTrue(integrity.valid)
+        assertEquals(3, integrity.totalDocuments)
+        assertEquals(2, integrity.verifiedCollections)
+        assertEquals(0, integrity.malformedDocs)
+
+        val malformedJson = """
+            {
+              "schemaVersion": "GVPL_NEXUS_BACKUP_V4",
+              "collections": {
+                "items": {
+                  "": {"itemName": "Blank Key"},
+                  "bad_doc": "not-an-object"
+                },
+                "parties": [123]
+              }
+            }
+        """.trimIndent()
+        val badReport = AppSettingsEngine.verifyBackupBundleIntegrity(malformedJson)
+        assertFalse(badReport.valid)
+        assertEquals(3, badReport.malformedDocs)
+        assertTrue(badReport.errors.isNotEmpty())
     }
 }

@@ -14,6 +14,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.GoogleDriveService
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
@@ -26,6 +27,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.OAuthCredential
 import com.google.firebase.auth.OAuthProvider
@@ -72,7 +74,10 @@ fun getInstalledApkSha1(context: Context): String? {
 private fun buildSigningKeyMismatchMessage(context: Context, fallbackMsg: String): String {
     val installedSha1 = getInstalledApkSha1(context)
     val isMismatch = installedSha1 != null && !installedSha1.equals(EXPECTED_FIREBASE_SHA1, ignoreCase = true)
-    return if (isMismatch || fallbackMsg.contains("certificate hash", ignoreCase = true) || fallbackMsg.contains("reauth", ignoreCase = true)) {
+    val looksLikeCertMismatch =
+        fallbackMsg.contains("certificate hash", ignoreCase = true) ||
+            (BuildConfig.DEBUG && fallbackMsg.contains("reauth", ignoreCase = true))
+    return if (BuildConfig.DEBUG && (isMismatch || looksLikeCertMismatch)) {
         buildString {
             append("APK signing key does not match Firebase.\n")
             if (installedSha1 != null) {
@@ -82,6 +87,8 @@ private fun buildSigningKeyMismatchMessage(context: Context, fallbackMsg: String
             append("Fastest fix: Download the APK from AI Studio (Settings -> Generate APK) and reinstall.\n")
             append("Or for GitHub builds: add repository secret DEBUG_KEYSTORE_BASE64 (copy contents of debug.keystore.base64 from AI Studio), rebuild, uninstall this APK, and install the new one.")
         }
+    } else if (isMismatch || fallbackMsg.contains("certificate hash", ignoreCase = true)) {
+        "This app build's signing key is not authorized for Google Sign-In. Please install the official signed release build or contact your administrator."
     } else {
         fallbackMsg.ifBlank { "Google Sign-In failed. Please verify internet connection and try again." }
     }
@@ -397,6 +404,9 @@ fun signOutFromErp(
                 if (isFirebaseReady(context)) {
                     Firebase.auth.signOut()
                 }
+                FirebaseApp.getApps(context.applicationContext)
+                    .firstOrNull { it.name == DRIVE_AUTH_APP_NAME }
+                    ?.let { driveApp -> runCatching { FirebaseAuth.getInstance(driveApp).signOut() } }
                 GoogleDriveService.clearSession()
                 onSignOutComplete()
             }
@@ -482,8 +492,20 @@ fun reauthenticateWithGoogleErp(
                 onError("Unexpected credential type returned.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Re-auth cancelled or Play Services returned error: ${e.message}")
-            onCancelled()
+            val msg = e.message.orEmpty()
+            val isPlayServicesFailure = msg.contains("reauth", ignoreCase = true) ||
+                msg.contains("16", ignoreCase = true) ||
+                msg.contains("284", ignoreCase = true) ||
+                msg.contains("failed", ignoreCase = true) ||
+                msg.contains("developer", ignoreCase = true) ||
+                msg.contains("sha", ignoreCase = true)
+            if (isPlayServicesFailure) {
+                Log.w("Auth", "Re-auth Play Services failure (${e.message}), trying OAuth re-auth fallback")
+                webReauthFallback()
+            } else {
+                Log.w("Auth", "Re-auth cancelled by user: ${e.message}")
+                onCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -495,51 +517,68 @@ fun reauthenticateWithGoogleErp(
 
 
 const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+private const val DRIVE_AUTH_APP_NAME = "gvpl-drive-oauth"
 
 sealed class DriveAuthAttempt {
     data class Token(val accessToken: String) : DriveAuthAttempt()
     data class NeedsResolution(val intentSenderRequest: IntentSenderRequest) : DriveAuthAttempt()
 }
 
-suspend fun requestGoogleDriveAuthorization(context: Context): Result<DriveAuthAttempt> {
+private fun getOrCreateIsolatedDriveAuth(context: Context): FirebaseAuth? {
+    if (!isFirebaseReady(context)) return null
+    val appCtx = context.applicationContext
+    val primary = FirebaseApp.getApps(appCtx).firstOrNull { it.name == FirebaseApp.DEFAULT_APP_NAME }
+        ?: FirebaseApp.getApps(appCtx).firstOrNull()
+        ?: return null
+    val driveApp = FirebaseApp.getApps(appCtx).firstOrNull { it.name == DRIVE_AUTH_APP_NAME }
+        ?: FirebaseApp.initializeApp(appCtx, primary.options, DRIVE_AUTH_APP_NAME)
+    return FirebaseAuth.getInstance(driveApp)
+}
+
+suspend fun requestGoogleDriveAuthorization(
+    context: Context,
+    forceAccountPicker: Boolean = false
+): Result<DriveAuthAttempt> {
     val activity = context.findActivity()
         ?: return Result.failure(IllegalStateException("Activity context required to connect Google Drive."))
 
-    // 1. Primary official Android AuthorizationClient flow
-    try {
-        val authRequest = AuthorizationRequest.builder()
-            .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
-            .build()
-        val authResult = Identity.getAuthorizationClient(activity).authorize(authRequest).await()
-        if (authResult.hasResolution() && authResult.pendingIntent != null) {
-            return Result.success(
-                DriveAuthAttempt.NeedsResolution(
-                    IntentSenderRequest.Builder(authResult.pendingIntent!!.intentSender).build()
+    // 1. Primary official Android AuthorizationClient flow (skipped when user explicitly chooses Switch Drive Account)
+    if (!forceAccountPicker) {
+        try {
+            val authRequest = AuthorizationRequest.builder()
+                .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
+                .build()
+            val authResult = Identity.getAuthorizationClient(activity).authorize(authRequest).await()
+            if (authResult.hasResolution() && authResult.pendingIntent != null) {
+                return Result.success(
+                    DriveAuthAttempt.NeedsResolution(
+                        IntentSenderRequest.Builder(authResult.pendingIntent!!.intentSender).build()
+                    )
                 )
-            )
+            }
+            val token = authResult.accessToken
+            if (!token.isNullOrBlank()) {
+                return Result.success(DriveAuthAttempt.Token(token))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("DriveAuth", "AuthorizationClient unavailable/failed (${e.message}), trying isolated Firebase OAuth fallback")
         }
-        val token = authResult.accessToken
-        if (!token.isNullOrBlank()) {
-            return Result.success(DriveAuthAttempt.Token(token))
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.w("DriveAuth", "AuthorizationClient unavailable/failed (${e.message}), trying Firebase OAuth fallback")
     }
 
-    // 2. Fallback via Firebase OAuthProvider (works even if APK signing key differs)
+    // 2. Isolated secondary FirebaseApp OAuthProvider so users can authorize a separate Drive account independently
+    val driveAuth = getOrCreateIsolatedDriveAuth(context)
+        ?: return Result.failure(IllegalStateException("Firebase is not initialized for Google Drive OAuth."))
     return try {
+        runCatching { driveAuth.signOut() }
         val provider = OAuthProvider.newBuilder("google.com")
             .setScopes(listOf(DRIVE_FILE_SCOPE))
+            .addCustomParameter("prompt", "select_account consent")
             .addCustomParameter("include_granted_scopes", "true")
             .build()
-        val currentUser = if (isFirebaseReady(context)) Firebase.auth.currentUser else null
-        val authResult = if (currentUser != null) {
-            currentUser.startActivityForReauthenticateWithProvider(activity, provider).await()
-        } else {
-            Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
-        }
+        val authResult = driveAuth.pendingAuthResult?.await()
+            ?: driveAuth.startActivityForSignInWithProvider(activity, provider).await()
         val accessToken = (authResult.credential as? OAuthCredential)?.accessToken
         if (!accessToken.isNullOrBlank()) {
             Result.success(DriveAuthAttempt.Token(accessToken))
@@ -550,6 +589,8 @@ suspend fun requestGoogleDriveAuthorization(context: Context): Result<DriveAuthA
         throw e
     } catch (e: Exception) {
         Result.failure(IllegalStateException(buildSigningKeyMismatchMessage(context, e.localizedMessage.orEmpty()), e))
+    } finally {
+        runCatching { driveAuth.signOut() }
     }
 }
 

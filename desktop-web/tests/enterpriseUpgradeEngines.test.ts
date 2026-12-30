@@ -258,3 +258,58 @@ test('Dual enterprise demo bundle feeds BOM tree, MRP run, 7-warehouse ledger, S
   const gate = evaluateSerialStageGate({ serial: sampleSerial, targetStageBitIndex: 5, salesDocs, qcRecords, qaRecords });
   assert.ok(typeof gate.allowed === 'boolean');
 });
+
+test('Backward MRP does not double-count fully received approved PO as open PO supply', () => {
+  const mrp = executeBackwardMrpRun({
+    mrpNo: 'MRP/26-27/NO-DBL',
+    unitName: 'GVPL Unit 1',
+    runDate: '01-04-2026',
+    cutOffDate: '30-04-2026',
+    demandLines: [
+      {
+        soId: 'so1',
+        soNo: 'SO/26-27/099',
+        soDate: '01-04-2026',
+        customerName: 'Alpha Valves',
+        deliveryDate: '30-04-2026',
+        isIbrOrder: false,
+        itemName: 'Test Gate Valve',
+        qty: 5,
+        selected: true,
+      },
+    ],
+    items: [
+      {
+        id: 'fg1',
+        itemType: 'FINISHED_GOOD',
+        itemCode: 'FG-1',
+        itemName: 'Test Gate Valve',
+        uom: 'NOS',
+        price: 500,
+        stockQty: 0,
+        minStockQty: 0,
+        memberUids: [],
+        createdBy: 'u1',
+      } as never,
+    ],
+    bomDefinitions: [],
+    purchaseDocs: [
+      {
+        id: 'po_done',
+        docType: 'PO',
+        docNo: 'PO/26-27/099',
+        itemName: 'Test Gate Valve',
+        orderQty: 10,
+        receiveQty: 10,
+        pendingQty: 0,
+        status: 'APPROVED',
+        lineItemsText: JSON.stringify([{ id: 'ln1', itemName: 'Test Gate Valve', qty: 10, receiveQty: 10, rate: 500 }]),
+        memberUids: [],
+        createdBy: 'u1',
+      } as never,
+    ],
+    storeTxns: [],
+  });
+  assert.equal(mrp.plannedLines[0].openPoQty, 0);
+  assert.equal(mrp.plannedLines[0].netShortageQty, 5);
+});

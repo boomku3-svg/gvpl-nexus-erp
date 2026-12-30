@@ -116,4 +116,23 @@ class Phase1SecurityTest {
         assertEquals(0, cleared.failedAttempts)
         assertEquals(0L, cleared.lockoutUntilMs)
     }
+
+    @Test
+    fun observabilityScrubSecrets_redactsAllSupportedKeyAndBearerPatterns() {
+        val cases = listOf(
+            "Key sk-or-v1-abc1234567890xyz failed" to "[REDACTED]",
+            "Key sk-or-abcdef123456 failed" to "[REDACTED]",
+            "Key sk-proj1234567890abcdef1234 failed" to "[REDACTED]",
+            "Key AIzaSyABCDEF12345678901234567890 failed" to "[REDACTED]",
+            "Key nvapi-1234567890abcdef123456 failed" to "[REDACTED]",
+            "Token ghp_1234567890abcdef123456 failed" to "[REDACTED]",
+            "Token github_pat_1234567890abcdef_xyz failed" to "[REDACTED]",
+            "Header Bearer mysecrettoken123456789" to "Bearer [REDACTED]"
+        )
+        for ((input, expectedToken) in cases) {
+            val scrubbed = com.example.data.ObservabilityTracker.scrubSecrets(input)
+            assertTrue("Expected $expectedToken in '$scrubbed'", scrubbed.contains(expectedToken))
+            assertFalse("Secret leaked in '$scrubbed'", scrubbed.contains("1234567890"))
+        }
+    }
 }

@@ -221,7 +221,7 @@ async function main() {
   if (dryRun) {
     const collections = {};
     for (const col of ALL_EXPORT_COLLECTIONS) {
-      collections[col] = [];
+      collections[col] = {};
     }
     const envelope = {
       app: 'GVPL Nexus ERP',
@@ -233,6 +233,7 @@ async function main() {
       workspaceId,
       workspaceMeta: { id: workspaceId, name: 'GVPL Nexus ERP (dry-run)' },
       excludedEphemeralCollections: ['presence_sessions'],
+      totalDocuments: 0,
       collections,
     };
     const written = writeJsonEnvelope(outputPath, envelope);
@@ -267,9 +268,18 @@ async function main() {
 
   for (const colName of ALL_EXPORT_COLLECTIONS) {
     const docs = await fetchCollectionDocs(baseUrl, workspaceId, colName, accessToken);
-    collections[colName] = docs;
-    totalDocs += docs.length;
-    console.log(`Exported ${colName}: ${docs.length} docs`);
+    const colMap = {};
+    for (const d of docs) {
+      const { id, ...rest } = d;
+      const docId = String(id || '').trim();
+      if (docId) {
+        colMap[docId] = rest;
+      }
+    }
+    collections[colName] = colMap;
+    const docCount = Object.keys(colMap).length;
+    totalDocs += docCount;
+    console.log(`Exported ${colName}: ${docCount} docs`);
   }
 
   const envelope = {

@@ -366,6 +366,7 @@ async function postJsonForProbe(params: {
   timeoutMs?: number;
   usedProxy: boolean;
   modelId: string;
+  baseUrl?: string;
 }): Promise<{ ok: true; text: string } | { ok: false; status: number; body: string; error: Error }> {
   const electronBridge = getElectronStreamBridge();
   if (electronBridge) {
@@ -387,8 +388,8 @@ async function postJsonForProbe(params: {
             const body = err.body || err.message || '';
             const classified =
               status >= 400
-                ? classifyNvidiaHttpError(status, body, params.modelId)
-                : classifyNvidiaNetworkError(new Error(err.message), false);
+                ? classifyNvidiaHttpError(status, body, params.modelId, params.baseUrl)
+                : classifyNvidiaNetworkError(new Error(err.message), false, params.baseUrl);
             resolve({ ok: false, status, body, error: classified });
           },
           onDone: () => resolve({ ok: true, text: acc }),
@@ -412,7 +413,7 @@ async function postJsonForProbe(params: {
         ok: false,
         status: res.status,
         body: text,
-        error: classifyNvidiaHttpError(res.status, text, params.modelId),
+        error: classifyNvidiaHttpError(res.status, text, params.modelId, params.baseUrl),
       };
     }
     return { ok: true, text };
@@ -421,7 +422,7 @@ async function postJsonForProbe(params: {
       ok: false,
       status: 0,
       body: '',
-      error: classifyNvidiaNetworkError(err, params.usedProxy),
+      error: classifyNvidiaNetworkError(err, params.usedProxy, params.baseUrl),
     };
   } finally {
     window.clearTimeout(timer);
@@ -473,6 +474,7 @@ export async function analyzeNvidiaApiKey(
     body: primaryPayload,
     usedProxy,
     modelId: NVIDIA_PRIMARY_PROBE_MODEL,
+    baseUrl: effectiveBase.baseUrl,
   });
 
   if (primaryRes.ok) {
@@ -507,6 +509,7 @@ export async function analyzeNvidiaApiKey(
       body: fallbackPayload,
       usedProxy,
       modelId: NVIDIA_FALLBACK_PROBE_MODEL,
+      baseUrl: effectiveBase.baseUrl,
     });
     const latencyMs = Math.max(1, Math.round(performance.now() - start));
     if (fallbackRes.ok) {
@@ -528,7 +531,7 @@ export async function analyzeNvidiaApiKey(
           'Nemotron 3 Ultra 550B returned 404 for this account — auto-selected Nemotron 3.5 Super VL 120B.',
       };
     }
-    const classified = classifyNvidiaNetworkError(fallbackRes.error, usedProxy);
+    const classified = classifyNvidiaNetworkError(fallbackRes.error, usedProxy, effectiveBase.baseUrl);
     return {
       ok: false,
       provider: 'NVIDIA_NEMOTRON',
@@ -546,7 +549,7 @@ export async function analyzeNvidiaApiKey(
   }
 
   const latencyMs = Math.max(0, Math.round(performance.now() - start));
-  const classified = classifyNvidiaNetworkError(primaryRes.error, usedProxy);
+  const classified = classifyNvidiaNetworkError(primaryRes.error, usedProxy, effectiveBase.baseUrl);
   return {
     ok: false,
     provider: 'NVIDIA_NEMOTRON',
@@ -607,6 +610,7 @@ export async function analyzeOpenRouterApiKey(
     body: payload,
     usedProxy,
     modelId: OPENROUTER_DEFAULT_MODEL,
+    baseUrl: effectiveBase.baseUrl,
   });
 
   if (res.ok) {
@@ -626,7 +630,7 @@ export async function analyzeOpenRouterApiKey(
   }
 
   const latencyMs = Math.max(0, Math.round(performance.now() - start));
-  const classified = classifyNvidiaNetworkError(res.error, usedProxy);
+  const classified = classifyNvidiaNetworkError(res.error, usedProxy, effectiveBase.baseUrl);
   return {
     ok: false,
     provider: 'OPENROUTER',
@@ -657,8 +661,11 @@ export async function analyzeGeminiApiKey(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 18000);
   try {
-    const url = `${GEMINI_MODELS_ENDPOINT}?key=${encodeURIComponent(sanitizedKey)}`;
-    const res = await fetch(url, { method: 'GET', signal: controller.signal });
+    const res = await fetch(GEMINI_MODELS_ENDPOINT, {
+      method: 'GET',
+      headers: { 'x-goog-api-key': sanitizedKey },
+      signal: controller.signal,
+    });
     const bodyText = await res.text().catch(() => '');
     const latencyMs = Math.max(1, Math.round(performance.now() - start));
     if (!res.ok) {

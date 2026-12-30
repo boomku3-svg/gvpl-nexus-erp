@@ -61,6 +61,7 @@ import com.example.data.NexusVaultState
 import com.example.data.ResolvedPhoneCandidate
 import com.example.services.NexusDeviceBridge
 import com.example.data.AlertSeverity
+import com.example.data.AppSettingsEngine
 import com.example.data.AppSettingsRepository
 import com.example.data.AuditLogRecord
 import com.example.data.AutoFixUndoEntry
@@ -8961,7 +8962,11 @@ class ErpViewModel(
 
     fun switchAiProvider(provider: AiProviderId) {
         viewModelScope.launch {
-            aiProviderRepository.saveActiveProvider(provider)
+            val saved = aiProviderRepository.saveActiveProvider(provider)
+            if (!saved) {
+                showMessage("Sign in first before switching AI provider.")
+                return@launch
+            }
             val label = when (provider) {
                 AiProviderId.NVIDIA_NEMOTRON ->
                     "NVIDIA Nemotron (${AiProviderEngine.getShortModelLabel(aiProviderSettings.value.nvidia)})"
@@ -8975,7 +8980,11 @@ class ErpViewModel(
 
     fun saveAiProviderSettings(next: AiProviderSettings, onSaved: (() -> Unit)? = null) {
         viewModelScope.launch {
-            aiProviderRepository.saveSettings(next)
+            val saved = aiProviderRepository.saveSettings(next)
+            if (!saved) {
+                showMessage("Sign in first before saving AI Provider settings.")
+                return@launch
+            }
             showMessage("Saved AI Provider settings on this device")
             onSaved?.invoke()
         }
@@ -9033,7 +9042,11 @@ class ErpViewModel(
                     autoFallbackToDefault = true
                 )
             )
-            aiProviderRepository.saveSettings(next)
+            val saved = aiProviderRepository.saveSettings(next)
+            if (!saved) {
+                showMessage("Sign in first before saving NVIDIA Nemotron settings.")
+                return@launch
+            }
             val acct = userEmail.trim().ifBlank { "current user" }
             showMessage("NVIDIA Nemotron activated for $acct")
         }
@@ -9059,7 +9072,11 @@ class ErpViewModel(
                     autoFallbackToDefault = true
                 )
             )
-            aiProviderRepository.saveSettings(next)
+            val saved = aiProviderRepository.saveSettings(next)
+            if (!saved) {
+                showMessage("Sign in first before saving OpenRouter settings.")
+                return@launch
+            }
             val acct = userEmail.trim().ifBlank { "current user" }
             showMessage("OpenRouter Free Ultra activated for $acct")
         }
@@ -10792,20 +10809,25 @@ class ErpViewModel(
     fun connectGoogleDrive(
         context: Context,
         launchResolution: (androidx.activity.result.IntentSenderRequest) -> Unit,
+        forceAccountPicker: Boolean = false,
         onConnected: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
-            val existing = GoogleDriveService.getValidAccessToken()
-            if (existing != null) {
-                handleDriveTokenObtained(existing, silent = true, context = context)
-                onConnected(existing)
-                return@launch
+            if (forceAccountPicker) {
+                GoogleDriveService.clearSession()
+            } else {
+                val existing = GoogleDriveService.getValidAccessToken()
+                if (existing != null) {
+                    handleDriveTokenObtained(existing, silent = true, context = context)
+                    onConnected(existing)
+                    return@launch
+                }
             }
             _driveVaultState.value = _driveVaultState.value.copy(
                 connecting = true,
-                lastStatus = "Requesting Google Drive permission..."
+                lastStatus = if (forceAccountPicker) "Choose Google Drive account..." else "Requesting Google Drive permission..."
             )
-            requestGoogleDriveAuthorization(context).fold(
+            requestGoogleDriveAuthorization(context, forceAccountPicker = forceAccountPicker).fold(
                 onSuccess = { attempt ->
                     when (attempt) {
                         is DriveAuthAttempt.Token -> {
@@ -11388,7 +11410,12 @@ class ErpViewModel(
             val res = CloudStorageManager.measureLiveStorageUsage(repository.getActiveFirestore())
             _storageUsageLoading.value = false
             res.fold(
-                onSuccess = { report -> _storageUsageReport.value = report },
+                onSuccess = { report ->
+                    _storageUsageReport.value = report
+                    if (report.hasPartialFailures) {
+                        showMessage("Storage scan completed with warnings: ${CloudStorageManager.summarizeFailures(report.failedCollections)}")
+                    }
+                },
                 onFailure = { showMessage("Storage usage check failed: ${it.localizedMessage}") }
             )
         }
@@ -11431,7 +11458,7 @@ class ErpViewModel(
         }
         viewModelScope.launch {
             try {
-                val targetDb = CloudStorageManager.getOrCreateSecondaryFirestore(context, cfg)
+                val targetDb = CloudStorageManager.getOrCreateSecondaryFirestoreAsync(context, cfg)
                 val sourceDb = repository.getActiveFirestore()
                 val res = CloudStorageManager.transferAllWorkspaceData(sourceDb, targetDb) { progress ->
                     _storageTransferProgress.value = progress
@@ -11483,7 +11510,7 @@ class ErpViewModel(
                 val probe = CloudStorageManager.testSecondaryConnection(context, cfg)
                 probe.fold(
                     onSuccess = {
-                        val customDb = CloudStorageManager.getOrCreateSecondaryFirestore(context, cfg)
+                        val customDb = CloudStorageManager.getOrCreateSecondaryFirestoreAsync(context, cfg)
                         repository.switchFirestore(customDb, "CUSTOM_BACKUP", targetDatabaseId = cfg.normalizedDatabaseId())
                         onProfileSaved("CUSTOM_BACKUP")
                         refreshStorageUsage()
@@ -11539,6 +11566,17 @@ class ErpViewModel(
             try {
                 val jsonText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: throw IllegalStateException("Unable to read selected JSON file.")
+                val integrity = AppSettingsEngine.verifyBackupBundleIntegrity(jsonText)
+                if (!integrity.valid) {
+                    val reason = integrity.errors.firstOrNull() ?: "Selected backup JSON failed integrity verification."
+                    _storageTransferProgress.value = StorageTransferProgress(
+                        running = false,
+                        phase = "Restore blocked",
+                        errorMessage = reason
+                    )
+                    showMessage("Restore blocked: $reason")
+                    return@launch
+                }
                 val res = CloudStorageManager.restoreAllCollectionsFromJson(
                     targetDb = repository.getActiveFirestore(),
                     jsonText = jsonText
@@ -12024,7 +12062,7 @@ class ErpViewModel(
                                 val nextCfg = currentCfg.copy(activeDatabaseProvider = provider, databaseSyncMode = StorageSyncMode.ACTIVE_PRIMARY)
                                 repository.saveUniversalStorageConfig(nextCfg, actorName).fold(
                                     onSuccess = {
-                                        val customDb = CloudStorageManager.getOrCreateSecondaryFirestore(context, customCfg)
+                                        val customDb = CloudStorageManager.getOrCreateSecondaryFirestoreAsync(context, customCfg)
                                         repository.switchFirestore(customDb, "CUSTOM_BACKUP", customCfg.normalizedDatabaseId())
                                         onCustomProfileSaved("CUSTOM_BACKUP")
                                         _storageDraftConfig.value = nextCfg
@@ -12651,6 +12689,9 @@ class ErpViewModel(
         val companyGstin = companyInfo.value.gstin.ifBlank { "24" }
         val custGstin = dc.customerGstin.ifBlank { party?.gstin.orEmpty() }
         val isInter = custGstin.length >= 2 && companyGstin.length >= 2 && custGstin.take(2) != companyGstin.take(2)
+        val taxDefaults = ErpValidation.resolvePartyTaxDefaults(party)
+        val tcsPct = if (taxDefaults.tcsApplicable) taxDefaults.tcsPercent else 0.0
+        val tdsPct = if (taxDefaults.tdsApplicable) taxDefaults.tdsPercent else 0.0
         val plan = AccountsGstValidation.buildInvoiceFromDispatchPlan(
             dc = dc.copy(customerGstin = custGstin),
             salesDocs = salesDocs.value,
@@ -12658,33 +12699,15 @@ class ErpViewModel(
             todayIso = todayIso,
             dueDateIso = dueIso,
             gstType = if (isInter) "IGST" else "CGST_SGST",
-            defaultGstPercent = 18.0
+            defaultGstPercent = 18.0,
+            tcsPercent = tcsPct,
+            tdsPercent = tdsPct
         )
         if (!plan.isValid || plan.voucher == null) {
             showMessage(plan.hardErrors.firstOrNull() ?: "Cannot build invoice from DC ${dc.dispatchNo}.")
             return
         }
-        val base = plan.voucher
-        val taxDefaults = ErpValidation.resolvePartyTaxDefaults(party)
-        val taxSum = base.cgstAmount + base.sgstAmount + base.igstAmount
-        val totals = AccountsGstValidation.computeVoucherTotals(
-            subTotal = base.subTotal,
-            gstType = base.gstType,
-            gstPercent = if (base.subTotal > 0.0) (taxSum / base.subTotal * 100.0) else 0.0,
-            tcsPercent = taxDefaults.tcsPercent,
-            tdsAmount = AccountsGstValidation.round2(base.subTotal * (taxDefaults.tdsPercent / 100.0)),
-            applyRoundOff = true
-        )
-        val finalVoucher = base.copy(
-            cgstAmount = totals.cgstAmount,
-            sgstAmount = totals.sgstAmount,
-            igstAmount = totals.igstAmount,
-            tcsAmount = totals.tcsAmount,
-            tdsAmount = totals.tdsAmount,
-            roundOffAmount = totals.roundOffAmount,
-            netAmount = totals.netAmount,
-            balanceAmount = totals.netAmount
-        )
+        val finalVoucher = plan.voucher
         saveFinanceVoucher(finalVoucher)
         if (dc.id.isNotBlank() && canCurrentUserModify("Packing & Dispatch")) {
             viewModelScope.launch {

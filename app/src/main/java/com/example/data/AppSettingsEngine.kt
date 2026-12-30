@@ -82,6 +82,13 @@ object AppSettingsEngine {
         "ai_learning_memory", "ai_config"
     )
 
+    val OPTIONAL_BACKUP_COLLECTIONS: Set<String> = setOf(
+        "system_counters", "erp_rollups"
+    )
+
+    private fun isRecognizedBackupCollection(colName: String): Boolean =
+        colName in ALLOWED_BACKUP_COLLECTIONS || colName in OPTIONAL_BACKUP_COLLECTIONS
+
     val QUIET_HOUR_PRESETS: List<String> = listOf(
         "00:00", "01:00", "05:00", "06:00", "07:00", "08:00",
         "19:00", "20:00", "21:00", "22:00", "23:00", "23:30"
@@ -494,6 +501,8 @@ object AppSettingsEngine {
             // Preserved security lock & gates
             pinLockEnabled = current.pinLockEnabled,
             pinHash = current.pinHash,
+            pinFailedAttempts = current.pinFailedAttempts,
+            pinLockoutUntilMs = current.pinLockoutUntilMs,
             autoLockMinutes = current.autoLockMinutes,
             requirePinForDelete = current.requirePinForDelete,
             requirePinForExport = current.requirePinForExport,
@@ -544,18 +553,21 @@ object AppSettingsEngine {
         for ((rawKey, rawVal) in colsRaw) {
             val colName = rawKey?.toString().orEmpty()
             if (colName.isBlank()) continue
-            val arr = rawVal as? List<*>
-            if (arr == null) {
-                warnings += "Collection '$colName' is not a list and will be skipped."
-                continue
+            val docCount = when (rawVal) {
+                is List<*> -> rawVal.size
+                is Map<*, *> -> rawVal.size
+                else -> {
+                    warnings += "Collection '$colName' is neither an object map nor a list and will be skipped."
+                    continue
+                }
             }
-            val recognized = colName in ALLOWED_BACKUP_COLLECTIONS
+            val recognized = isRecognizedBackupCollection(colName)
             if (!recognized) {
-                warnings += "Unknown collection '$colName' (${arr.size} docs) will be ignored."
+                warnings += "Unknown collection '$colName' ($docCount docs) will be ignored."
             } else {
-                total += arr.size
+                total += docCount
             }
-            counts += BackupCollectionCount(name = colName, count = arr.size, recognized = recognized)
+            counts += BackupCollectionCount(name = colName, count = docCount, recognized = recognized)
         }
 
         val sortedCounts = counts.sortedWith(
@@ -618,13 +630,30 @@ object AppSettingsEngine {
             val cols = root?.get("collections") as? Map<*, *> ?: emptyMap<Any?, Any?>()
             for ((k, v) in cols) {
                 val colName = k?.toString().orEmpty()
-                if (colName !in ALLOWED_BACKUP_COLLECTIONS || v !is List<*>) continue
-                verifiedCollections += 1
-                v.forEachIndexed { idx, row ->
-                    if (row !is Map<*, *>) {
-                        malformedDocs += 1
-                        if (errors.size < 8) {
-                            errors += "Collection '$colName' row #${idx + 1} is not a valid record object."
+                if (!isRecognizedBackupCollection(colName)) continue
+                when (v) {
+                    is List<*> -> {
+                        verifiedCollections += 1
+                        v.forEachIndexed { idx, row ->
+                            if (row !is Map<*, *>) {
+                                malformedDocs += 1
+                                if (errors.size < 8) {
+                                    errors += "Collection '$colName' row #${idx + 1} is not a valid record object."
+                                }
+                            }
+                        }
+                    }
+                    is Map<*, *> -> {
+                        verifiedCollections += 1
+                        v.forEach { (rawDocId, row) ->
+                            val docId = rawDocId?.toString().orEmpty()
+                            if (docId.isBlank() || row !is Map<*, *>) {
+                                malformedDocs += 1
+                                if (errors.size < 8) {
+                                    val label = docId.ifBlank { "<empty>" }
+                                    errors += "Collection '$colName' document '$label' is not a valid record object."
+                                }
+                            }
                         }
                     }
                 }

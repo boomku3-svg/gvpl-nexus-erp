@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   canExecuteAgentAction,
+  executeConfirmedAgentAction,
   moduleDisplayName,
   requiredModuleForAction,
   validateAgentActionPayload,
+  type AiActionContextBridge,
 } from '../src/lib/aiActionExecutor';
 import {
   canApplyDiagnosticIssue,
@@ -84,6 +86,111 @@ test('AI action payload validation blocks blank chat, DIRECT channel, and non-po
   assert.equal(validateAgentActionPayload('CREATE_PO_DRAFT', { itemName: 'SS Rod', qty: '25' }), null);
   assert.ok(validateAgentActionPayload('UPDATE_ITEM_MIN_STOCK', { itemName: '', minStockQty: '5' }));
   assert.ok(validateAgentActionPayload('UPDATE_ITEM_MIN_STOCK', { itemName: 'Body', minStockQty: '-1' }));
+  assert.ok(validateAgentActionPayload('CREATE_FINANCE_VOUCHER_DRAFT', {}));
+  assert.ok(validateAgentActionPayload('CREATE_FINANCE_VOUCHER_DRAFT', { amount: '0' }));
+  assert.ok(validateAgentActionPayload('CREATE_FINANCE_VOUCHER_DRAFT', { amount: '-120' }));
+  assert.equal(validateAgentActionPayload('CREATE_FINANCE_VOUCHER_DRAFT', { amount: '1500' }), null);
+});
+
+test('executeConfirmedAgentAction builds canonical voucher prefixes, quoted line JSON, and QC shortQty/fail states', async () => {
+  const saved: Array<{ collection: string; payload: Record<string, unknown> }> = [];
+  const bridge: AiActionContextBridge = {
+    financialYear: '26-27',
+    canWrite: true,
+    isAdmin: true,
+    activeUserName: 'QC Lead',
+    canWriteModule: () => true,
+    setDestination: () => {},
+    setItemSubSection: () => {},
+    setPurchaseSubSection: () => {},
+    setStoreSubSection: () => {},
+    setProductionSubSection: () => {},
+    setQualitySubSection: () => {},
+    setSalesSubSection: () => {},
+    setFinancialYear: () => {},
+    setThemeMode: () => {},
+    setAutoFixOpen: () => {},
+    setAgentDraftAction: () => {},
+    saveRecord: async (collection, _id, payload) => {
+      saved.push({ collection, payload });
+      return 'doc_saved';
+    },
+    sendTeamMessage: async () => ({ ok: true }),
+    adjustItemStock: async () => {},
+    items: [
+      {
+        id: 'it_valve',
+        itemName: 'Gate Valve 2" CF8M',
+        uom: 'NOS',
+        minStockQty: 5,
+        itemCode: 'FG-GV-2',
+        hsnCode: '84818030',
+        materialGrade: 'CF8M',
+        stockQty: 20,
+      },
+    ],
+    storeTxns: [
+      { id: 'grn_1', txnNo: 'GRN/26-27/001', txnType: 'GRN', itemName: 'Gate Valve 2" CF8M', qty: 10 },
+    ],
+    prcOrders: [
+      { id: 'prc_1', prcNo: 'PRC/26-27/001', productName: 'Gate Valve 2" CF8M', qty: 10, pendingQcQty: 10, completedQty: 10 },
+    ],
+    qcRecords: [
+      { id: 'qc_prev', reportNo: 'QC/26-27/001', prcNo: 'PRC/26-27/001', productName: 'Gate Valve 2" CF8M', inspectedQty: 6, qcModule: 'LINE_QC', testCategory: 'LINE_INSPECTION' },
+    ],
+    financeVouchers: [],
+    salesDocs: [],
+    notify: () => {},
+  };
+
+  const voucherOutcome = await executeConfirmedAgentAction(
+    { type: 'CREATE_FINANCE_VOUCHER_DRAFT', title: 'Receipt', summary: '', payload: {} } as never,
+    { voucherType: 'RECEIPT', partyName: 'Alpha Valves', amount: 2500 },
+    bridge
+  );
+  assert.equal(voucherOutcome.ok, true);
+  assert.match(String(voucherOutcome.docNo), /^RCPT\/26-27\//);
+
+  const quoteOutcome = await executeConfirmedAgentAction(
+    { type: 'CREATE_QUOTATION_DRAFT', title: 'Quote', summary: '', payload: {} } as never,
+    { customerName: 'Alpha "Premier" Co', itemSummary: '2" Gate Valve', qty: 4, netAmount: 1000 },
+    bridge
+  );
+  assert.equal(quoteOutcome.ok, true);
+  const quoteSaved = saved.find((s) => s.collection === 'sales_docs');
+  assert.ok(quoteSaved);
+  const parsedQuoteLines = JSON.parse(String(quoteSaved.payload.itemsJson)) as Array<{ price: number; qty: number }>;
+  assert.equal(parsedQuoteLines[0].qty, 4);
+  assert.equal(parsedQuoteLines[0].price, 250);
+
+  // Over-inspecting remaining PRC qty (10 - 6 = 4) fails cleanly
+  const overPrcQc = await executeConfirmedAgentAction(
+    { type: 'LOG_QC_INSPECTION', title: 'Line QC', summary: '', payload: {} } as never,
+    { productName: 'Gate Valve 2" CF8M', prcNo: 'PRC/26-27/001', testCategory: 'LINE_INSPECTION', inspectedQty: 5, acceptedQty: 5 },
+    bridge
+  );
+  assert.equal(overPrcQc.ok, false);
+
+  // Inward QC with shortQty + zero accepted defaults result to FAIL and persists shortQty in detailsJson
+  const inwardOutcome = await executeConfirmedAgentAction(
+    { type: 'LOG_QC_INSPECTION', title: 'Inward QC', summary: '', payload: {} } as never,
+    {
+      productName: 'Gate Valve 2" CF8M',
+      grnNo: 'GRN/26-27/001',
+      testCategory: 'INWARD_QC',
+      inspectedQty: 5,
+      acceptedQty: 0,
+      rejectedQty: 3,
+      shortQty: 2,
+    },
+    bridge
+  );
+  assert.equal(inwardOutcome.ok, true);
+  const qcSaved = saved.find((s) => s.collection === 'qc_records');
+  assert.ok(qcSaved);
+  assert.equal(qcSaved.payload.result, 'FAIL');
+  const details = JSON.parse(String(qcSaved.payload.detailsJson)) as { shortQty?: number };
+  assert.equal(details.shortQty, 2);
 });
 
 test('collectionToModuleKey, sanitizePatchFields, and canApplyDiagnosticIssue enforce safe scoped patches', () => {
@@ -472,6 +579,82 @@ test('Self-Heal excludes immutable collections, enforces Modify permission + pro
     selectedModifyStore.map((i) => i.id),
     ['store-m-1']
   );
+});
+
+test('AI executor LOG_STORE_GRN uses docNo sequencing and LOG_PRODUCTION_STAGE links PRC with valid actionType', async () => {
+  const saves: Array<{ collection: string; id: string | null; payload: Record<string, unknown> }> = [];
+  const bridge: AiActionContextBridge = {
+    financialYear: '26-27',
+    canWrite: true,
+    isAdmin: true,
+    activeUserName: 'Prod Lead',
+    canWriteModule: () => true,
+    setDestination: () => {},
+    setItemSubSection: () => {},
+    setPurchaseSubSection: () => {},
+    setStoreSubSection: () => {},
+    setProductionSubSection: () => {},
+    setQualitySubSection: () => {},
+    setSalesSubSection: () => {},
+    setFinancialYear: () => {},
+    setThemeMode: () => {},
+    setAutoFixOpen: () => {},
+    setAgentDraftAction: () => {},
+    saveRecord: async (collection, id, payload) => {
+      saves.push({ collection, id, payload });
+      return id || 'new_doc';
+    },
+    sendTeamMessage: async () => ({ ok: true }),
+    adjustItemStock: async () => {},
+    items: [],
+    storeTxns: [
+      { id: 'grn1', docNo: 'GRN/26-27/007', txnType: 'GRN', itemName: 'Body', qty: 10 },
+    ],
+    prcOrders: [
+      {
+        id: 'prc_99',
+        prcNo: 'PRC/26-27/099',
+        productName: '4" Gate Valve',
+        batchNo: 'BCH-99',
+        qty: 5,
+        currentStage: 'Machining',
+        status: 'PLANNING',
+      },
+    ],
+    qcRecords: [],
+    financeVouchers: [],
+    salesDocs: [],
+    notify: () => {},
+  };
+
+  const grnRes = await executeConfirmedAgentAction(
+    { type: 'LOG_STORE_GRN', title: 'GRN', summary: '', payload: {} } as never,
+    { itemName: 'Body', qty: 4 },
+    bridge
+  );
+  assert.equal(grnRes.ok, true);
+  assert.equal(grnRes.docNo, 'GRN/26-27/008');
+
+  const missingPrc = await executeConfirmedAgentAction(
+    { type: 'LOG_PRODUCTION_STAGE', title: 'Stage', summary: '', payload: {} } as never,
+    { prcNo: 'PRC/UNKNOWN', stageName: 'CNC' },
+    bridge
+  );
+  assert.equal(missingPrc.ok, false);
+
+  const stageRes = await executeConfirmedAgentAction(
+    { type: 'LOG_PRODUCTION_STAGE', title: 'Stage', summary: '', payload: {} } as never,
+    { prcNo: 'PRC/26-27/099', stageName: 'Finish Machining', nextStage: 'Hydro Test', acceptedQty: 5 },
+    bridge
+  );
+  assert.equal(stageRes.ok, true);
+  const processSave = saves.find((s) => s.collection === 'process_logs');
+  const prcUpdate = saves.find((s) => s.collection === 'prcs');
+  assert.equal(processSave?.payload.prcId, 'prc_99');
+  assert.equal(processSave?.payload.actionType, 'ACCEPT');
+  assert.equal(prcUpdate?.id, 'prc_99');
+  assert.equal(prcUpdate?.payload.currentStage, 'Hydro Test');
+  assert.equal(prcUpdate?.payload.status, 'IN_PROGRESS');
 });
 
 

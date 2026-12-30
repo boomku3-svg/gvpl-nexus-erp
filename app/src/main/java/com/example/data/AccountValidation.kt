@@ -192,8 +192,8 @@ object AccountValidation {
         val ledgerGroup = raw.ledgerGroup.trim().ifBlank {
             ErpValidation.defaultLedgerGroupForPartyType(partyType)
         }
-        val tdsPct = if (raw.tdsApplicable) raw.tdsPercent.coerceIn(0.0, 100.0) else 0.0
-        val tcsPct = if (raw.tcsApplicable) raw.tcsPercent.coerceIn(0.0, 100.0) else 0.0
+        val tdsPct = if (raw.tdsApplicable) (raw.tdsPercent.takeIf { it.isFinite() } ?: 0.0).coerceIn(0.0, 100.0) else 0.0
+        val tcsPct = if (raw.tcsApplicable) (raw.tcsPercent.takeIf { it.isFinite() } ?: 0.0).coerceIn(0.0, 100.0) else 0.0
 
         val normalized = raw.copy(
             partyType = partyType,
@@ -272,11 +272,12 @@ object AccountValidation {
             errors += "Enter a valid Contact Email address."
         }
         val isDuplicate = existing.any {
-            (name.isNotBlank() && it.name.trim().equals(name, ignoreCase = true)) &&
-                (mobile.isBlank() || it.mobile.trim() == mobile)
+            (name.isNotBlank() && it.name.trim().equals(name, ignoreCase = true) &&
+                (mobile.isBlank() || it.mobile.trim() == mobile)) ||
+                (name.isBlank() && mobile.isNotBlank() && it.mobile.trim() == mobile)
         }
         if (isDuplicate) {
-            errors += "Contact \"$name\" is already added."
+            errors += "Contact \"${name.ifBlank { mobile }}\" is already added."
         }
         return SubModalValidationResult(errors)
     }

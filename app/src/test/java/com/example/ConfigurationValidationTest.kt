@@ -174,4 +174,37 @@ class ConfigurationValidationTest {
         assertEquals(1, ReferentialIntegrity.findLinkedRecordsForMaster("config_masters", "exp_fr", snap).second.size)
         assertEquals(0, ReferentialIntegrity.findLinkedRecordsForMaster("config_masters", "g_child", snap).second.size)
     }
+
+    @Test
+    fun expensePercentageBoundsAndCompanyInfoGstinPanMismatchValidated() {
+        val overPct = ConfigurationValidation.validateAndNormalizeConfigMaster(
+            ConfigMasterRecord(
+                masterType = "EXPENSE",
+                name = "Handling Fee",
+                entryType = "Sales",
+                calcType = "Percentage",
+                ledgerName = "Handling Charges",
+                numericA = 1.0,
+                numericB = 120.0
+            ),
+            emptyList()
+        )
+        assertFalse(overPct.isValid)
+        assertTrue(overPct.hardErrors.any { it.contains("between 0 and 100", ignoreCase = true) })
+
+        val mismatchCompany = ConfigurationValidation.validateCompanyInfo(
+            CompanyInfo(
+                companyName = "Ghanshyam Valves Pvt Ltd",
+                contactPerson = "Sureshbhai",
+                email = "sales@gevalves.in",
+                city = "Ahmedabad",
+                pincode = "382430",
+                address = "Plot 12 GIDC Kathwada",
+                gstin = "24AAKCG2599R1ZN",
+                panNo = "BBBBB1234Z"
+            )
+        )
+        assertTrue(mismatchCompany.isValid)
+        assertTrue(mismatchCompany.softWarnings.any { it.contains("PAN", ignoreCase = true) })
+    }
 }

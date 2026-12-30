@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { setupDraftSafeSwUpdates } from './lib/swUpdateGuard';
 import './index.css';
 
 if (typeof window !== 'undefined') {
@@ -21,9 +22,7 @@ if (typeof window !== 'undefined') {
 
 if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {
-      // Service worker registration is optional
-    });
+    void setupDraftSafeSwUpdates({ swUrl: './sw.js' });
   });
 }
 

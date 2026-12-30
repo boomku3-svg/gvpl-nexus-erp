@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -11,11 +12,16 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -217,17 +223,36 @@ class AiProviderRepository(private val context: Context) {
         )
     }
 
-    suspend fun saveActiveProvider(provider: AiProviderId) {
-        val scope = activeScopeFlow.value
-        if (scope.isBlank()) return
+    private suspend fun ensureActiveScope(): String {
+        val current = activeScopeFlow.value
+        if (current.isNotBlank()) return current
+        val authUser = runCatching {
+            if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth.currentUser else null
+        }.getOrNull()
+        if (authUser != null) {
+            setActiveUserScope(authUser.uid, authUser.email)
+        }
+        return activeScopeFlow.value
+    }
+
+    suspend fun saveActiveProvider(provider: AiProviderId): Boolean {
+        val scope = ensureActiveScope()
+        if (scope.isBlank()) {
+            Log.w("AiProviderRepo", "Skipped saveActiveProvider: no signed-in user scope available.")
+            return false
+        }
         context.aiProviderDataStore.edit { prefs ->
             prefs[keyActiveProvider(scope)] = provider.name
         }
+        return true
     }
 
-    suspend fun saveSettings(settings: AiProviderSettings) {
-        val scope = activeScopeFlow.value
-        if (scope.isBlank()) return
+    suspend fun saveSettings(settings: AiProviderSettings): Boolean {
+        val scope = ensureActiveScope()
+        if (scope.isBlank()) {
+            Log.w("AiProviderRepo", "Skipped saveSettings: no signed-in user scope available.")
+            return false
+        }
         context.aiProviderDataStore.edit { prefs ->
             prefs[keyActiveProvider(scope)] = settings.activeProvider.name
             prefs[keyBaseUrl(scope)] = AiProviderEngine.normalizeBaseUrl(settings.nvidia.baseUrl)
@@ -257,6 +282,7 @@ class AiProviderRepository(private val context: Context) {
             prefs[keyOrShowThinking(scope)] = settings.openRouter.showThinkingProcess
             prefs[keyOrAutoFallback(scope)] = settings.openRouter.autoFallbackToDefault
         }
+        return true
     }
 
     fun cancelActiveStream() {
@@ -296,13 +322,22 @@ class AiProviderRepository(private val context: Context) {
             AiProviderEngine.buildRequestHeaders(config).forEach { (k, v) -> reqBuilder.header(k, v) }
             val req = reqBuilder.build()
 
+            val providerLabel = when {
+                AiProviderEngine.isOpenRouterEndpoint(config.baseUrl) -> "OpenRouter"
+                AiProviderEngine.isNvidiaEndpoint(config.baseUrl) -> "NVIDIA"
+                else -> "AI Endpoint"
+            }
             val startNs = System.nanoTime()
+            val call = testClient.newCall(req)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) call.cancel()
+            }
             try {
-                testClient.newCall(req).execute().use { resp ->
+                call.execute().use { resp ->
                     val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                     val bodyText = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        val ex = AiProviderEngine.classifyHttpError(resp.code, bodyText, modelId)
+                        val ex = AiProviderEngine.classifyHttpError(resp.code, bodyText, modelId, config.baseUrl)
                         return@withContext NvidiaConnectionTestResult(
                             ok = false,
                             message = ex.message,
@@ -322,10 +357,12 @@ class AiProviderRepository(private val context: Context) {
                         modelUsed = modelId
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SocketTimeoutException) {
                 NvidiaConnectionTestResult(
                     ok = false,
-                    message = "Request timed out waiting for NVIDIA API.",
+                    message = "Request timed out waiting for $providerLabel API.",
                     latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L),
                     modelUsed = modelId,
                     errorCode = NvidiaErrorCode.TIMEOUT
@@ -333,11 +370,13 @@ class AiProviderRepository(private val context: Context) {
             } catch (e: IOException) {
                 NvidiaConnectionTestResult(
                     ok = false,
-                    message = "Network error: ${e.message ?: "Unable to reach endpoint."}",
+                    message = if (call.isCanceled()) "Request stopped by user." else "Network error: ${e.message ?: "Unable to reach endpoint."}",
                     latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L),
                     modelUsed = modelId,
-                    errorCode = NvidiaErrorCode.NETWORK_ERROR
+                    errorCode = if (call.isCanceled()) NvidiaErrorCode.ABORTED else NvidiaErrorCode.NETWORK_ERROR
                 )
+            } finally {
+                cancelHandle?.dispose()
             }
         }
 
@@ -353,6 +392,11 @@ class AiProviderRepository(private val context: Context) {
                 NvidiaApiException(validation.errors.first(), NvidiaErrorCode.INVALID_CONFIG, 0)
             )
         }
+        val providerLabel = when {
+            AiProviderEngine.isOpenRouterEndpoint(config.baseUrl) -> "OpenRouter"
+            AiProviderEngine.isNvidiaEndpoint(config.baseUrl) -> "NVIDIA"
+            else -> "AI Endpoint"
+        }
         val modelId = AiProviderEngine.resolveModelId(config)
         val endpoint = AiProviderEngine.resolveChatEndpoint(config)
         val payload = AiProviderEngine.buildPayloadJson(config, messages, stream = true)
@@ -364,18 +408,21 @@ class AiProviderRepository(private val context: Context) {
 
         val call = streamClient.newCall(req)
         activeCallRef.getAndSet(call)?.cancel()
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) call.cancel()
+        }
 
         try {
             call.execute().use { resp ->
                 if (!resp.isSuccessful) {
                     val errText = resp.body?.string().orEmpty()
                     return@withContext Result.failure(
-                        AiProviderEngine.classifyHttpError(resp.code, errText, modelId)
+                        AiProviderEngine.classifyHttpError(resp.code, errText, modelId, config.baseUrl)
                     )
                 }
                 val body = resp.body
                     ?: return@withContext Result.failure(
-                        NvidiaApiException("Empty response body from NVIDIA API.", NvidiaErrorCode.UNKNOWN, resp.code)
+                        NvidiaApiException("Empty response body from $providerLabel API.", NvidiaErrorCode.UNKNOWN, resp.code)
                     )
 
                 val contentType = resp.header("Content-Type").orEmpty().lowercase()
@@ -406,8 +453,10 @@ class AiProviderRepository(private val context: Context) {
                     )
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: SocketTimeoutException) {
-            Result.failure(NvidiaApiException("Request timed out waiting for NVIDIA API.", NvidiaErrorCode.TIMEOUT, 0))
+            Result.failure(NvidiaApiException("Request timed out waiting for $providerLabel API.", NvidiaErrorCode.TIMEOUT, 0))
         } catch (e: InterruptedIOException) {
             if (call.isCanceled()) {
                 Result.failure(NvidiaApiException("Request stopped by user.", NvidiaErrorCode.ABORTED, 0))
@@ -420,13 +469,14 @@ class AiProviderRepository(private val context: Context) {
             } else {
                 Result.failure(
                     NvidiaApiException(
-                        "Network error: ${e.message ?: "Unable to reach NVIDIA API."}",
+                        "Network error: ${e.message ?: "Unable to reach $providerLabel API."}",
                         NvidiaErrorCode.NETWORK_ERROR,
                         0
                     )
                 )
             }
         } finally {
+            cancelHandle?.dispose()
             activeCallRef.compareAndSet(call, null)
         }
     }

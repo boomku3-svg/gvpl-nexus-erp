@@ -9,7 +9,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.net.SocketTimeoutException
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 enum class WizardProviderId(val label: String, val portalUrl: String) {
@@ -318,9 +317,9 @@ object ApiKeyWizardEngine {
         onProgress("Checking Google AI Studio key & available Gemini models...")
         val startNs = System.nanoTime()
         try {
-            val encoded = URLEncoder.encode(sanitizedKey, "UTF-8")
             val req = Request.Builder()
-                .url("$GEMINI_MODELS_ENDPOINT?key=$encoded")
+                .url(GEMINI_MODELS_ENDPOINT)
+                .header("x-goog-api-key", sanitizedKey)
                 .get()
                 .build()
             probeClient.newCall(req).execute().use { resp ->
@@ -467,7 +466,8 @@ object ApiKeyWizardEngine {
                         fallbackNote = "Nemotron 3 Ultra 550B returned 404 for this account — auto-selected Nemotron 3.5 Super VL 120B."
                     )
                 }
-                val ex2 = AiProviderEngine.classifyHttpError(code2, body2, NVIDIA_FALLBACK_PROBE_MODEL)
+                val resolvedUrl = baseConfig.baseUrl.ifBlank { AiProviderEngine.DEFAULT_BASE_URL }
+                val ex2 = AiProviderEngine.classifyHttpError(code2, body2, NVIDIA_FALLBACK_PROBE_MODEL, resolvedUrl)
                 return@withContext WizardKeyAnalysisResult(
                     ok = false,
                     provider = WizardProviderId.NVIDIA_NEMOTRON,
@@ -484,7 +484,8 @@ object ApiKeyWizardEngine {
             }
 
             val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
-            val ex1 = AiProviderEngine.classifyHttpError(code1, body1, NVIDIA_PRIMARY_PROBE_MODEL)
+            val resolvedUrl = baseConfig.baseUrl.ifBlank { AiProviderEngine.DEFAULT_BASE_URL }
+            val ex1 = AiProviderEngine.classifyHttpError(code1, body1, NVIDIA_PRIMARY_PROBE_MODEL, resolvedUrl)
             WizardKeyAnalysisResult(
                 ok = false,
                 provider = WizardProviderId.NVIDIA_NEMOTRON,
@@ -561,7 +562,8 @@ object ApiKeyWizardEngine {
                     availableModels = presetIds
                 )
             }
-            val ex = AiProviderEngine.classifyHttpError(code, body, targetModel)
+            val resolvedUrl = baseConfig.baseUrl.ifBlank { AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL }
+            val ex = AiProviderEngine.classifyHttpError(code, body, targetModel, resolvedUrl)
             WizardKeyAnalysisResult(
                 ok = false,
                 provider = WizardProviderId.OPENROUTER,

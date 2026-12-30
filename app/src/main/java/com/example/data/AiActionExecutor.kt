@@ -1,9 +1,13 @@
 package com.example.data
 
 import com.example.viewmodel.ErpViewModel
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 data class AiActionExecutionOutcome(
     val ok: Boolean,
@@ -132,9 +136,10 @@ object AiActionExecutor {
                 else checkPositiveQty("challanQty", "Challan Qty")
             }
             "CREATE_FINANCE_VOUCHER_DRAFT" -> {
-                if (raw("amount").isNotEmpty()) {
-                    val n = raw("amount").toDoubleOrNull()
-                    if (n == null || !n.isFinite() || n <= 0.0) "Amount must be a positive number." else null
+                val rawAmt = raw("amount")
+                val n = rawAmt.toDoubleOrNull()
+                if (rawAmt.isEmpty() || n == null || !n.isFinite() || n <= 0.0) {
+                    "Amount must be a positive number."
                 } else null
             }
             "SEND_TEAM_CHAT_MESSAGE" -> {
@@ -151,10 +156,31 @@ object AiActionExecutor {
 
     private fun todayIso(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
-    private fun makeDocNo(prefix: String): String {
-        val yr = SimpleDateFormat("yy", Locale.US).format(Date())
-        val rand = (1000..9999).random()
-        return "$prefix-$yr-$rand"
+    private val docSeqFallback = AtomicInteger(1)
+
+    private fun nextDocNo(prefix: String, existingNos: List<String>, fy: String): String {
+        val cleanFy = fy.trim().ifBlank { FinancialYearHelper.computeIndianFy() }
+        val existingSet = existingNos
+            .asSequence()
+            .map { it.trim().uppercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toHashSet()
+        var candidate = AccountsGstValidation.nextSequentialDocNo(prefix, cleanFy, existingNos, minDigits = 3)
+        var attempts = 0
+        while (candidate.uppercase(Locale.US) in existingSet && attempts < 50) {
+            attempts++
+            candidate = AccountsGstValidation.nextSequentialDocNo(
+                prefix,
+                cleanFy,
+                existingSet.toList() + candidate,
+                minDigits = 3
+            )
+        }
+        if (candidate.uppercase(Locale.US) in existingSet) {
+            val yr = SimpleDateFormat("yy", Locale.US).format(Date())
+            candidate = "${prefix.trim().uppercase(Locale.US)}/$cleanFy/$yr${docSeqFallback.getAndIncrement()}"
+        }
+        return candidate
     }
 
     private fun Map<String, String>.str(key: String, fallback: String = ""): String =
@@ -236,6 +262,8 @@ object AiActionExecutor {
             return AiActionExecutionOutcome(ok = false, message = validationError)
         }
 
+        val activeFy = viewModel.selectedFinancialYear.value.ifBlank { FinancialYearHelper.computeIndianFy() }
+
         return when (type) {
             "CREATE_PURCHASE_INDENT", "CREATE_RFQ_DRAFT", "CREATE_PO_DRAFT" -> {
                 val docType = when (type) {
@@ -248,11 +276,11 @@ object AiActionExecutor {
                     "PO" -> "PO"
                     else -> "IND"
                 }
-                val docNo = makeDocNo(prefix)
+                val docNo = nextDocNo(prefix, viewModel.allPurchaseDocs.value.map { it.docNo }, activeFy)
                 val itemName = p.str("itemName", "2\" Class 150 Gate Valve Body")
                 val qty = maxOf(1.0, p.dbl("qty", 10.0))
                 val rate = maxOf(0.0, p.dbl("rate", 0.0))
-                val subTotal = qty * rate
+                val subTotal = AccountsGstValidation.round2(qty * rate)
                 val uom = p.str("uom", "NOS")
                 viewModel.savePurchaseDoc(
                     PurchaseDocRecord(
@@ -285,36 +313,49 @@ object AiActionExecutor {
 
             "CREATE_ITEM_DRAFT" -> {
                 val itemName = p.str("itemName", "New Valve Component")
-                val itemCode = p.str("itemCode", makeDocNo("GV"))
+                val itemCode = p.str("itemCode").ifBlank {
+                    nextDocNo("GV", viewModel.items.value.map { it.itemCode }, activeFy)
+                }
                 val itemTypeRaw = p.str("itemType", "RAW_MATERIAL").uppercase()
                 val itemType = if (itemTypeRaw in listOf("FINISH_GOODS", "RAW_MATERIAL", "SEMI_FINISH", "CONSUMABLE", "PACKING_MATERIAL", "PRODUCT_GROUP")) {
                     itemTypeRaw
                 } else {
                     "RAW_MATERIAL"
                 }
-                viewModel.saveItem(
-                    ItemRecord(
-                        itemType = itemType,
-                        itemCode = itemCode,
-                        itemName = itemName,
-                        category = p.str("category", "Valve Components"),
-                        groupName = p.str("groupName", "General"),
-                        materialGrade = p.str("materialGrade", "CF8M"),
-                        uom = p.str("uom", "NOS"),
-                        hsnCode = p.str("hsnCode", "84818030"),
-                        gstPercent = p.dbl("gstPercent", 18.0),
-                        price = p.dbl("price", 0.0),
-                        weightKg = p.dbl("weightKg", 0.0),
-                        minStockQty = maxOf(0.0, p.dbl("minStockQty", 10.0)),
-                        stockQty = maxOf(0.0, p.dbl("stockQty", 0.0)),
-                        remark = p.str("remark", "Created via GVPL Dost AI Action Card")
-                    )
+                val rawItem = ItemRecord(
+                    itemType = itemType,
+                    itemCode = itemCode,
+                    itemName = itemName,
+                    category = p.str("category", "Valve Components"),
+                    groupName = p.str("groupName", "General"),
+                    materialGrade = p.str("materialGrade", "CF8M"),
+                    uom = p.str("uom", "NOS"),
+                    hsnCode = p.str("hsnCode", "84818030"),
+                    gstPercent = p.dbl("gstPercent", 18.0),
+                    price = p.dbl("price", 0.0),
+                    weightKg = p.dbl("weightKg", 0.0),
+                    minStockQty = p.dbl("minStockQty", 10.0),
+                    stockQty = p.dbl("stockQty", 0.0),
+                    remark = p.str("remark", "Created via GVPL Dost AI Action Card")
                 )
+                val itemValidation = ItemValidation.validateAndNormalizeItem(
+                    raw = rawItem,
+                    existingItems = viewModel.items.value,
+                    lockStockOnEdit = false
+                )
+                if (!itemValidation.isValid) {
+                    return AiActionExecutionOutcome(
+                        ok = false,
+                        message = itemValidation.hardErrors.first()
+                    )
+                }
+                val savedItem = itemValidation.normalized
+                viewModel.saveItem(savedItem)
                 AiActionExecutionOutcome(
                     ok = true,
-                    docNo = itemCode,
+                    docNo = savedItem.itemCode,
                     jumpDestination = ErpDestination.ITEM_MASTER,
-                    message = "Saved Item $itemName ($itemCode) to Item Master."
+                    message = "Saved Item ${savedItem.itemName} (${savedItem.itemCode}) to Item Master."
                 )
             }
 
@@ -344,29 +385,46 @@ object AiActionExecutor {
                 val companyName = p.str("companyName", "New GVPL Partner")
                 val partyTypeRaw = p.str("partyType", "SUPPLIER").uppercase()
                 val partyType = if (partyTypeRaw in listOf("CUSTOMER", "LEAD", "SUPPLIER", "VENDOR", "BOTH")) partyTypeRaw else "SUPPLIER"
-                val partyCode = makeDocNo("PTY")
-                viewModel.saveParty(
-                    PartyRecord(
-                        partyType = partyType,
-                        partyCode = partyCode,
-                        companyName = companyName,
-                        contactPerson = p.str("contactPerson"),
-                        mobile = p.str("mobile"),
-                        whatsapp = p.str("mobile"),
-                        email = p.str("email"),
-                        gstin = p.str("gstin").uppercase(),
-                        creditDays = maxOf(0, p.intVal("creditDays", 30)),
-                        state = p.str("state", "Gujarat"),
-                        city = p.str("city", "Rajkot"),
-                        address = p.str("address"),
-                        vendorProcesses = p.str("vendorProcesses")
-                    )
+                val partyCode = p.str("partyCode").ifBlank {
+                    nextDocNo("PTY", viewModel.parties.value.map { it.partyCode }, activeFy)
+                }
+                val gstin = p.str("gstin").uppercase()
+                val regType = p.str("registrationType").ifBlank {
+                    if (gstin.isNotBlank()) "Registered" else "Unregistered"
+                }
+                val rawParty = PartyRecord(
+                    partyType = partyType,
+                    partyCode = partyCode,
+                    companyName = companyName,
+                    contactPerson = p.str("contactPerson"),
+                    mobile = p.str("mobile"),
+                    whatsapp = p.str("whatsapp", p.str("mobile")),
+                    email = p.str("email"),
+                    registrationType = regType,
+                    gstin = gstin,
+                    creditDays = p.intVal("creditDays", 30),
+                    state = p.str("state", "Gujarat"),
+                    city = p.str("city", "Rajkot"),
+                    address = p.str("address"),
+                    vendorProcesses = p.str("vendorProcesses")
                 )
+                val partyValidation = AccountValidation.validateAndNormalizeParty(
+                    raw = rawParty,
+                    existingParties = viewModel.parties.value
+                )
+                if (!partyValidation.isValid) {
+                    return AiActionExecutionOutcome(
+                        ok = false,
+                        message = partyValidation.hardErrors.first()
+                    )
+                }
+                val savedParty = partyValidation.normalized
+                viewModel.saveParty(savedParty)
                 AiActionExecutionOutcome(
                     ok = true,
-                    docNo = partyCode,
+                    docNo = savedParty.partyCode,
                     jumpDestination = ErpDestination.ACCOUNT_MASTER,
-                    message = "Saved $partyType $companyName ($partyCode)."
+                    message = "Saved ${savedParty.partyType} ${savedParty.companyName} (${savedParty.partyCode})."
                 )
             }
 
@@ -383,7 +441,7 @@ object AiActionExecutor {
                     "MANUAL_REJECTION" -> "REJ"
                     else -> "OCH"
                 }
-                val docNo = makeDocNo(prefix)
+                val docNo = nextDocNo(prefix, viewModel.allStoreTxns.value.map { it.docNo }, activeFy)
                 val itemName = p.str("itemName", "Raw Material Item")
                 val qty = maxOf(0.01, p.dbl("qty", 10.0))
                 viewModel.saveStoreTxn(
@@ -421,7 +479,10 @@ object AiActionExecutor {
             }
 
             "PLAN_PRC_ORDER" -> {
-                val prcNo = makeDocNo("PRC")
+                val prcNo = nextDocNo("PRC", viewModel.allPrcs.value.map { it.prcNo }, activeFy)
+                val batchNo = p.str("batchNo").ifBlank {
+                    nextDocNo("BCH", viewModel.allPrcs.value.map { it.batchNo }, activeFy)
+                }
                 val productName = p.str("productName", "2\" Class 150 Gate Valve")
                 val qty = maxOf(1.0, p.dbl("qty", 10.0))
                 viewModel.savePrc(
@@ -433,7 +494,7 @@ object AiActionExecutor {
                         soNo = p.str("soNo"),
                         productName = productName,
                         valveCategory = p.str("valveCategory", "GATE VALVE"),
-                        batchNo = p.str("batchNo", makeDocNo("BCH")),
+                        batchNo = batchNo,
                         heatNo = p.str("heatNo"),
                         qty = qty,
                         stageStockQty = qty,
@@ -483,7 +544,7 @@ object AiActionExecutor {
             }
 
             "CREATE_OUTSOURCE_CHALLAN" -> {
-                val challanNo = makeDocNo("OCH")
+                val challanNo = nextDocNo("OCH", viewModel.allOutsourceChallans.value.map { it.challanNo }, activeFy)
                 val qty = maxOf(1.0, p.dbl("challanQty", 10.0))
                 val vendorName = p.str("vendorName", "Jobwork Vendor")
                 viewModel.saveOutsourceChallan(
@@ -514,7 +575,11 @@ object AiActionExecutor {
 
             "LOG_QC_INSPECTION", "LOG_HYDRO_TEST" -> {
                 val isHydro = type == "LOG_HYDRO_TEST"
-                val reportNo = makeDocNo(if (isHydro) "HYD" else "QC")
+                val reportNo = nextDocNo(
+                    if (isHydro) "HYD" else "QC",
+                    viewModel.allQcRecords.value.map { it.reportNo },
+                    activeFy
+                )
                 val rawProductName = p.str("productName")
                 if (rawProductName.isBlank()) {
                     return AiActionExecutionOutcome(
@@ -559,7 +624,7 @@ object AiActionExecutor {
                     else -> "LINE_INSPECTION"
                 }
                 val qtySum = if (normalizedCategory == "INWARD_QC") acc + rej + shortQty else acc + rej
-                if (kotlin.math.abs(qtySum - insp) > 0.001) {
+                if (abs(qtySum - insp) > 0.001) {
                     return AiActionExecutionOutcome(
                         ok = false,
                         message = if (normalizedCategory == "INWARD_QC") {
@@ -568,6 +633,14 @@ object AiActionExecutor {
                             "Accepted ($acc) + Rejected ($rej) must equal Inspected Qty ($insp)."
                         }
                     )
+                }
+
+                val qcModule = when (normalizedCategory) {
+                    "FINAL_INSPECTION" -> "FINAL_INSPECTION"
+                    "INWARD_QC" -> "INWARD_QC"
+                    "HYDRO_PNEUMATIC", "NDT" -> "HYDRO_NDT"
+                    "TP_QC", "VENDOR_INSPECTION", "PDI", "REJECTION_REVIEW" -> normalizedCategory
+                    else -> "LINE_QC"
                 }
 
                 val prcNo = p.str("prcNo")
@@ -593,7 +666,18 @@ object AiActionExecutor {
                             .sumOf { it.inspectedQty }
                         (matchedGrn.qty - alreadyInspected).coerceAtLeast(0.0)
                     }
-                    matchedPrc != null -> maxOf(0.0, matchedPrc.pendingQcQty, matchedPrc.completedQty, matchedPrc.qty)
+                    matchedPrc != null -> {
+                        val alreadyInspectedPrc = existingQc
+                            .filter {
+                                it.prcNo.trim().equals(matchedPrc.prcNo.trim(), ignoreCase = true) &&
+                                    it.productName.trim().equals(productName, ignoreCase = true) &&
+                                    (it.qcModule.equals(qcModule, ignoreCase = true) ||
+                                        it.testCategory.equals(normalizedCategory, ignoreCase = true))
+                            }
+                            .sumOf { it.inspectedQty }
+                        val baseMax = maxOf(0.0, matchedPrc.pendingQcQty, matchedPrc.completedQty, matchedPrc.qty)
+                        (baseMax - alreadyInspectedPrc).coerceAtLeast(0.0)
+                    }
                     else -> {
                         val itemStock = matchedItem.stockQty.coerceAtLeast(0.0)
                         val pendingPrcSum = prcList
@@ -625,15 +709,9 @@ object AiActionExecutor {
                     )
                 }
 
-                val resultRaw = p.str("result", "PASS").uppercase(Locale.US)
-                val res = if (resultRaw in listOf("PASS", "FAIL", "PENDING", "HOLD")) resultRaw else "PASS"
-                val qcModule = when (normalizedCategory) {
-                    "FINAL_INSPECTION" -> "FINAL_INSPECTION"
-                    "INWARD_QC" -> "INWARD_QC"
-                    "HYDRO_PNEUMATIC", "NDT" -> "HYDRO_NDT"
-                    "TP_QC", "VENDOR_INSPECTION", "PDI", "REJECTION_REVIEW" -> normalizedCategory
-                    else -> "LINE_QC"
-                }
+                val defaultRes = if (acc <= 0.0 && rej > 0.0) "FAIL" else "PASS"
+                val resultRaw = p.str("result", defaultRes).uppercase(Locale.US)
+                val res = if (resultRaw in listOf("PASS", "FAIL", "PENDING", "HOLD")) resultRaw else defaultRes
                 val (subSec, ctaLabel) = when (qcModule) {
                     "FINAL_INSPECTION" -> "FINAL_INSPECTION" to "Open Quality - Final Inspection"
                     "INWARD_QC" -> "INWARD_QC" to "Open Quality - Inward QC"
@@ -649,6 +727,14 @@ object AiActionExecutor {
                 val seat = p.dbl("seatPressureBar", if (isHydro) 22.0 else 0.0).coerceIn(0.0, 2000.0)
                 val pneu = p.dbl("pneumaticPressureBar", 0.0).coerceIn(0.0, 500.0)
                 val holdSec = p.intVal("holdTimeSec", if (isHydro) 60 else 0).coerceIn(0, 86400)
+                val detailsJson = when {
+                    normalizedCategory == "INWARD_QC" && shortQty > 0.0 -> JSONObject().apply {
+                        put("shortQty", shortQty)
+                        matchedGrn?.id?.takeIf { it.isNotBlank() }?.let { put("grnId", it) }
+                    }.toString()
+                    matchedGrn?.id?.isNotBlank() == true -> JSONObject().put("grnId", matchedGrn.id).toString()
+                    else -> ""
+                }
 
                 viewModel.saveQcRecord(
                     QcRecord(
@@ -674,7 +760,8 @@ object AiActionExecutor {
                         result = res,
                         remarks = safeRemarks,
                         qcModule = qcModule,
-                        subStatus = if (res == "PASS" || res == "FAIL") "COMPLETED" else "INPROGRESS"
+                        subStatus = if (res == "PASS" || res == "FAIL") "COMPLETED" else "INPROGRESS",
+                        detailsJson = detailsJson
                     )
                 )
                 AiActionExecutionOutcome(
@@ -689,7 +776,11 @@ object AiActionExecutor {
 
             "LOG_MACHINE_BREAKDOWN", "SCHEDULE_PM_TASK" -> {
                 val isPm = type == "SCHEDULE_PM_TASK"
-                val logNo = makeDocNo(if (isPm) "PM" else "MNT")
+                val logNo = nextDocNo(
+                    if (isPm) "PM" else "MNT",
+                    viewModel.allMachineDowntime.value.map { it.logNo },
+                    activeFy
+                )
                 val machineName = p.str("machineName", "CNC-01")
                 val catRaw = p.str("category", if (isPm) "PREVENTIVE" else "MECHANICAL").uppercase()
                 val category = if (catRaw in listOf("MECHANICAL", "ELECTRICAL", "TOOLING", "POWER", "PREVENTIVE")) catRaw else "MECHANICAL"
@@ -725,11 +816,39 @@ object AiActionExecutor {
             "CREATE_SALES_ENQUIRY", "CREATE_QUOTATION_DRAFT" -> {
                 val isQuote = type == "CREATE_QUOTATION_DRAFT"
                 val docType = if (isQuote) "QUOTATION" else "ENQUIRY"
-                val docNo = makeDocNo(if (isQuote) "SQ" else "SE")
+                val docNo = nextDocNo(
+                    if (isQuote) "SQ" else "SE",
+                    viewModel.allSalesDocs.value.map { it.docNo },
+                    activeFy
+                )
                 val customerName = p.str("customerName", "Valued Customer")
                 val itemSummary = p.str("itemSummary", "Industrial Valve Requirement")
-                val netAmt = maxOf(0.0, p.dbl("netAmount", 0.0))
                 val qty = maxOf(1.0, p.dbl("qty", 1.0))
+                val rawNet = maxOf(0.0, p.dbl("netAmount", 0.0))
+                val explicitPrice = maxOf(0.0, p.dbl("price", p.dbl("rate", 0.0)))
+                val unitPrice = if (rawNet > 0.0) {
+                    AccountsGstValidation.round2(rawNet / qty)
+                } else {
+                    AccountsGstValidation.round2(explicitPrice)
+                }
+                val resolvedNet = if (rawNet > 0.0) {
+                    AccountsGstValidation.round2(rawNet)
+                } else {
+                    AccountsGstValidation.round2(qty * unitPrice)
+                }
+                val lineUom = p.str("uom", "NOS")
+                val lineGst = p.dbl("gstPercent", 18.0).coerceIn(0.0, 100.0)
+                val serializedItemsJson = JSONArray().apply {
+                    put(
+                        JSONObject().apply {
+                            put("itemName", itemSummary)
+                            put("qty", qty)
+                            put("price", unitPrice)
+                            put("gstPercent", lineGst)
+                            put("uom", lineUom)
+                        }
+                    )
+                }.toString()
                 viewModel.saveSalesDoc(
                     SalesDocRecord(
                         docType = docType,
@@ -740,9 +859,9 @@ object AiActionExecutor {
                         refNo = "GVPL-DOST",
                         refDate = todayIso(),
                         deliveryDate = p.str("deliveryDate"),
-                        itemsJson = "[{\"itemName\":\"${itemSummary.replace("\"", "")}\",\"qty\":$qty,\"rate\":$netAmt}]",
-                        subTotal = netAmt,
-                        netAmount = netAmt,
+                        itemsJson = serializedItemsJson,
+                        subTotal = resolvedNet,
+                        netAmount = resolvedNet,
                         remark = itemSummary
                     )
                 )
@@ -756,7 +875,11 @@ object AiActionExecutor {
 
             "LOG_CRM_FOLLOWUP", "LOG_WARRANTY_TICKET" -> {
                 val isWarranty = type == "LOG_WARRANTY_TICKET"
-                val docNo = makeDocNo(if (isWarranty) "SRV" else "CRM")
+                val docNo = nextDocNo(
+                    if (isWarranty) "SRV" else "CRM",
+                    viewModel.crmServiceRecords.value.map { it.docNo },
+                    activeFy
+                )
                 val customerName = p.str("customerName", "Customer")
                 viewModel.saveCrmServiceRecord(
                     CrmServiceRecord(
@@ -811,23 +934,41 @@ object AiActionExecutor {
             }
 
             "CREATE_FINANCE_VOUCHER_DRAFT" -> {
-                val voucherNo = makeDocNo("JV")
-                val amt = maxOf(0.0, p.dbl("amount", 0.0))
-                viewModel.saveFinanceVoucher(
-                    FinanceVoucherRecord(
-                        voucherType = p.str("voucherType", "PAYMENT").uppercase(),
-                        voucherNo = voucherNo,
-                        voucherDate = todayIso(),
-                        partyName = p.str("partyName", "Factory Expense"),
-                        paymentMode = p.str("paymentMode", "BANK"),
-                        refDocNo = "GVPL-DOST",
-                        subTotal = amt,
-                        netAmount = amt,
-                        balanceAmount = amt,
-                        status = "UNPAID",
-                        remark = p.str("narration", "Drafted via GVPL Dost AI")
-                    )
+                val vType = p.str("voucherType", "PAYMENT").uppercase(Locale.US)
+                val voucherNo = AccountsGstValidation.nextVoucherDocNo(
+                    voucherType = vType,
+                    fy = activeFy,
+                    existingVouchers = viewModel.allFinanceVouchers.value
                 )
+                val amt = AccountsGstValidation.round2(p.dbl("amount", 0.0))
+                val voucher = FinanceVoucherRecord(
+                    voucherType = vType,
+                    voucherNo = voucherNo,
+                    voucherDate = todayIso(),
+                    partyName = p.str("partyName", "Factory Expense"),
+                    paymentMode = p.str("paymentMode", "BANK"),
+                    refDocNo = p.str("refDocNo", "GVPL-DOST"),
+                    subTotal = amt,
+                    netAmount = amt,
+                    balanceAmount = amt,
+                    status = "UNPAID",
+                    remark = p.str("narration", "Drafted via GVPL Dost AI")
+                )
+                val vCheck = AccountsGstValidation.validateVoucher(
+                    voucher = voucher,
+                    existingVouchers = viewModel.allFinanceVouchers.value,
+                    purchaseDocs = viewModel.allPurchaseDocs.value,
+                    storeTxns = viewModel.allStoreTxns.value,
+                    isAdmin = session.isAdmin,
+                    strictThreeWay = (vType == "PURCHASE_BILL")
+                )
+                if (!vCheck.isValid) {
+                    return AiActionExecutionOutcome(
+                        ok = false,
+                        message = vCheck.hardErrors.first()
+                    )
+                }
+                viewModel.saveFinanceVoucher(voucher)
                 AiActionExecutionOutcome(
                     ok = true,
                     docNo = voucherNo,

@@ -328,6 +328,8 @@ export async function signInWithGooglePopup(auth: Auth): Promise<User> {
   return result.user;
 }
 
+const DRIVE_AUTH_APP_NAME = 'gvpl-drive-oauth';
+
 export async function connectGoogleDrivePopup(
   auth: Auth,
   opts?: { loginHint?: string; forceConsent?: boolean }
@@ -335,24 +337,33 @@ export async function connectGoogleDrivePopup(
   const provider = new GoogleAuthProvider();
   provider.addScope(GOOGLE_DRIVE_FILE_SCOPE);
   const savedLink = getSavedGoogleDriveLink();
-  const hint = (opts?.loginHint || savedLink?.email || auth.currentUser?.email || '').trim();
+  const explicitHint = opts?.forceConsent ? '' : (opts?.loginHint || savedLink?.email || '').trim();
   const params: Record<string, string> = {
     include_granted_scopes: 'true',
   };
-  if (hint) {
-    params.login_hint = hint;
+  if (explicitHint) {
+    params.login_hint = explicitHint;
   }
   if (opts?.forceConsent || !savedLink?.linked) {
-    params.prompt = hint ? 'consent' : 'consent select_account';
+    params.prompt = explicitHint ? 'consent' : 'consent select_account';
   }
   provider.setCustomParameters(params);
-  const result = await signInWithPopup(auth, provider);
-  const cred = GoogleAuthProvider.credentialFromResult(result);
-  const accessToken = cred?.accessToken;
-  if (!accessToken) {
-    throw new Error('Google Drive access token was not returned. Please allow Drive access in the Google popup.');
+
+  const driveApp =
+    getApps().find((a) => a.name === DRIVE_AUTH_APP_NAME) ||
+    initializeApp(auth.app.options, DRIVE_AUTH_APP_NAME);
+  const driveAuth = getAuth(driveApp);
+  try {
+    const result = await signInWithPopup(driveAuth, provider);
+    const cred = GoogleAuthProvider.credentialFromResult(result);
+    const accessToken = cred?.accessToken;
+    if (!accessToken) {
+      throw new Error('Google Drive access token was not returned. Please allow Drive access in the Google popup.');
+    }
+    return saveGoogleDriveToken(accessToken, result.user.email || explicitHint);
+  } finally {
+    await signOut(driveAuth).catch(() => {});
   }
-  return saveGoogleDriveToken(accessToken, result.user.email || hint);
 }
 
 export async function signOutFirebase(auth: Auth): Promise<void> {

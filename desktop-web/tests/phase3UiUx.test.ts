@@ -4,6 +4,7 @@ import {
   analyzeEditConflict,
   applyConflictResolutions,
   createConflictBaseline,
+  OUTSOURCE_CHALLAN_DIFF_FIELDS,
   PRC_ORDER_DIFF_FIELDS,
   SALES_ORDER_DIFF_FIELDS,
   setBulkResolution,
@@ -171,4 +172,39 @@ test('step validation router and traceability search scoring rank exact matches 
   assert.equal(exact, 100);
   assert.ok(prefix > secondary);
   assert.equal(none, 0);
+});
+
+test('OUTSOURCE_CHALLAN_DIFF_FIELDS detects concurrent subcontract challan updates and preserves server metadata', () => {
+  const baseline = createConflictBaseline({
+    entityType: 'OUTSOURCE_CHALLAN',
+    entityId: 'oc_10',
+    label: 'OCH/26-27/010',
+    record: {
+      id: 'oc_10',
+      vendorName: 'Shree Jobwork',
+      processName: 'CNC Turning',
+      challanQty: 20,
+      okQty: 0,
+      rejQty: 0,
+      pendingQty: 20,
+      status: 'OPEN',
+      remark: 'Dispatched',
+      createdBy: 'prod_1',
+    },
+  });
+  const localEdit = { ...baseline.baseFields, okQty: 12, status: 'PARTIAL', remark: 'First batch' };
+  const serverEdit = { ...baseline.baseFields, vehicleNo: 'GJ-01-AB-1234', remark: 'Updated transport' };
+  const analysis = analyzeEditConflict({
+    baseline,
+    localRecord: localEdit,
+    serverRecord: serverEdit,
+    fieldSpecs: OUTSOURCE_CHALLAN_DIFF_FIELDS,
+  });
+  assert.equal(analysis.hasConflict, true);
+  assert.equal(analysis.conflictCount, 1);
+  const resolved = setFieldResolution(analysis.items, 'remark', 'server');
+  const merged = applyConflictResolutions(serverEdit, resolved);
+  assert.equal(merged.okQty, 12);
+  assert.equal(merged.vehicleNo, 'GJ-01-AB-1234');
+  assert.equal(merged.remark, 'Updated transport');
 });

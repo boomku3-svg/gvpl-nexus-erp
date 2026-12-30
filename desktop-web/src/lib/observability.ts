@@ -45,6 +45,8 @@ export function scrubObservabilityText(raw: string): string {
     .replace(/nvapi-[0-9A-Za-z\-_]{16,}/g, '[REDACTED]')
     .replace(/github_pat_[0-9A-Za-z_]{16,}/g, '[REDACTED]')
     .replace(/ghp_[0-9A-Za-z]{16,}/g, '[REDACTED]')
+    .replace(/sk-or-v1-[0-9A-Za-z\-_]{8,}/g, '[REDACTED]')
+    .replace(/sk-or-[0-9A-Za-z\-_]{8,}/g, '[REDACTED]')
     .replace(/sk-[0-9A-Za-z\-_]{16,}/g, '[REDACTED]')
     .replace(/(Bearer\s+)[A-Za-z0-9._\-]{12,}/gi, '$1[REDACTED]')
     .slice(0, 180);

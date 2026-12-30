@@ -231,8 +231,10 @@ export function validateAndNormalizeParty(params: {
   const ledgerGroup = String(raw.ledgerGroup || '').trim() || defaultLedgerGroupForPartyType(partyType);
   const tdsApplicable = Boolean(raw.tdsApplicable);
   const tcsApplicable = Boolean(raw.tcsApplicable);
-  const tdsPercent = tdsApplicable ? Math.max(0, Math.min(100, Number(raw.tdsPercent) || 0)) : 0;
-  const tcsPercent = tcsApplicable ? Math.max(0, Math.min(100, Number(raw.tcsPercent) || 0)) : 0;
+  const rawTds = Number(raw.tdsPercent);
+  const rawTcs = Number(raw.tcsPercent);
+  const tdsPercent = tdsApplicable ? Math.max(0, Math.min(100, Number.isFinite(rawTds) ? rawTds : 0)) : 0;
+  const tcsPercent = tcsApplicable ? Math.max(0, Math.min(100, Number.isFinite(rawTcs) ? rawTcs : 0)) : 0;
 
   return {
     normalized: {
@@ -320,12 +322,13 @@ export function validateContactToAdd(
   }
   const dup = existing.some(
     (c) =>
-      Boolean(name) &&
-      c.name.trim().toLowerCase() === name.toLowerCase() &&
-      (!mobile || c.mobile.trim() === mobile)
+      (Boolean(name) &&
+        c.name.trim().toLowerCase() === name.toLowerCase() &&
+        (!mobile || c.mobile.trim() === mobile)) ||
+      (!name && Boolean(mobile) && c.mobile.trim() === mobile)
   );
   if (dup) {
-    hardErrors.push(`Contact "${name}" is already added.`);
+    hardErrors.push(`Contact "${name || mobile}" is already added.`);
   }
   return { hardErrors, softWarnings: [], isValid: hardErrors.length === 0 };
 }

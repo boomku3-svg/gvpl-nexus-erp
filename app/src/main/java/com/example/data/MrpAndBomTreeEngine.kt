@@ -471,7 +471,7 @@ object MrpAndBomTreeEngine {
                 GvplPurchaseCatalog.parsePurchaseLineItems(p).forEach { ln ->
                     val k = ln.itemName.trim().lowercase(Locale.US)
                     val pending = max(0.0, ln.qty - ln.receiveQty)
-                    openPoByItem[k] = (openPoByItem[k] ?: 0.0) + if (pending > 0.0) pending else ln.qty
+                    openPoByItem[k] = (openPoByItem[k] ?: 0.0) + pending
                 }
             }
 

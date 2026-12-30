@@ -7,12 +7,14 @@ import {
   canDeleteVoucher,
   canEditVoucher,
   canReopenVoucher,
+  computeMixedGstVoucherTotals,
   computeVoucherTotals,
   evaluateThreeWayMatch,
   isVoucherLocked,
   nextBankingDocNo,
   nextFactoryExpenseNo,
   nextVoucherDocNo,
+  resolveGrnBillableAcceptedQty,
   validateEInvoiceIrn,
   validateExportInvoice,
   validateFactoryExpense,
@@ -25,6 +27,7 @@ import {
   validateVoucher,
   type AccountsGstCapabilities,
 } from '../src/lib/accountsGstValidation';
+import type { SalesLineItem } from '../src/lib/salesHelpers';
 import {
   computePartyAgeingLedger,
   generateGstr1Csv,
@@ -607,4 +610,244 @@ test('Party Ageing, Tally XML balance, GSTR-1/3B, Miracle Exports/2B, and Order 
   assert.equal(costRows.length, 1);
   assert.equal(costRows[0].quotedValue, 1000 * 84);
   assert.equal(costRows[0].rmCost, 800);
+});
+
+test('Mixed-GST DC invoice calculation, cumulative partial 3-way match, and TDS amount validation', () => {
+  const mixedDc: DispatchRecord = {
+    id: 'dc_mix',
+    recordType: 'CHALLAN',
+    dispatchNo: 'DC/26-27/099',
+    dispatchDate: '2026-04-12',
+    customerName: 'Alpha Valves Pvt Ltd',
+    customerGstin: VALID_GJ_GSTIN,
+    soNo: 'SO/26-27/099',
+    prcNo: 'PRC-99',
+    productName: 'Mixed Valves',
+    itemsJson: JSON.stringify([
+      { itemCode: 'V1', itemName: 'Gasket 5%', qty: 2, price: 1000, discPercent: 10, gstPercent: 5 },
+      { itemCode: 'V2', itemName: 'Body 18%', qty: 1, price: 1000, discPercent: 0, gstPercent: 18 },
+    ]),
+    totalQty: 3,
+    status: 'DISPATCHED',
+    memberUids: [],
+    createdBy: 'u1',
+  } as DispatchRecord;
+
+  const mixedSoLocal: SalesDocRecord = {
+    id: 'so_mix_l',
+    docType: 'SALES_ORDER',
+    docNo: 'SO/26-27/099',
+    gstType: 'LOCAL',
+    itemsJson: mixedDc.itemsJson,
+  } as SalesDocRecord;
+
+  const localInv = buildInvoiceFromDispatchPlan({
+    dc: mixedDc,
+    salesDocs: [mixedSoLocal],
+    existingVouchers: [],
+    todayIso: '2026-04-12',
+    dueDateIso: '2026-05-12',
+  });
+  assert.equal(localInv.isValid, true);
+  // Line 1: 1800 @ 5% => 90 GST (45 + 45); Line 2: 1000 @ 18% => 180 GST (90 + 90); Total CGST=135, SGST=135
+  assert.equal(localInv.voucher?.subTotal, 2800);
+  assert.equal(localInv.voucher?.cgstAmount, 135);
+  assert.equal(localInv.voucher?.sgstAmount, 135);
+  assert.equal(localInv.voucher?.igstAmount, 0);
+
+  const interInv = buildInvoiceFromDispatchPlan({
+    dc: mixedDc,
+    salesDocs: [{ ...mixedSoLocal, gstType: 'INTERSTATE' }],
+    existingVouchers: [],
+    todayIso: '2026-04-12',
+    dueDateIso: '2026-05-12',
+  });
+  assert.equal(interInv.isValid, true);
+  assert.equal(interInv.voucher?.cgstAmount, 0);
+  assert.equal(interInv.voucher?.sgstAmount, 0);
+  assert.equal(interInv.voucher?.igstAmount, 270);
+
+  // Cumulative partial 3-way match against PO (10 @ 1000 + 18% = 11800) and GRN (accepted 10)
+  const po = makePo();
+  const grn = makeGrn();
+  const partialBill1 = makeVoucher({
+    id: 'pb_p1',
+    voucherType: 'PURCHASE_BILL',
+    voucherNo: 'PB/25-26/101',
+    partyName: 'Beta Castings',
+    refDocNo: 'V-101',
+    soOrPoNo: 'PO/25-26/001',
+    itemsJson: JSON.stringify([{ itemName: 'Valve Body', qty: 4, rate: 1000, gstPercent: 18 }]),
+    netAmount: 4720,
+  });
+  const m1 = evaluateThreeWayMatch({
+    bill: partialBill1,
+    purchaseDocs: [po],
+    storeTxns: [grn],
+    existingVouchers: [],
+  });
+  assert.equal(m1.isMatched, true);
+  assert.ok(m1.warnings.some((w) => /partial/i.test(w)));
+
+  const partialBill2 = makeVoucher({
+    id: 'pb_p2',
+    voucherType: 'PURCHASE_BILL',
+    voucherNo: 'PB/25-26/102',
+    partyName: 'Beta Castings',
+    refDocNo: 'V-102',
+    soOrPoNo: 'PO/25-26/001',
+    itemsJson: JSON.stringify([{ itemName: 'Valve Body', qty: 6, rate: 1000, gstPercent: 18 }]),
+    netAmount: 7080,
+  });
+  const m2 = evaluateThreeWayMatch({
+    bill: partialBill2,
+    purchaseDocs: [po],
+    storeTxns: [grn],
+    existingVouchers: [partialBill1],
+  });
+  assert.equal(m2.isMatched, true);
+
+  const overCumulative = makeVoucher({
+    id: 'pb_p3',
+    voucherType: 'PURCHASE_BILL',
+    voucherNo: 'PB/25-26/103',
+    partyName: 'Beta Castings',
+    refDocNo: 'V-103',
+    soOrPoNo: 'PO/25-26/001',
+    itemsJson: JSON.stringify([{ itemName: 'Valve Body', qty: 2, rate: 1000, gstPercent: 18 }]),
+    netAmount: 2360,
+  });
+  const m3 = evaluateThreeWayMatch({
+    bill: overCumulative,
+    purchaseDocs: [po],
+    storeTxns: [grn],
+    existingVouchers: [partialBill1, partialBill2],
+  });
+  assert.equal(m3.status, 'MISMATCH');
+
+  // TDS amount vs taxableBase * ratePercent / 100 tolerance check
+  const tdsMismatch = validateTdsTcsEntry({
+    record: {
+      id: 'tds_bad',
+      recordType: 'TDS_ENTRY',
+      docNo: 'TDS/25-26/002',
+      entryDate: '2026-04-10',
+      chequeDate: '',
+      chequeNo: '',
+      bankName: '',
+      partyName: 'Beta Castings',
+      partyPan: 'AAKCG2599R',
+      voucherRefNo: '',
+      direction: 'DEDUCTED',
+      tdsSection: '194C',
+      taxableBase: 10000,
+      ratePercent: 2,
+      amount: 350, // expected 200
+      challanNo: '',
+      clearedDate: '',
+      status: 'PENDING',
+      remark: '',
+      memberUids: [],
+      createdBy: 'u1',
+    },
+    existingRecords: [],
+  });
+  assert.equal(tdsMismatch.isValid, false);
+  assert.ok(tdsMismatch.hardErrors.some((e) => /does not match/i.test(e)));
+});
+
+test('Mixed-GST preserves per-line tax with freight/TCS/TDS and 3-way match blocks pending/rejected GRNs', () => {
+  const mixedDc: DispatchRecord = {
+    id: 'dc_mix_tcs',
+    recordType: 'DELIVERY_CHALLAN',
+    dispatchNo: 'DC/26-27/120',
+    dispatchDate: '2026-04-12',
+    customerName: 'Alpha Valves Pvt Ltd',
+    customerGstin: VALID_GJ_GSTIN,
+    soNo: 'SO/26-27/120',
+    prcNo: 'PRC-120',
+    productName: 'Mixed Valves',
+    itemsJson: JSON.stringify([
+      { itemCode: 'RM1', itemName: 'Gasket 5%', qty: 1, price: 1000, discPercent: 0, gstPercent: 5 },
+      { itemCode: 'FG1', itemName: 'Valve 18%', qty: 1, price: 2000, discPercent: 0, gstPercent: 18 },
+    ]),
+    totalQty: 2,
+    status: 'DISPATCHED',
+    memberUids: [],
+    createdBy: 'u1',
+  } as DispatchRecord;
+
+  const localSo = {
+    id: 'so_mix_120',
+    docType: 'SALES_ORDER',
+    docNo: 'SO/26-27/120',
+    gstType: 'LOCAL',
+    itemsJson: mixedDc.itemsJson,
+  } as SalesDocRecord;
+
+  const plan = buildInvoiceFromDispatchPlan({
+    dc: mixedDc,
+    salesDocs: [localSo],
+    existingVouchers: [],
+    todayIso: '2026-04-12',
+    dueDateIso: '2026-05-12',
+    tcsPercent: 0.1,
+    tdsPercent: 1.0,
+  });
+  assert.equal(plan.isValid, true);
+  assert.equal(plan.voucher?.subTotal, 3000);
+  assert.equal(plan.voucher?.cgstAmount, 205);
+  assert.equal(plan.voucher?.sgstAmount, 205);
+  assert.equal(plan.voucher?.tdsAmount, 30);
+  assert.equal(plan.voucher?.tcsAmount, 3.41);
+
+  const direct = computeMixedGstVoucherTotals({
+    lines: [
+      { qty: 1, price: 1000, discPercent: 0, gstPercent: 5 } as SalesLineItem,
+      { qty: 1, price: 2000, discPercent: 0, gstPercent: 18 } as SalesLineItem,
+    ],
+    gstType: 'CGST_SGST',
+    freightAmount: 100,
+    packingAmount: 50,
+    freightPackingGstPercent: 18,
+    applyRoundOff: false,
+  });
+  assert.equal(direct.taxableTotal, 3150);
+  assert.equal(direct.cgstAmount, 218.5);
+  assert.equal(direct.sgstAmount, 218.5);
+
+  const po = makePo({ docNo: 'PO/26-27/010', orderQty: 10 });
+  const pendingGrn = makeGrn({
+    id: 'grn_pend',
+    docNo: 'GRN/26-27/010',
+    poNo: 'PO/26-27/010',
+    acceptedQty: 0,
+    status: 'PENDING_INSPECTION',
+  });
+  const rejectedGrn = makeGrn({
+    id: 'grn_rej',
+    docNo: 'GRN/26-27/011',
+    poNo: 'PO/26-27/010',
+    acceptedQty: 10,
+    status: 'REJECTED',
+  });
+  const bill = makeVoucher({
+    id: 'pb_block',
+    voucherType: 'PURCHASE_BILL',
+    voucherNo: 'PB/26-27/010',
+    partyName: 'Beta Castings',
+    refDocNo: 'INV-B1',
+    soOrPoNo: 'PO/26-27/010',
+    itemsJson: JSON.stringify([{ itemName: 'Valve Body', qty: 5, rate: 1000 }]),
+    netAmount: 5900,
+  });
+
+  assert.equal(resolveGrnBillableAcceptedQty(pendingGrn), 0);
+  assert.equal(resolveGrnBillableAcceptedQty(rejectedGrn), 0);
+  const pendingMatch = evaluateThreeWayMatch({ bill, purchaseDocs: [po], storeTxns: [pendingGrn], existingVouchers: [] });
+  assert.equal(pendingMatch.status, 'MISMATCH');
+  assert.equal(pendingMatch.isMatched, false);
+  const rejectedMatch = evaluateThreeWayMatch({ bill, purchaseDocs: [po], storeTxns: [rejectedGrn], existingVouchers: [] });
+  assert.equal(rejectedMatch.status, 'NO_GRN');
+  assert.equal(rejectedMatch.isMatched, false);
 });

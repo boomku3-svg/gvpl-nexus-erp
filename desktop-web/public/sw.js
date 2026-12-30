@@ -1,17 +1,23 @@
-// Network-first service worker with runtime caching for offline PWA boot on Windows, macOS, and Linux
-const CACHE_NAME = 'gvpl-nexus-erp-v2.11.1';
+// Network-first service worker with runtime caching and draft-safe update activation
+const CACHE_NAME = 'gvpl-nexus-erp-v3.0.0';
 
 self.addEventListener('install', () => {
-  self.skipWaiting();
+  // Wait in "installed" state until the active tab confirms no unsaved drafts exist
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {

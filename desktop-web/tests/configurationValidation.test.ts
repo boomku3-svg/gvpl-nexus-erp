@@ -239,3 +239,35 @@ test('deterministicConfigDocId matches canonical Android/PC format', () => {
   assert.equal(deterministicConfigDocId('CURRENCY', 'USD', 'US Dollar'), 'cfg_currency_usd');
   assert.equal(deterministicConfigDocId('HSN', '8481.80', 'Valves'), 'cfg_hsn_8481_80');
 });
+
+test('EXPENSE percentage rejects values above 100 and CompanyInfo warns on GSTIN-PAN mismatch', () => {
+  const overPct = validateAndNormalizeConfigMaster(
+    makeMaster({
+      masterType: 'EXPENSE',
+      name: 'Handling Fee',
+      entryType: 'Sales',
+      calcType: 'Percentage',
+      ledgerName: 'Handling Charges',
+      numericA: 1,
+      numericB: 120,
+    }),
+    null,
+    []
+  );
+  assert.equal(overPct.isValid, false);
+  assert.ok(overPct.hardErrors.some((e) => /between 0 and 100/i.test(e)));
+
+  const mismatchCompany = validateCompanyInfo({
+    ...DEFAULT_COMPANY_INFO,
+    companyName: 'Ghanshyam Valves Pvt Ltd',
+    contactPerson: 'Sureshbhai',
+    email: 'sales@gevalves.in',
+    city: 'Ahmedabad',
+    pincode: '382430',
+    address: 'Plot 12 GIDC Kathwada',
+    gstin: '24AAKCG2599R1ZN',
+    panNo: 'BBBBB1234Z',
+  });
+  assert.equal(mismatchCompany.isValid, true);
+  assert.ok(mismatchCompany.softWarnings.some((w) => /PAN/i.test(w)));
+});

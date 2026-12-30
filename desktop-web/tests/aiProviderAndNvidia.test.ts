@@ -219,3 +219,18 @@ test('OpenRouter headers, isolated slot, and chat_template_kwargs gating behave 
   assert.equal(sanitized.nvidia.apiKey, 'nvapi-kept-secret-12345678');
   assert.equal(sanitized.openRouter.apiKey, 'sk-or-v1-separate-87654321');
 });
+
+test('SSE parser supports reasoning fallback key and error classifier labels active provider accurately', () => {
+  const acc = createNvidiaSseAccumulator();
+  acc.pushTextChunk('data: {"choices":[{"delta":{"reasoning":"OpenRouter step 1."}}]}\n');
+  acc.pushTextChunk('data: {"choices":[{"delta":{"content":"Done"}}]}\n');
+  acc.pushTextChunk('data: [DONE]\n');
+  const res = acc.flush();
+  assert.equal(res.reasoning, 'OpenRouter step 1.');
+  assert.equal(res.content, 'Done');
+
+  const or401 = classifyNvidiaHttpError(401, '', OPENROUTER_DEFAULT_MODEL, OPENROUTER_DEFAULT_BASE_URL);
+  assert.match(or401.message, /OpenRouter API key/i);
+  const nv429 = classifyNvidiaHttpError(429, '', DEFAULT_NVIDIA_MODEL_ID, NVIDIA_DEFAULT_BASE_URL);
+  assert.match(nv429.message, /NVIDIA quota/i);
+});

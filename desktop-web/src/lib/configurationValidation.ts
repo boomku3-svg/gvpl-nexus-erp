@@ -1,4 +1,5 @@
 import type { CompanyInfo, ConfigMasterRecord } from '../types/erp';
+import { verifyGstinChecksum } from './accountValidation';
 
 export interface CompanyInfoValidationResult {
   hardErrors: string[];
@@ -127,11 +128,21 @@ export function validateCompanyInfo(
   if (!PINCODE_REGEX.test(pincode)) hardErrors.push('Company Pincode must be 4–10 digits.');
   if (address.length < 4) hardErrors.push('Company Address must be at least 4 characters.');
 
-  if (gstin && !isValidGstin(gstin)) {
-    hardErrors.push('Invalid Company GSTIN format (expected 15-character Indian GSTIN, e.g., 24AABCG1234F1Z5).');
+  if (gstin) {
+    if (!isValidGstin(gstin)) {
+      hardErrors.push('Invalid Company GSTIN format (expected 15-character Indian GSTIN, e.g., 24AABCG1234F1Z5).');
+    } else if (!verifyGstinChecksum(gstin)) {
+      softWarnings.push('Company GSTIN check digit mismatch — please double-check the 15th character.');
+    }
   }
   if (panNo && !isValidPan(panNo)) {
     hardErrors.push('Invalid PAN format (expected 10 characters, e.g., AABCG1234F).');
+  }
+  if (gstin.length === 15 && isValidGstin(gstin) && panNo.length === 10 && isValidPan(panNo)) {
+    const embeddedPan = gstin.slice(2, 12);
+    if (embeddedPan !== panNo) {
+      softWarnings.push(`Company PAN (${panNo}) differs from GSTIN-embedded PAN (${embeddedPan}).`);
+    }
   }
   if (ifscCode && !isValidIfsc(ifscCode)) {
     hardErrors.push('Invalid IFSC format (expected 11 characters, e.g., HDFC0001234).');
@@ -293,7 +304,9 @@ export function validateAndNormalizeConfigMaster(
       if (!amountEffect) amountEffect = flagB ? 'Add' : 'Deduct';
       flagB = amountEffect.toLowerCase() === 'add';
       if (numericA < 0) hardErrors.push('Sequence cannot be negative.');
-      if (numericB < 0 || (numericB > 100 && calcType.toLowerCase() === 'percentage')) {
+      if (numericB < 0) {
+        hardErrors.push('Default amount/percentage cannot be negative.');
+      } else if (calcType.toLowerCase() === 'percentage' && numericB > 100) {
         hardErrors.push('Default percentage must be between 0 and 100.');
       }
       break;

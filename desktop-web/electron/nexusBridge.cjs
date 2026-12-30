@@ -109,7 +109,9 @@ function scrubSecrets(text, secrets = []) {
       out = out.split(s.trim()).join('[REDACTED_SECRET]');
     }
   }
-  return out.replace(/(ghp_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|nvapi-[A-Za-z0-9_-]{10,}|sk-or-v1-[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{15,})/g, '[REDACTED_TOKEN]');
+  return out
+    .replace(/(ghp_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|nvapi-[A-Za-z0-9_-]{10,}|sk-or-v1-[A-Za-z0-9_-]{10,}|sk-or-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{15,})/g, '[REDACTED_TOKEN]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._\-]{12,}/gi, '$1[REDACTED_TOKEN]');
 }
 
 const SAFE_CHILD_ENV_KEYS = [

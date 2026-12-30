@@ -3197,17 +3197,20 @@ class ErpRepository(
                 "banking_compliance_records", "ibr_mtcs", "ibr_logs", "ibr_moves", "ibr_orders"
             )
             val root = org.json.JSONObject()
+            root.put("app", "GVPL Nexus ERP")
             root.put("schemaVersion", "GVPL_NEXUS_BACKUP_V4")
             root.put("workspaceId", ErpConstants.WORKSPACE_ID)
-            root.put("exportedAt", java.text.SimpleDateFormat("dd-MM-yyyy HH:mm:ss", java.util.Locale.US).format(java.util.Date()))
+            root.put("exportedAt", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).format(java.util.Date()))
             val colsObj = org.json.JSONObject()
+            var totalDocuments = 0
             for (col in collections) {
-                val snap = workspaceRef.collection(col).get().await()
-                val arr = org.json.JSONArray()
+                val snap = CloudStorageManager.retryWithBackoff(maxAttempts = 2) {
+                    workspaceRef.collection(col).get().await()
+                }
+                val colMap = org.json.JSONObject()
                 snap.documents.forEach { d ->
                     val data = d.data ?: return@forEach
                     val clean = org.json.JSONObject()
-                    clean.put("_id", d.id)
                     data.forEach { (k, v) ->
                         if (k != "createdAt" && k != "updatedAt" && v != null) {
                             when (v) {
@@ -3217,10 +3220,12 @@ class ErpRepository(
                             }
                         }
                     }
-                    arr.put(clean)
+                    colMap.put(d.id, clean)
+                    totalDocuments += 1
                 }
-                colsObj.put(col, arr)
+                colsObj.put(col, colMap)
             }
+            root.put("totalDocuments", totalDocuments)
             root.put("collections", colsObj)
             Result.success(root.toString(2))
         } catch (e: CancellationException) {
@@ -3254,51 +3259,27 @@ class ErpRepository(
             while (keys.hasNext()) {
                 val colName = keys.next()
                 if (colName !in allowedCols) continue
-                val arr = colsObj.optJSONArray(colName) ?: continue
-                val docsToWrite = mutableListOf<Pair<String, Map<String, Any>>>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val docId = obj.optString("_id").ifBlank { "${colName}_rst_${System.currentTimeMillis()}_$i" }
-                    val map = mutableMapOf<String, Any>()
-                    val fKeys = obj.keys()
-                    while (fKeys.hasNext()) {
-                        val fk = fKeys.next()
-                        if (fk == "_id" || fk == "createdAt" || fk == "updatedAt" || fk == "createdBy" || fk == "memberUids") continue
-                        val fv = obj.opt(fk)
-                        if (fv != null && fv != org.json.JSONObject.NULL) {
-                            when (fv) {
-                                is org.json.JSONArray -> {
-                                    val list = mutableListOf<Any>()
-                                    for (j in 0 until fv.length()) {
-                                        fv.opt(j)?.let { list.add(it) }
-                                    }
-                                    map[fk] = list
-                                }
-                                is org.json.JSONObject -> {
-                                    val sub = mutableMapOf<String, Any>()
-                                    val sks = fv.keys()
-                                    while (sks.hasNext()) {
-                                        val sk = sks.next()
-                                        fv.opt(sk)?.let { if (it != org.json.JSONObject.NULL) sub[sk] = it }
-                                    }
-                                    map[fk] = sub
-                                }
-                                else -> map[fk] = fv
-                            }
-                        }
-                    }
+                val rawCol = colsObj.opt(colName)
+                val entries = CloudStorageManager.extractRestoreEntries(colName, rawCol)
+                if (entries.isEmpty()) continue
+                val docsToWrite = entries.map { (docId, rawMap) ->
+                    val map = rawMap.toMutableMap()
+                    map.remove("createdAt")
+                    map.remove("updatedAt")
                     map["memberUids"] = members
                     map["createdBy"] = uid
                     map["createdAt"] = FieldValue.serverTimestamp()
                     map["updatedAt"] = FieldValue.serverTimestamp()
-                    docsToWrite.add(docId to map)
+                    docId to map
                 }
                 docsToWrite.chunked(300).forEach { chunk ->
-                    val batch = db.batch()
-                    chunk.forEach { (id, payload) ->
-                        batch.set(workspaceRef.collection(colName).document(id), payload)
+                    CloudStorageManager.retryWithBackoff {
+                        val batch = db.batch()
+                        chunk.forEach { (id, payload) ->
+                            batch.set(workspaceRef.collection(colName).document(id), payload, SetOptions.merge())
+                        }
+                        batch.commit().await()
                     }
-                    batch.commit().await()
                     restoredCount += chunk.size
                 }
             }

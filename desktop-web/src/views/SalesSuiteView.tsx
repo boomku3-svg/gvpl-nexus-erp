@@ -88,9 +88,7 @@ import {
 import { resolvePartyTaxDefaults } from '../lib/erpValidation';
 import {
   buildInvoiceFromDispatchPlan,
-  computeVoucherTotals,
   normalizeIsoDate,
-  round2,
 } from '../lib/accountsGstValidation';
 import { evaluateSalesOrderCompletionUpdates } from '../lib/itemCountersSync';
 import {
@@ -1436,6 +1434,7 @@ export const SalesSuiteView: React.FC = () => {
       Number(itemRec?.gstPercent || 0) > 0 ? Number(itemRec!.gstPercent) : hsnGst > 0 ? hsnGst : 18;
     const today = todayIsoDate();
     const dueIso = normalizeIsoDate(addDaysDmy(today, Math.max(7, Number(party?.creditDays || 30))));
+    const partyTax = resolvePartyTaxDefaults(party);
     const plan = buildInvoiceFromDispatchPlan({
       dc: { ...dc, customerGstin: custGstin },
       salesDocs: allSalesDocs,
@@ -1444,34 +1443,14 @@ export const SalesSuiteView: React.FC = () => {
       dueDateIso: dueIso,
       gstType: isInter ? 'IGST' : 'CGST_SGST',
       defaultGstPercent: effectiveGst,
+      tcsPercent: partyTax.tcsApplicable ? partyTax.tcsPercent : 0,
+      tdsPercent: partyTax.tdsApplicable ? partyTax.tdsPercent : 0,
     });
     if (!plan.isValid || !plan.voucher) {
       notify(plan.hardErrors[0] || `Cannot create invoice from ${dc.dispatchNo}.`, 'error');
       return;
     }
-    const partyTax = resolvePartyTaxDefaults(party);
-    const tdsAmt = partyTax.tdsApplicable ? round2((plan.voucher.subTotal * partyTax.tdsPercent) / 100) : 0;
-    const totals = computeVoucherTotals({
-      subTotal: plan.voucher.subTotal,
-      freightAmount: plan.voucher.freightAmount,
-      packingAmount: plan.voucher.packingAmount,
-      gstType: plan.voucher.gstType,
-      gstPercent: effectiveGst,
-      tcsPercent: partyTax.tcsApplicable ? partyTax.tcsPercent : 0,
-      tdsAmount: tdsAmt,
-      applyRoundOff: true,
-    });
-    const finalVoucher = {
-      ...plan.voucher,
-      cgstAmount: totals.cgstAmount,
-      sgstAmount: totals.sgstAmount,
-      igstAmount: totals.igstAmount,
-      tcsAmount: totals.tcsAmount,
-      tdsAmount: totals.tdsAmount,
-      roundOffAmount: totals.roundOffAmount,
-      netAmount: totals.netAmount,
-      balanceAmount: totals.netAmount,
-    };
+    const finalVoucher = plan.voucher;
     const savedId = await saveRecord(
       FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
       null,

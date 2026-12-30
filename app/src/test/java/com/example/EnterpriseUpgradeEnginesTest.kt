@@ -7,9 +7,11 @@ import com.example.data.InvoiceGovernanceMeta
 import com.example.data.ItemPolicyMeta
 import com.example.data.ItemRecord
 import com.example.data.MrpAndBomTreeEngine
+import com.example.data.MrpDemandLine
 import com.example.data.OutsourceChallanRecord
 import com.example.data.OutsourceScoMeta
 import com.example.data.ProcessLogEnterpriseMeta
+import com.example.data.PurchaseDocRecord
 import com.example.data.SalesDocRecord
 import com.example.data.SalesGovernanceMeta
 import com.example.data.SerialSf7AndTraceEngine
@@ -217,5 +219,50 @@ class EnterpriseUpgradeEnginesTest {
         )
         assertEquals("SERIAL", dossier.matchedType)
         assertTrue(dossier.fgAndDispatchSection.serials.isNotEmpty())
+    }
+
+    @Test
+    fun backwardMrpDoesNotDoubleCountFullyReceivedApprovedPoAsOpenPo() {
+        val items = listOf(
+            ItemRecord(id = "fg1", itemType = "FINISHED_GOOD", itemCode = "FG-1", itemName = "Test Gate Valve", uom = "NOS", price = 500.0)
+        )
+        val receivedPo = PurchaseDocRecord(
+            id = "po_done",
+            docType = "PO",
+            docNo = "PO/26-27/099",
+            itemName = "Test Gate Valve",
+            orderQty = 10.0,
+            receiveQty = 10.0,
+            pendingQty = 0.0,
+            status = "APPROVED",
+            lineItemsText = """[{"id":"ln1","itemName":"Test Gate Valve","qty":10,"receiveQty":10,"rate":500}]"""
+        )
+        val demand = listOf(
+            MrpDemandLine(
+                soId = "so1",
+                soNo = "SO/26-27/099",
+                soDate = "01-04-2026",
+                customerName = "Alpha Valves",
+                deliveryDate = "30-04-2026",
+                isIbrOrder = false,
+                itemName = "Test Gate Valve",
+                qty = 5.0,
+                selected = true
+            )
+        )
+        val run = MrpAndBomTreeEngine.executeBackwardMrpRun(
+            mrpNo = "MRP/26-27/NO-DBL",
+            unitName = "GVPL Unit 1",
+            runDate = "01-04-2026",
+            cutOffDate = "30-04-2026",
+            demandLines = demand,
+            items = items,
+            bomDefinitions = emptyList(),
+            purchaseDocs = listOf(receivedPo),
+            storeTxns = emptyList()
+        )
+        val rootLine = run.plannedLines.first()
+        assertEquals(0.0, rootLine.openPoQty, 0.001)
+        assertEquals(5.0, rootLine.netShortageQty, 0.001)
     }
 }

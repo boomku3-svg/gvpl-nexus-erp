@@ -25,6 +25,7 @@ import {
   unsealBrowserSecret,
   unsealBrowserSecretAsync,
 } from '../src/lib/webSecretVault';
+import { scrubObservabilityText } from '../src/lib/observability';
 
 function makeMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -174,4 +175,21 @@ test('webSecretVault AES-GCM-256 seals, unseals, rejects tampering, and keeps le
   assert.equal(await loadWebVaultSecretAsync('test_slot', store), secret);
   await saveWebVaultSecretAsync('test_slot', '', store);
   assert.equal(store.getItem('test_slot'), null);
+});
+
+test('scrubObservabilityText redacts OpenRouter, NVIDIA, Gemini, GitHub keys and Bearer tokens', () => {
+  const dirty = [
+    'key=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123456',
+    'nv=nvapi-1234567890abcdef123456',
+    'or=sk-or-v1-1234567890abcdef',
+    'gh=ghp_1234567890abcdefghij',
+    'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
+  ].join(' | ');
+  const cleaned = scrubObservabilityText(dirty);
+  assert.equal(cleaned.includes('AIzaSy'), false);
+  assert.equal(cleaned.includes('nvapi-'), false);
+  assert.equal(cleaned.includes('sk-or-v1-'), false);
+  assert.equal(cleaned.includes('ghp_'), false);
+  assert.equal(cleaned.includes('eyJhbGci'), false);
+  assert.ok(cleaned.includes('[REDACTED]'));
 });

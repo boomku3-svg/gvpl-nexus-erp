@@ -1,4 +1,5 @@
 import {
+  NVIDIA_DEFAULT_BASE_URL,
   OPENROUTER_REFERER_HEADER,
   OPENROUTER_TITLE_HEADER,
   isElectronDesktopBridgeAvailable,
@@ -122,8 +123,8 @@ export function parseNvidiaSseStreamLine(rawLine: string): ParsedSseEvent | null
   try {
     const chunk = JSON.parse(payload) as {
       choices?: Array<{
-        delta?: { content?: unknown; reasoning_content?: unknown };
-        message?: { content?: unknown; reasoning_content?: unknown };
+        delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown };
+        message?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown };
       }>;
     };
     if (!chunk || !Array.isArray(chunk.choices) || chunk.choices.length === 0) {
@@ -133,7 +134,9 @@ export function parseNvidiaSseStreamLine(rawLine: string): ParsedSseEvent | null
     const delta = first?.delta || first?.message;
     if (!delta) return null;
     const contentDelta = typeof delta.content === 'string' ? delta.content : '';
-    const reasoningDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '';
+    const reasoningContent = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '';
+    const reasoningFallback = typeof delta.reasoning === 'string' ? delta.reasoning : '';
+    const reasoningDelta = reasoningContent || reasoningFallback;
     if (!contentDelta && !reasoningDelta) return null;
     return { done: false, contentDelta, reasoningDelta };
   } catch {
@@ -200,7 +203,20 @@ export function createNvidiaSseAccumulator(callbacks?: {
   };
 }
 
-export function classifyNvidiaHttpError(status: number, bodyText: string, modelId?: string): NvidiaApiError {
+function resolveProviderLabel(baseUrl?: string): string {
+  const target = (baseUrl || NVIDIA_DEFAULT_BASE_URL).trim();
+  if (isOpenRouterEndpoint(target)) return 'OpenRouter';
+  if (isNvidiaEndpoint(target)) return 'NVIDIA';
+  return 'AI Endpoint';
+}
+
+export function classifyNvidiaHttpError(
+  status: number,
+  bodyText: string,
+  modelId?: string,
+  baseUrl: string = NVIDIA_DEFAULT_BASE_URL
+): NvidiaApiError {
+  const providerLabel = resolveProviderLabel(baseUrl);
   let detail = '';
   try {
     const parsed = JSON.parse(bodyText) as { error?: { message?: string } | string; detail?: string; message?: string };
@@ -214,7 +230,7 @@ export function classifyNvidiaHttpError(status: number, bodyText: string, modelI
   const suffix = detail ? ` (${detail.slice(0, 160)})` : '';
   switch (status) {
     case 401:
-      return new NvidiaApiError(`401 Invalid Key — check your NVIDIA API key in AI Provider Settings.${suffix}`, 'INVALID_KEY_401', 401);
+      return new NvidiaApiError(`401 Invalid Key — check your ${providerLabel} API key in AI Provider Settings.${suffix}`, 'INVALID_KEY_401', 401);
     case 403:
       return new NvidiaApiError(`403 Forbidden — your API key does not have access to this endpoint or model.${suffix}`, 'FORBIDDEN_403', 403);
     case 404:
@@ -224,31 +240,36 @@ export function classifyNvidiaHttpError(status: number, bodyText: string, modelI
         404
       );
     case 429:
-      return new NvidiaApiError(`429 Rate Limit — NVIDIA quota or requests-per-minute exceeded. Retry shortly.${suffix}`, 'RATE_LIMIT_429', 429);
+      return new NvidiaApiError(`429 Rate Limit — ${providerLabel} quota or requests-per-minute exceeded. Retry shortly.${suffix}`, 'RATE_LIMIT_429', 429);
     case 400:
     case 415:
     case 422:
       return new NvidiaApiError(`${status} Bad Request — check model ID, parameters, or image attachment support.${suffix}`, 'BAD_REQUEST_400', status);
     default:
       if (status >= 500) {
-        return new NvidiaApiError(`${status} NVIDIA Server Error — endpoint temporarily unavailable.${suffix}`, 'SERVER_ERROR', status);
+        return new NvidiaApiError(`${status} ${providerLabel} Server Error — endpoint temporarily unavailable.${suffix}`, 'SERVER_ERROR', status);
       }
-      return new NvidiaApiError(`HTTP ${status} error from NVIDIA endpoint.${suffix}`, 'UNKNOWN', status);
+      return new NvidiaApiError(`HTTP ${status} error from ${providerLabel} endpoint.${suffix}`, 'UNKNOWN', status);
   }
 }
 
-export function classifyNvidiaNetworkError(err: unknown, usedProxy: boolean): NvidiaApiError {
+export function classifyNvidiaNetworkError(
+  err: unknown,
+  usedProxy: boolean,
+  baseUrl: string = NVIDIA_DEFAULT_BASE_URL
+): NvidiaApiError {
   if (err instanceof NvidiaApiError) return err;
   if (err instanceof DOMException && err.name === 'AbortError') {
     return new NvidiaApiError('Request stopped by user.', 'ABORTED', 0);
   }
+  const providerLabel = resolveProviderLabel(baseUrl);
   const msg = err instanceof Error ? err.message : String(err || 'Network error');
   const lower = msg.toLowerCase();
   if (lower.includes('aborted') || lower.includes('abort')) {
     return new NvidiaApiError('Request stopped by user.', 'ABORTED', 0);
   }
   if (lower.includes('timeout') || lower.includes('timed out')) {
-    return new NvidiaApiError('Request timed out waiting for NVIDIA API.', 'TIMEOUT', 0);
+    return new NvidiaApiError(`Request timed out waiting for ${providerLabel} API.`, 'TIMEOUT', 0);
   }
   if (lower.includes('cors') || lower.includes('failed to fetch') || lower.includes('networkerror when attempting')) {
     const hint = usedProxy
@@ -333,9 +354,9 @@ export async function streamNvidiaChatCompletion(params: {
             settled = true;
             cleanupAbort();
             if (err.status && err.status >= 400) {
-              reject(classifyNvidiaHttpError(err.status, err.body || err.message, modelUsed));
+              reject(classifyNvidiaHttpError(err.status, err.body || err.message, modelUsed, params.config.baseUrl));
             } else {
-              reject(classifyNvidiaNetworkError(new Error(err.message), false));
+              reject(classifyNvidiaNetworkError(new Error(err.message), false, params.config.baseUrl));
             }
           },
           onDone: () => {
@@ -386,7 +407,7 @@ export async function streamNvidiaChatCompletion(params: {
     });
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
-      throw classifyNvidiaHttpError(res.status, errBody, modelUsed);
+      throw classifyNvidiaHttpError(res.status, errBody, modelUsed, params.config.baseUrl);
     }
 
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -394,11 +415,13 @@ export async function streamNvidiaChatCompletion(params: {
       const jsonText = await res.text();
       try {
         const obj = JSON.parse(jsonText) as {
-          choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
+          choices?: Array<{ message?: { content?: string; reasoning_content?: string; reasoning?: string } }>;
         };
         const msg = obj.choices?.[0]?.message;
         const c = typeof msg?.content === 'string' ? msg.content : '';
-        const r = typeof msg?.reasoning_content === 'string' ? msg.reasoning_content : '';
+        const rc = typeof msg?.reasoning_content === 'string' ? msg.reasoning_content : '';
+        const rf = typeof msg?.reasoning === 'string' ? msg.reasoning : '';
+        const r = rc || rf;
         if (r) params.onReasoningDelta?.(r, r);
         if (c) params.onContentDelta?.(c, c);
         return { content: c, reasoning: r, modelUsed };
@@ -424,9 +447,13 @@ export async function streamNvidiaChatCompletion(params: {
     return { content: final.content, reasoning: final.reasoning, modelUsed };
   } catch (err) {
     if (timedOut) {
-      throw new NvidiaApiError('Request timed out waiting for NVIDIA API.', 'TIMEOUT', 0);
+      throw new NvidiaApiError(
+        `Request timed out waiting for ${resolveProviderLabel(params.config.baseUrl)} API.`,
+        'TIMEOUT',
+        0
+      );
     }
-    throw classifyNvidiaNetworkError(err, usedProxy);
+    throw classifyNvidiaNetworkError(err, usedProxy, params.config.baseUrl);
   } finally {
     window.clearTimeout(timer);
     if (params.signal) {
@@ -472,9 +499,9 @@ export async function testNvidiaConnection(config: NvidiaProviderConfig): Promis
             },
             onError: (err) => {
               if (err.status && err.status >= 400) {
-                reject(classifyNvidiaHttpError(err.status, err.body || err.message, modelUsed));
+                reject(classifyNvidiaHttpError(err.status, err.body || err.message, modelUsed, config.baseUrl));
               } else {
-                reject(classifyNvidiaNetworkError(new Error(err.message), false));
+                reject(classifyNvidiaNetworkError(new Error(err.message), false, config.baseUrl));
               }
             },
             onDone: () => resolve(acc),
@@ -493,7 +520,7 @@ export async function testNvidiaConnection(config: NvidiaProviderConfig): Promis
         });
         if (!res.ok) {
           const errBody = await res.text().catch(() => '');
-          throw classifyNvidiaHttpError(res.status, errBody, modelUsed);
+          throw classifyNvidiaHttpError(res.status, errBody, modelUsed, config.baseUrl);
         }
         rawText = await res.text();
       } finally {
@@ -505,10 +532,10 @@ export async function testNvidiaConnection(config: NvidiaProviderConfig): Promis
     let preview = '';
     try {
       const parsed = JSON.parse(rawText) as {
-        choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
+        choices?: Array<{ message?: { content?: string; reasoning_content?: string; reasoning?: string } }>;
       };
       const m = parsed.choices?.[0]?.message;
-      preview = (m?.content || m?.reasoning_content || '').trim().slice(0, 60);
+      preview = (m?.content || m?.reasoning_content || m?.reasoning || '').trim().slice(0, 60);
     } catch {
       preview = 'OK';
     }
@@ -521,7 +548,7 @@ export async function testNvidiaConnection(config: NvidiaProviderConfig): Promis
     };
   } catch (err) {
     const latencyMs = Math.max(0, Math.round(performance.now() - start));
-    const classified = classifyNvidiaNetworkError(err, usedProxy);
+    const classified = classifyNvidiaNetworkError(err, usedProxy, config.baseUrl);
     return {
       ok: false,
       message: classified.message,

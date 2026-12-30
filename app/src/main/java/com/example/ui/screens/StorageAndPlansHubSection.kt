@@ -197,9 +197,18 @@ fun StorageAndPlansHubSection(
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(RoundedCornerShape(4.dp)),
-                color = if (usageReport.usagePercent > 80f) t.dangerInk else t.accentPrimary,
+                color = if (usageReport.usagePercent > 80f || usageReport.hasPartialFailures) t.dangerInk else t.accentPrimary,
                 trackColor = t.headerSurface
             )
+
+            if (usageReport.hasPartialFailures) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Warning: ${usageReport.failedCollections.size} collection(s) failed during usage scan (${CloudStorageManager.summarizeFailures(usageReport.failedCollections)}).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.warningInk
+                )
+            }
 
             if (usageReport.stats.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
@@ -369,6 +378,24 @@ fun StorageAndPlansHubSection(
                             }
                         )
                     }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.connectGoogleDrive(
+                                context = context,
+                                launchResolution = { req -> driveResolutionLauncher.launch(req) },
+                                forceAccountPicker = true
+                            )
+                        },
+                        enabled = !driveState.connecting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("storage_switch_drive_account_btn"),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text("Switch Drive Account")
+                    }
                 } else {
                     Text(
                         text = "Company 5 TB Drive Relay is not configured yet. Ask your Workspace Admin to set up the Central Relay so all staff can upload without Google OAuth errors.",
@@ -476,6 +503,24 @@ fun StorageAndPlansHubSection(
                         }
                     }
                     if (!relayActive) {
+                        if (session.isAdmin) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.connectGoogleDrive(
+                                        context = context,
+                                        launchResolution = { req -> driveResolutionLauncher.launch(req) },
+                                        forceAccountPicker = true
+                                    )
+                                },
+                                enabled = !driveState.connecting,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("storage_switch_connected_drive_btn"),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text("Switch Account")
+                            }
+                        }
                         OutlinedButton(
                             onClick = { viewModel.disconnectGoogleDrive(context) },
                             modifier = Modifier
@@ -846,18 +891,19 @@ fun StorageAndPlansHubSection(
                 }
             }
 
-            if (transferProgress.running || transferProgress.lastSummary.isNotBlank() || transferProgress.errorMessage != null) {
+            if (transferProgress.running || transferProgress.lastSummary.isNotBlank() || transferProgress.errorMessage != null || transferProgress.failedCollections.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
+                val hasFailures = transferProgress.errorMessage != null || transferProgress.failedCollections.isNotEmpty()
                 Surface(
                     color = t.headerSurface,
                     shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(1.dp, if (transferProgress.errorMessage != null) t.dangerInk else t.accentPrimary)
+                    border = BorderStroke(1.dp, if (hasFailures) t.dangerInk else t.accentPrimary)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
                         Text(
                             text = transferProgress.errorMessage ?: transferProgress.phase.ifBlank { transferProgress.lastSummary },
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (transferProgress.errorMessage != null) t.dangerInk else t.textPrimary
+                            color = if (hasFailures) t.dangerInk else t.textPrimary
                         )
                         if (transferProgress.running) {
                             Spacer(Modifier.height(6.dp))
@@ -879,8 +925,47 @@ fun StorageAndPlansHubSection(
                             Text(
                                 text = transferProgress.lastSummary,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = t.successInk
+                                color = if (hasFailures) t.warningInk else t.successInk
                             )
+                        }
+                        if (transferProgress.failedCollections.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Per-Collection Failure Breakdown (${transferProgress.failedCollections.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = t.dangerInk
+                            )
+                            transferProgress.failedCollections.entries.take(6).forEach { (colKey, errMsg) ->
+                                Text(
+                                    text = "$colKey: $errMsg",
+                                    style = MonoCodeStyle,
+                                    color = t.textSecondary
+                                )
+                            }
+                            if (transferProgress.failedCollections.size > 6) {
+                                Text(
+                                    text = "...and ${transferProgress.failedCollections.size - 6} more failed collection(s)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.textSecondary
+                                )
+                            }
+                        }
+                        if (!transferProgress.running && hasFailures && session.isAdmin && currentCustomConfig.isComplete()) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.transferDataToCustomStorage(context, currentCustomConfig) { summary ->
+                                        onUpdateSettings { it.copy(lastTransferSummary = summary) }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("storage_retry_transfer_btn"),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text("Retry Transfer")
+                            }
                         }
                     }
                 }

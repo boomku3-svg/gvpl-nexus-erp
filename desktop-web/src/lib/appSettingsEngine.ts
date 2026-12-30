@@ -172,6 +172,14 @@ export const ALLOWED_BACKUP_COLLECTIONS: ReadonlySet<string> = new Set([
   'ai_learning_memory', 'ai_config',
 ]);
 
+export const OPTIONAL_BACKUP_COLLECTIONS: ReadonlySet<string> = new Set([
+  'system_counters', 'erp_rollups',
+]);
+
+function isRecognizedBackupCollection(colName: string): boolean {
+  return ALLOWED_BACKUP_COLLECTIONS.has(colName) || OPTIONAL_BACKUP_COLLECTIONS.has(colName);
+}
+
 export const QUIET_HOUR_PRESETS = [
   '00:00', '01:00', '05:00', '06:00', '07:00', '08:00',
   '19:00', '20:00', '21:00', '22:00', '23:00', '23:30',
@@ -540,17 +548,23 @@ export function parseBackupPreview(rawJson: string): BackupPreview {
   let totalDocuments = 0;
 
   for (const [colName, val] of Object.entries(colsRaw as Record<string, unknown>)) {
-    if (!Array.isArray(val)) {
-      warnings.push(`Collection '${colName}' is not a list and will be skipped.`);
+    let docCount = -1;
+    if (Array.isArray(val)) {
+      docCount = val.length;
+    } else if (val !== null && typeof val === 'object') {
+      docCount = Object.keys(val as Record<string, unknown>).length;
+    }
+    if (docCount < 0) {
+      warnings.push(`Collection '${colName}' is neither an object map nor a list and will be skipped.`);
       continue;
     }
-    const recognized = ALLOWED_BACKUP_COLLECTIONS.has(colName);
+    const recognized = isRecognizedBackupCollection(colName);
     if (!recognized) {
-      warnings.push(`Unknown collection '${colName}' (${val.length} docs) will be ignored.`);
+      warnings.push(`Unknown collection '${colName}' (${docCount} docs) will be ignored.`);
     } else {
-      totalDocuments += val.length;
+      totalDocuments += docCount;
     }
-    counts.push({ name: colName, count: val.length, recognized });
+    counts.push({ name: colName, count: docCount, recognized });
   }
 
   counts.sort((a, b) => {
@@ -601,8 +615,8 @@ export interface BackupIntegrityReport {
 
 /**
  * Deep integrity audit for exported or incoming GVPL workspace JSON backups.
- * Validates schema shape, ensures recognized collections hold plain object records,
- * and flags empty or corrupted rows before export/restore.
+ * Validates schema shape, ensures recognized collections hold plain object records
+ * (supporting both docId-keyed maps and document arrays), and flags corrupted rows.
  */
 export function verifyBackupBundleIntegrity(rawJson: string): BackupIntegrityReport {
   const preview = parseBackupPreview(rawJson);
@@ -624,15 +638,27 @@ export function verifyBackupBundleIntegrity(rawJson: string): BackupIntegrityRep
   try {
     const parsed = JSON.parse(rawJson.trim()) as { collections?: Record<string, unknown> };
     const cols = parsed.collections || {};
-    for (const [colName, arr] of Object.entries(cols)) {
-      if (!ALLOWED_BACKUP_COLLECTIONS.has(colName) || !Array.isArray(arr)) continue;
-      verifiedCollections += 1;
-      for (let i = 0; i < arr.length; i += 1) {
-        const doc = arr[i];
-        if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
-          malformedDocs += 1;
-          if (errors.length < 8) {
-            errors.push(`Collection '${colName}' row #${i + 1} is not a valid record object.`);
+    for (const [colName, val] of Object.entries(cols)) {
+      if (!isRecognizedBackupCollection(colName) || val === null || typeof val !== 'object') continue;
+      if (Array.isArray(val)) {
+        verifiedCollections += 1;
+        for (let i = 0; i < val.length; i += 1) {
+          const row = val[i];
+          if (!row || typeof row !== 'object' || Array.isArray(row)) {
+            malformedDocs += 1;
+            if (errors.length < 8) {
+              errors.push(`Collection '${colName}' row #${i + 1} is not a valid record object.`);
+            }
+          }
+        }
+      } else {
+        verifiedCollections += 1;
+        for (const [docId, row] of Object.entries(val as Record<string, unknown>)) {
+          if (!docId.trim() || !row || typeof row !== 'object' || Array.isArray(row)) {
+            malformedDocs += 1;
+            if (errors.length < 8) {
+              errors.push(`Collection '${colName}' document '${docId || '<empty>'}' is not a valid record object.`);
+            }
           }
         }
       }

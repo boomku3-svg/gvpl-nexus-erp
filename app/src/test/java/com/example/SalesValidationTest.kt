@@ -540,4 +540,25 @@ class SalesValidationTest {
         )
         assertTrue(allowedAfterCancel.valid)
     }
+
+    @Test
+    fun feasibilityEngineConsumesSharedFgStockAcrossMultipleLines() {
+        val report = SalesFeasibilityEngine.evaluate(
+            lines = listOf(
+                makeLine(itemName = "Needle Valve 1/2\" NPT", qty = 6.0),
+                makeLine(itemName = "Needle Valve 1/2\" NPT", qty = 6.0)
+            ),
+            allItems = listOf(makeFgItem(itemName = "Needle Valve 1/2\" NPT", stockQty = 8.0)),
+            allSalesDocs = emptyList(),
+            allPurchaseDocs = emptyList(),
+            downtimeRecords = emptyList(),
+            currentOrderId = "",
+            meta = SalesOrderEngineeringMeta(),
+            allDispatches = emptyList()
+        )
+        val row = report.components.first()
+        assertEquals(12.0, row.requiredQty, 0.001)
+        assertEquals(4.0, row.shortageQty, 0.001)
+        assertEquals("SHORTAGE", row.status)
+    }
 }

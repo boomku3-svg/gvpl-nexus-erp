@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import com.example.data.ConfigMasterRecord
+import com.example.data.ConflictAnalysisResult
+import com.example.data.ConflictDiffEngine
 import com.example.data.EnterpriseUpgradeEngine
 import com.example.data.ErpDestination
 import com.example.data.ErpValidation
@@ -36,6 +38,7 @@ import com.example.data.ProductionCatalog
 import com.example.data.ProductionValidation
 import com.example.data.V2vTransferEngine
 import com.example.data.VendorRateRecord
+import com.example.ui.components.ConflictDiffDialog
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormDialog
 import com.example.ui.components.ErpSearchableDropdownField
@@ -88,6 +91,18 @@ fun PrcEditorDialog(
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    val conflictBaseline = remember(initial?.id) {
+        initial?.takeIf { it.id.isNotBlank() }?.let {
+            ConflictDiffEngine.createBaseline(
+                entityType = "PRC",
+                entityId = it.id,
+                label = it.prcNo.ifBlank { it.id },
+                recordFields = ConflictDiffEngine.prcToConflictFields(it)
+            )
+        }
+    }
+    var conflictAnalysis by remember { mutableStateOf<ConflictAnalysisResult?>(null) }
+    var pendingConflictPrc by remember { mutableStateOf<PrcRecord?>(null) }
 
     val customerOptions = remember(parties) {
         buildList {
@@ -146,35 +161,50 @@ fun PrcEditorDialog(
                 return@ErpFormDialog
             }
             errorText = null
-            onSave(
-                (initial ?: PrcRecord()).copy(
-                    prcNo = prcNo.trim(),
-                    prcDate = prcDate.trim().ifBlank { today },
-                    targetDate = targetDate.trim().ifBlank { today },
-                    customerName = customerName.trim().ifBlank { "SELF" },
-                    soNo = soNo.trim(),
-                    soDate = soDate.trim(),
-                    custPoNo = custPoNo.trim(),
-                    productName = productName.trim(),
-                    valveCategory = valveCategory,
-                    mfgRoute = mfgRoute,
-                    prcType = prcType,
-                    batchNo = batchNo.trim(),
-                    heatNo = heatNo.trim(),
-                    qty = qVal,
-                    completedQty = doneVal,
-                    currentStage = currentStage,
-                    stageStockQty = if (isEdit) initial!!.stageStockQty else qVal,
-                    status = status,
-                    revisionNo = revisionNo.trim().ifBlank { "R0" },
-                    instruction = instruction.trim(),
-                    remark = remark.trim(),
-                    orderValue = if ((initial?.orderValue ?: 0.0) > 0.0) initial!!.orderValue else (matchedItem?.price ?: 0.0) * qVal,
-                    allocationTarget = allocationTarget.ifBlank { if (soNo.isNotBlank()) "SALES_ORDER" else "GENERAL_STOCK" },
-                    soLineKey = soLineKey.trim(),
-                    allocatedSerials = allocatedSerials.trim()
-                )
+            val candidate = (initial ?: PrcRecord()).copy(
+                prcNo = prcNo.trim(),
+                prcDate = prcDate.trim().ifBlank { today },
+                targetDate = targetDate.trim().ifBlank { today },
+                customerName = customerName.trim().ifBlank { "SELF" },
+                soNo = soNo.trim(),
+                soDate = soDate.trim(),
+                custPoNo = custPoNo.trim(),
+                productName = productName.trim(),
+                valveCategory = valveCategory,
+                mfgRoute = mfgRoute,
+                prcType = prcType,
+                batchNo = batchNo.trim(),
+                heatNo = heatNo.trim(),
+                qty = qVal,
+                completedQty = doneVal,
+                currentStage = currentStage,
+                stageStockQty = if (isEdit) initial!!.stageStockQty else qVal,
+                status = status,
+                revisionNo = revisionNo.trim().ifBlank { "R0" },
+                instruction = instruction.trim(),
+                remark = remark.trim(),
+                orderValue = if ((initial?.orderValue ?: 0.0) > 0.0) initial!!.orderValue else (matchedItem?.price ?: 0.0) * qVal,
+                allocationTarget = allocationTarget.ifBlank { if (soNo.isNotBlank()) "SALES_ORDER" else "GENERAL_STOCK" },
+                soLineKey = soLineKey.trim(),
+                allocatedSerials = allocatedSerials.trim()
             )
+            if (isEdit && conflictBaseline != null) {
+                val liveServer = existingPrcs.firstOrNull { it.id == initial!!.id }
+                if (liveServer != null) {
+                    val analysis = ConflictDiffEngine.analyze(
+                        baseline = conflictBaseline,
+                        localFields = ConflictDiffEngine.prcToConflictFields(candidate),
+                        serverFields = ConflictDiffEngine.prcToConflictFields(liveServer),
+                        specs = ConflictDiffEngine.PRC_ORDER_FIELDS
+                    )
+                    if (analysis.hasConflict) {
+                        pendingConflictPrc = candidate
+                        conflictAnalysis = analysis
+                        return@ErpFormDialog
+                    }
+                }
+            }
+            onSave(candidate)
         }
     ) {
         ProductionDialogErrorBanner(errorText)
@@ -270,6 +300,31 @@ fun PrcEditorDialog(
             onDismiss = { quickTarget = null }
         )
     }
+
+    conflictAnalysis?.let { activeAnalysis ->
+        val pending = pendingConflictPrc
+        val editId = initial?.id.orEmpty()
+        ConflictDiffDialog(
+            analysis = activeAnalysis,
+            onApplyMerge = { resolvedItems ->
+                val liveServer = existingPrcs.firstOrNull { it.id == editId } ?: initial
+                if (pending != null && liveServer != null) {
+                    val merged = ConflictDiffEngine.applyPrcResolutions(
+                        server = liveServer,
+                        localCandidate = pending,
+                        resolvedItems = resolvedItems
+                    )
+                    onSave(merged)
+                }
+                conflictAnalysis = null
+                pendingConflictPrc = null
+            },
+            onDismiss = {
+                conflictAnalysis = null
+                pendingConflictPrc = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -343,6 +398,18 @@ fun OutsourceChallanEditorDialog(
     var remark by remember { mutableStateOf(EnterpriseUpgradeEngine.stripOutsourceScoMeta(initial?.remark)) }
     var quickTarget by remember { mutableStateOf<QuickAddTarget?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    val conflictBaseline = remember(initial?.id) {
+        initial?.takeIf { it.id.isNotBlank() }?.let {
+            ConflictDiffEngine.createBaseline(
+                entityType = "OUTSOURCE_CHALLAN",
+                entityId = it.id,
+                label = it.challanNo.ifBlank { it.id },
+                recordFields = ConflictDiffEngine.challanToConflictFields(it)
+            )
+        }
+    }
+    var conflictAnalysis by remember { mutableStateOf<ConflictAnalysisResult?>(null) }
+    var pendingConflictChallan by remember { mutableStateOf<OutsourceChallanRecord?>(null) }
 
     val tryAutoFillRate: (String, String, String) -> Unit = { v, proc, prod ->
         val contract = ProductionValidation.resolveVendorContractRate(v, proc, prod, vendorRates)
@@ -449,30 +516,45 @@ fun OutsourceChallanEditorDialog(
                     includeCost = includeCost
                 )
             )
-            onSave(
-                (initial ?: OutsourceChallanRecord()).copy(
-                    challanNo = challanNo.trim(),
-                    challanDate = resolvedChallanDate,
-                    deliveryDate = resolvedDeliveryDate,
-                    vendorName = vendorName.trim(),
-                    prcNo = prcNo.trim(),
-                    productName = productName.trim().ifBlank { "Valve Component" },
-                    processName = processName.trim(),
-                    batchNo = batchNo.trim(),
-                    hsnCode = hsnCode.trim().ifBlank { "73261990" },
-                    materialGrade = materialGrade.trim().ifBlank { "ASTM A 105" },
-                    challanQty = q,
-                    rate = r,
-                    approxRate = q * r,
-                    materialWeight = wt,
-                    materialPrice = mp,
-                    preProcessCost = pre,
-                    netWeightBefore = q * wt,
-                    transportName = transportName.trim(),
-                    vehicleNo = vehicleNo.trim(),
-                    remark = mergedRemark
-                )
+            val candidate = (initial ?: OutsourceChallanRecord()).copy(
+                challanNo = challanNo.trim(),
+                challanDate = resolvedChallanDate,
+                deliveryDate = resolvedDeliveryDate,
+                vendorName = vendorName.trim(),
+                prcNo = prcNo.trim(),
+                productName = productName.trim().ifBlank { "Valve Component" },
+                processName = processName.trim(),
+                batchNo = batchNo.trim(),
+                hsnCode = hsnCode.trim().ifBlank { "73261990" },
+                materialGrade = materialGrade.trim().ifBlank { "ASTM A 105" },
+                challanQty = q,
+                rate = r,
+                approxRate = q * r,
+                materialWeight = wt,
+                materialPrice = mp,
+                preProcessCost = pre,
+                netWeightBefore = q * wt,
+                transportName = transportName.trim(),
+                vehicleNo = vehicleNo.trim(),
+                remark = mergedRemark
             )
+            if (isEdit && conflictBaseline != null) {
+                val liveServer = existingChallans.firstOrNull { it.id == initial!!.id }
+                if (liveServer != null) {
+                    val analysis = ConflictDiffEngine.analyze(
+                        baseline = conflictBaseline,
+                        localFields = ConflictDiffEngine.challanToConflictFields(candidate),
+                        serverFields = ConflictDiffEngine.challanToConflictFields(liveServer),
+                        specs = ConflictDiffEngine.OUTSOURCE_CHALLAN_FIELDS
+                    )
+                    if (analysis.hasConflict) {
+                        pendingConflictChallan = candidate
+                        conflictAnalysis = analysis
+                        return@ErpFormDialog
+                    }
+                }
+            }
+            onSave(candidate)
         }
     ) {
         ProductionDialogErrorBanner(errorText)
@@ -645,6 +727,31 @@ fun OutsourceChallanEditorDialog(
                 }
             },
             onDismiss = { quickTarget = null }
+        )
+    }
+
+    conflictAnalysis?.let { activeAnalysis ->
+        val pending = pendingConflictChallan
+        val editId = initial?.id.orEmpty()
+        ConflictDiffDialog(
+            analysis = activeAnalysis,
+            onApplyMerge = { resolvedItems ->
+                val liveServer = existingChallans.firstOrNull { it.id == editId } ?: initial
+                if (pending != null && liveServer != null) {
+                    val merged = ConflictDiffEngine.applyChallanResolutions(
+                        server = liveServer,
+                        localCandidate = pending,
+                        resolvedItems = resolvedItems
+                    )
+                    onSave(merged)
+                }
+                conflictAnalysis = null
+                pendingConflictChallan = null
+            },
+            onDismiss = {
+                conflictAnalysis = null
+                pendingConflictChallan = null
+            }
         )
     }
 }

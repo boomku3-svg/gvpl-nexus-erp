@@ -480,7 +480,7 @@ export function executeBackwardMrpRun(params: {
       lines.forEach((ln) => {
         const k = ln.itemName.trim().toLowerCase();
         const pending = Math.max(0, Number(ln.qty || 0) - Number(ln.receiveQty || 0));
-        openPoByItem.set(k, (openPoByItem.get(k) || 0) + (pending > 0 ? pending : Number(ln.qty || 0)));
+        openPoByItem.set(k, (openPoByItem.get(k) || 0) + pending);
       });
     });
 

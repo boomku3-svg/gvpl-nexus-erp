@@ -44,6 +44,7 @@ import {
   type DriveQuotaInfo,
 } from '../lib/googleDrive';
 import {
+  WORKSPACE_COLLECTIONS,
   buildOfficialFirebaseUrls,
   exportCompleteWorkspaceJson,
   getActiveStorageProfile,
@@ -57,12 +58,14 @@ import {
   saveBackupFirebaseConfig,
   savePrimarySnapshotConfig,
   setActiveStorageProfile,
+  summarizeStorageFailures,
   testSecondaryFirebaseConnection,
   transferAllWorkspaceData,
   type StorageProfileMode,
   type StorageTransferProgress,
   type StorageUsageReport,
 } from '../lib/storageTransfer';
+import { verifyBackupBundleIntegrity } from '../lib/appSettingsEngine';
 
 export const StorageHubSection: React.FC = () => {
   const {
@@ -127,7 +130,7 @@ export const StorageHubSection: React.FC = () => {
     running: false,
     phase: '',
     collectionIndex: 0,
-    totalCollections: 36,
+    totalCollections: WORKSPACE_COLLECTIONS.length,
     copiedDocs: 0,
   });
   const [lastTransfer, setLastTransfer] = useState<string>(() => getLastTransferSummary());
@@ -146,6 +149,10 @@ export const StorageHubSection: React.FC = () => {
     try {
       const report = await measureLiveStorageUsage(activeDb);
       setUsage(report);
+      const failedCount = report.failedCollections ? Object.keys(report.failedCollections).length : 0;
+      if (failedCount > 0) {
+        notify(`Storage scan skipped ${failedCount} collection(s) due to read errors. Check permissions or network.`, 'error');
+      }
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Unable to scan storage usage', 'error');
     } finally {
@@ -493,6 +500,13 @@ export const StorageHubSection: React.FC = () => {
     if (!file || !activeDb || !isAdmin) return;
     try {
       const text = await file.text();
+      const integrity = verifyBackupBundleIntegrity(text);
+      if (!integrity.valid) {
+        const reason = integrity.errors[0] || 'Backup file failed integrity verification.';
+        setProgress((prev) => ({ ...prev, running: false, phase: 'Restore blocked', error: reason }));
+        notify(`JSON restore blocked: ${reason}`, 'error');
+        return;
+      }
       const restored = await restoreCompleteWorkspaceJson(activeDb, text, setProgress);
       await resyncAll();
       await refreshUsage();
@@ -575,10 +589,15 @@ export const StorageHubSection: React.FC = () => {
         <div>
           <div className="w-full h-2.5 rounded-full bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] overflow-hidden">
             <div
-              className={`h-full transition-all ${usagePct > 80 ? 'bg-rose-500' : 'bg-[var(--gvpl-accent)]'}`}
+              className={`h-full transition-all ${usagePct > 80 || (usage?.failedCollections && Object.keys(usage.failedCollections).length > 0) ? 'bg-rose-500' : 'bg-[var(--gvpl-accent)]'}`}
               style={{ width: `${usagePct}%` }}
             />
           </div>
+          {usage?.failedCollections && Object.keys(usage.failedCollections).length > 0 && (
+            <div className="mt-2 p-2.5 rounded border border-amber-500/50 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-300">
+              Partial scan warning: {summarizeStorageFailures(usage.failedCollections)}
+            </div>
+          )}
           {usage && usage.stats.filter((s) => s.docCount > 0).length > 0 && (
             <div className="mt-2.5 grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px]">
               {usage.stats
@@ -671,6 +690,17 @@ export const StorageHubSection: React.FC = () => {
                     Open Folder
                   </button>
                 )}
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectDrive(true)}
+                    disabled={driveLoading}
+                    data-testid="storage_switch_connected_drive_btn"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-emerald-500 disabled:opacity-60"
+                  >
+                    Switch Account
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={disconnectGoogleDrive}
@@ -706,6 +736,17 @@ export const StorageHubSection: React.FC = () => {
                       : driveLink?.linked
                         ? `Reconnect Personal Drive${driveLink.email ? ` (${driveLink.email})` : ''}`
                         : 'Connect Personal Drive (Admin)'}
+                  </button>
+                )}
+                {isAdmin && driveLink?.linked && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectDrive(true)}
+                    disabled={driveLoading}
+                    data-testid="storage_switch_drive_account_btn"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--gvpl-border)] text-xs font-semibold text-[var(--gvpl-text)] hover:border-emerald-500 disabled:opacity-60"
+                  >
+                    Switch Account
                   </button>
                 )}
                 {driveLink?.linked && (
@@ -1101,9 +1142,24 @@ export const StorageHubSection: React.FC = () => {
             </div>
           )}
 
-          {(progress.running || progress.summary || progress.error) && (
-            <div className="p-3 rounded border border-[var(--gvpl-accent)] bg-[var(--gvpl-bg)] space-y-1.5 text-xs">
-              <div className="font-semibold text-[var(--gvpl-text)]">
+          {(progress.running ||
+            progress.summary ||
+            progress.error ||
+            (progress.failedCollections && Object.keys(progress.failedCollections).length > 0)) && (
+            <div
+              className={`p-3 rounded border bg-[var(--gvpl-bg)] space-y-2 text-xs ${
+                progress.error || (progress.failedCollections && Object.keys(progress.failedCollections).length > 0)
+                  ? 'border-rose-500/60'
+                  : 'border-[var(--gvpl-accent)]'
+              }`}
+            >
+              <div
+                className={`font-semibold ${
+                  progress.error || (progress.failedCollections && Object.keys(progress.failedCollections).length > 0)
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-[var(--gvpl-text)]'
+                }`}
+              >
                 {progress.error || progress.phase || progress.summary}
               </div>
               {progress.running && (
@@ -1119,6 +1175,40 @@ export const StorageHubSection: React.FC = () => {
                   </div>
                 </>
               )}
+              {progress.failedCollections && Object.keys(progress.failedCollections).length > 0 && (
+                <div className="space-y-1 border-t border-[var(--gvpl-border)] pt-2">
+                  <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    Per-Collection Failure Breakdown ({Object.keys(progress.failedCollections).length})
+                  </div>
+                  {Object.entries(progress.failedCollections)
+                    .slice(0, 6)
+                    .map(([colKey, errMsg]) => (
+                      <div key={colKey} className="font-mono text-[11px] text-[var(--gvpl-text-sec)] truncate">
+                        {colKey}: {errMsg}
+                      </div>
+                    ))}
+                  {Object.keys(progress.failedCollections).length > 6 && (
+                    <div className="text-[11px] text-[var(--gvpl-text-sec)]">
+                      ...and {Object.keys(progress.failedCollections).length - 6} more failed collection(s)
+                    </div>
+                  )}
+                </div>
+              )}
+              {!progress.running &&
+                isAdmin &&
+                backupReady &&
+                (Boolean(progress.error) ||
+                  (progress.failedCollections && Object.keys(progress.failedCollections).length > 0)) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleAutoTransfer()}
+                    data-testid="storage_retry_transfer_btn"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-rose-500/60 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/10"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Retry Transfer
+                  </button>
+                )}
             </div>
           )}
 

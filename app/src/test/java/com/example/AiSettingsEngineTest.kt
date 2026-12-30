@@ -197,4 +197,22 @@ class AiSettingsEngineTest {
         val invalidJson = AiSettingsEngine.parseRulesImportJson("{not valid json", existing)
         assertFalse(invalidJson.ok)
     }
+
+    @Test
+    fun adminWithInvalidWorkspaceKeyProducesWarningReadiness() {
+        val publicEnabled = SharedAiConfig(
+            id = AiSettingsEngine.PUBLIC_CONFIG_DOC_ID,
+            sharedApiKey = "",
+            defaultModel = "gemini-3.5-flash-lite",
+            workspaceKeyEnabled = true
+        )
+        val status = AiSettingsEngine.evaluateStatus(
+            local = AiSettingsState(apiKey = "", keyPreference = AiKeyPreference.WORKSPACE),
+            sharedPublic = publicEnabled,
+            adminSharedKey = "bad short",
+            isAdmin = true
+        )
+        assertEquals(AiConfigReadiness.WARNING, status.readiness)
+        assertTrue(status.warnings.any { it.contains("Workspace Key:", ignoreCase = true) })
+    }
 }

@@ -1,4 +1,5 @@
-import { deleteApp, getApps, initializeApp } from 'firebase/app';
+import { deleteApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import { getAuth } from 'firebase/auth';
 import {
   Timestamp,
   collection,
@@ -8,77 +9,45 @@ import {
   getFirestore,
   serverTimestamp,
   setDoc,
+  terminate,
   writeBatch,
   type Firestore,
 } from 'firebase/firestore';
 import { ERP_CONSTANTS } from '../types/erp';
 import type { FirebaseWebConfig } from './firebase';
+import {
+  WORKSPACE_COLLECTIONS,
+  buildOfficialFirebaseUrls,
+  extractRestoreEntries,
+  formatStorageError,
+  isTransientStorageError,
+  retryWithBackoff,
+  summarizeStorageFailures,
+  type CollectionUsageStat,
+  type StorageProfileMode,
+  type StorageTransferProgress,
+  type StorageUsageReport,
+} from './storageTransferHelpers';
 
-export const WORKSPACE_COLLECTIONS: Array<{ key: string; label: string }> = [
-  { key: 'company_info', label: 'Company Info' },
-  { key: 'config_masters', label: 'Config Masters' },
-  { key: 'employees', label: 'Employees' },
-  { key: 'members', label: 'Cloud Members' },
-  { key: 'parties', label: 'Accounts & Parties' },
-  { key: 'items', label: 'Item Master' },
-  { key: 'purchase_orders', label: 'Purchase Docs' },
-  { key: 'store_transactions', label: 'Store Ledger' },
-  { key: 'prcs', label: 'Production PRCs' },
-  { key: 'process_logs', label: 'Stage Process Logs' },
-  { key: 'outsource_challans', label: 'Outsource Challans' },
-  { key: 'qc_records', label: 'QC & NDT Reports' },
-  { key: 'sales_docs', label: 'Sales Docs' },
-  { key: 'dispatches', label: 'Packing & Dispatch' },
-  { key: 'shift_attendance', label: 'Shift Attendance' },
-  { key: 'machine_downtime', label: 'Machine Downtime' },
-  { key: 'audit_logs', label: 'Audit Logs' },
-  { key: 'team_messages', label: 'Team Messages' },
-  { key: 'finance_vouchers', label: 'Finance Vouchers' },
-  { key: 'valve_serials', label: 'Valve Serials' },
-  { key: 'bom_definitions', label: 'BOM Definitions' },
-  { key: 'capa_records', label: 'CAPA Records' },
-  { key: 'vendor_rates', label: 'Vendor Rates' },
-  { key: 'factory_expenses', label: 'Factory Expenses' },
-  { key: 'payroll_records', label: 'Payroll Records' },
-  { key: 'gate_and_audit_records', label: 'Gate & Stock Audits' },
-  { key: 'tooling_assets', label: 'Tooling & Dies' },
-  { key: 'qa_compliance_records', label: 'QA Compliance' },
-  { key: 'crm_and_service_records', label: 'CRM & Warranty' },
-  { key: 'banking_compliance_records', label: 'Banking & TDS' },
-  { key: 'ibr_mtcs', label: 'IBR MTC Vault' },
-  { key: 'ibr_logs', label: 'IBR Usage Logs' },
-  { key: 'ibr_moves', label: 'IBR Custody Moves' },
-  { key: 'ibr_orders', label: 'IBR Manual Orders' },
-  { key: 'ai_learning_memory', label: 'AI Learning Memory' },
-  { key: 'ai_config', label: 'AI & Workspace Config' },
+export {
+  WORKSPACE_COLLECTIONS,
+  buildOfficialFirebaseUrls,
+  extractRestoreEntries,
+  formatStorageError,
+  isTransientStorageError,
+  retryWithBackoff,
+  summarizeStorageFailures,
+  type CollectionUsageStat,
+  type StorageProfileMode,
+  type StorageTransferProgress,
+  type StorageUsageReport,
+};
+
+const APPEND_ONLY_COLLECTIONS: ReadonlySet<string> = new Set(['audit_logs', 'team_messages']);
+const OPTIONAL_RESTORE_COLLECTIONS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'system_counters', label: 'System Counters' },
+  { key: 'erp_rollups', label: 'ERP Rollups' },
 ];
-
-export type StorageProfileMode = 'PRIMARY' | 'CUSTOM_BACKUP';
-
-export interface CollectionUsageStat {
-  key: string;
-  label: string;
-  docCount: number;
-  estimatedBytes: number;
-}
-
-export interface StorageUsageReport {
-  totalDocs: number;
-  estimatedBytes: number;
-  sparkQuotaBytes: number;
-  stats: CollectionUsageStat[];
-  measuredAt: string;
-}
-
-export interface StorageTransferProgress {
-  running: boolean;
-  phase: string;
-  collectionIndex: number;
-  totalCollections: number;
-  copiedDocs: number;
-  summary?: string;
-  error?: string;
-}
 
 const BACKUP_CONFIG_KEY = 'gvpl_backup_firebase_config_v1';
 const PRIMARY_SNAPSHOT_KEY = 'gvpl_primary_firebase_snapshot_v1';
@@ -86,6 +55,10 @@ const ACTIVE_PROFILE_KEY = 'gvpl_active_storage_profile_v1';
 const LAST_TRANSFER_KEY = 'gvpl_last_storage_transfer_v1';
 const LAST_BACKUP_KEY = 'gvpl_last_json_backup_v1';
 const SECONDARY_APP_NAME = 'gvpl-secondary-storage';
+
+let secondaryConfigCacheKey = '';
+let secondaryDbCache: Firestore | null = null;
+let secondaryInitMutex: Promise<Firestore> | null = null;
 
 export function getSavedBackupFirebaseConfig(): FirebaseWebConfig {
   try {
@@ -159,19 +132,6 @@ export function saveLastJsonBackupTime(text: string): void {
   localStorage.setItem(LAST_BACKUP_KEY, text);
 }
 
-export function buildOfficialFirebaseUrls(projectId: string): Record<string, string> {
-  const safeId = (projectId || ERP_CONSTANTS.DEFAULT_PROJECT_ID)
-    .trim()
-    .replace(/[^a-zA-Z0-9-]/g, '') || ERP_CONSTANTS.DEFAULT_PROJECT_ID;
-  return {
-    BILLING: `https://console.firebase.google.com/project/${safeId}/usage/details`,
-    FIRESTORE: `https://console.firebase.google.com/project/${safeId}/firestore`,
-    STORAGE: `https://console.firebase.google.com/project/${safeId}/storage`,
-    GCP_BILLING: `https://console.cloud.google.com/billing?project=${safeId}`,
-    AI_STUDIO: 'https://aistudio.google.com/app/apikey',
-  };
-}
-
 export function openValidatedHttpsUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -201,22 +161,23 @@ function estimateValueBytes(v: unknown): number {
 export async function measureLiveStorageUsage(db: Firestore): Promise<StorageUsageReport> {
   const wsRef = doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID);
   const stats: CollectionUsageStat[] = [];
+  const failedCollections: Record<string, string> = {};
   let totalDocs = 0;
   let estimatedBytes = 0;
 
   try {
-    const wsSnap = await getDoc(wsRef);
+    const wsSnap = await retryWithBackoff(() => getDoc(wsRef), 2);
     if (wsSnap.exists()) {
       totalDocs += 1;
       estimatedBytes += estimateValueBytes(wsSnap.data());
     }
-  } catch {
-    // ignore workspace meta read issue
+  } catch (err) {
+    failedCollections.workspaces = formatStorageError(err);
   }
 
   for (const col of WORKSPACE_COLLECTIONS) {
     try {
-      const snap = await getDocs(collection(wsRef, col.key));
+      const snap = await retryWithBackoff(() => getDocs(collection(wsRef, col.key)), 2);
       let colBytes = 0;
       snap.forEach((d) => {
         colBytes += 64 + d.id.length + estimateValueBytes(d.data());
@@ -224,9 +185,14 @@ export async function measureLiveStorageUsage(db: Firestore): Promise<StorageUsa
       totalDocs += snap.size;
       estimatedBytes += colBytes;
       stats.push({ key: col.key, label: col.label, docCount: snap.size, estimatedBytes: colBytes });
-    } catch {
+    } catch (err) {
+      failedCollections[col.key] = formatStorageError(err);
       stats.push({ key: col.key, label: col.label, docCount: 0, estimatedBytes: 0 });
     }
+  }
+
+  if (Object.keys(failedCollections).length >= WORKSPACE_COLLECTIONS.length + 1) {
+    throw new Error(`Storage scan failed across all collections. ${summarizeStorageFailures(failedCollections)}`);
   }
 
   stats.sort((a, b) => b.estimatedBytes - a.estimatedBytes);
@@ -236,6 +202,7 @@ export async function measureLiveStorageUsage(db: Firestore): Promise<StorageUsa
     sparkQuotaBytes: 1024 * 1024 * 1024,
     stats,
     measuredAt: new Date().toLocaleTimeString(),
+    failedCollections,
   };
 }
 
@@ -243,36 +210,113 @@ export async function initSecondaryFirestore(cfg: FirebaseWebConfig): Promise<Fi
   if (!cfg.apiKey.trim() || !cfg.projectId.trim()) {
     throw new Error('Custom Firebase Project ID and API Key are required.');
   }
-  const existing = getApps().find((a) => a.name === SECONDARY_APP_NAME);
-  if (existing) {
-    try {
-      await deleteApp(existing);
-    } catch {
-      // ignore teardown errors
-    }
+  const desiredDbId = cfg.databaseId.trim() || '(default)';
+  const desiredBucket = cfg.storageBucket.trim() || `${cfg.projectId.trim()}.firebasestorage.app`;
+  const desiredAuthDomain = (cfg.authDomain || `${cfg.projectId.trim()}.firebaseapp.com`).trim();
+  const desiredKey = [
+    cfg.apiKey.trim(),
+    cfg.projectId.trim(),
+    desiredAuthDomain,
+    desiredBucket,
+    cfg.messagingSenderId.trim(),
+    cfg.appId.trim(),
+    desiredDbId,
+  ].join('|');
+
+  if (secondaryInitMutex) {
+    await secondaryInitMutex.catch(() => {});
   }
-  const app = initializeApp(
-    {
-      apiKey: cfg.apiKey.trim(),
-      authDomain: (cfg.authDomain || `${cfg.projectId.trim()}.firebaseapp.com`).trim(),
-      projectId: cfg.projectId.trim(),
-      storageBucket: cfg.storageBucket.trim() || `${cfg.projectId.trim()}.firebasestorage.app`,
-      messagingSenderId: cfg.messagingSenderId.trim() || undefined,
-      appId: cfg.appId.trim() || undefined,
-    },
-    SECONDARY_APP_NAME,
-  );
-  const dbId = cfg.databaseId.trim();
-  return dbId && dbId !== '(default)' ? getFirestore(app, dbId) : getFirestore(app);
+
+  const runInit = async (): Promise<Firestore> => {
+    const existing = getApps().find((a) => a.name === SECONDARY_APP_NAME);
+    if (existing && secondaryConfigCacheKey === desiredKey && secondaryDbCache) {
+      return secondaryDbCache;
+    }
+
+    if (existing) {
+      try {
+        if (secondaryDbCache) {
+          await terminate(secondaryDbCache);
+        }
+      } catch {
+        // ignore terminate failure when switching secondary DB
+      }
+      try {
+        await deleteApp(existing);
+      } catch {
+        // ignore teardown errors
+      }
+      secondaryDbCache = null;
+      secondaryConfigCacheKey = '';
+    }
+
+    const app: FirebaseApp = initializeApp(
+      {
+        apiKey: cfg.apiKey.trim(),
+        authDomain: desiredAuthDomain,
+        projectId: cfg.projectId.trim(),
+        storageBucket: desiredBucket,
+        messagingSenderId: cfg.messagingSenderId.trim() || undefined,
+        appId: cfg.appId.trim() || undefined,
+      },
+      SECONDARY_APP_NAME,
+    );
+    const db = desiredDbId !== '(default)' ? getFirestore(app, desiredDbId) : getFirestore(app);
+    secondaryConfigCacheKey = desiredKey;
+    secondaryDbCache = db;
+    return db;
+  };
+
+  secondaryInitMutex = runInit();
+  try {
+    return await secondaryInitMutex;
+  } finally {
+    secondaryInitMutex = null;
+  }
 }
 
 export async function testSecondaryFirebaseConnection(cfg: FirebaseWebConfig): Promise<string> {
   const targetDb = await initSecondaryFirestore(cfg);
-  const wsSnap = await getDoc(doc(targetDb, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID));
-  const dbLabel = cfg.databaseId.trim() || '(default)';
-  return wsSnap.exists()
-    ? `Connected to ${cfg.projectId.trim()} (${dbLabel}) - existing GVPL workspace found.`
-    : `Connected to ${cfg.projectId.trim()} (${dbLabel}) - ready for Auto Data Transfer.`;
+  const primaryUser = (() => {
+    try {
+      return getAuth().currentUser;
+    } catch {
+      return null;
+    }
+  })();
+  const secondaryUser = (() => {
+    try {
+      return getAuth(targetDb.app).currentUser;
+    } catch {
+      return null;
+    }
+  })();
+  try {
+    const wsSnap = await retryWithBackoff(
+      () => getDoc(doc(targetDb, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID)),
+      2,
+    );
+    const dbLabel = cfg.databaseId.trim() || '(default)';
+    const authNote = secondaryUser?.email
+      ? ` (auth: ${secondaryUser.email})`
+      : primaryUser?.email
+        ? ' (secondary FirebaseAuth unsigned; ensure target Firestore rules allow writes or sign in)'
+        : ' (no FirebaseAuth session active)';
+    return wsSnap.exists()
+      ? `Connected to ${cfg.projectId.trim()} (${dbLabel}) - existing GVPL workspace found${authNote}.`
+      : `Connected to ${cfg.projectId.trim()} (${dbLabel}) - ready for Auto Data Transfer${authNote}.`;
+  } catch (err) {
+    const formatted = formatStorageError(err);
+    if (formatted.startsWith('PERMISSION_DENIED') || formatted.startsWith('UNAUTHENTICATED')) {
+      const identityNote = primaryUser?.email && !secondaryUser
+        ? ` Primary user (${primaryUser.email}) is signed in, but secondary FirebaseApp '${SECONDARY_APP_NAME}' has no FirebaseAuth session.`
+        : '';
+      throw new Error(
+        `Secondary project '${cfg.projectId.trim()}' rejected the connection: ${formatted}.${identityNote} Ensure matching Firebase Auth sign-in or Firestore security rules on the secondary project.`,
+      );
+    }
+    throw new Error(formatted);
+  }
 }
 
 export async function transferAllWorkspaceData(
@@ -284,6 +328,7 @@ export async function transferAllWorkspaceData(
   const srcWs = doc(sourceDb, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID);
   const dstWs = doc(targetDb, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID);
   let copiedDocs = 0;
+  const failedCollections: Record<string, string> = {};
 
   onProgress({
     running: true,
@@ -293,15 +338,21 @@ export async function transferAllWorkspaceData(
     copiedDocs: 0,
   });
 
-  const wsSnap = await getDoc(srcWs);
-  if (wsSnap.exists()) {
-    const wsData = wsSnap.data() as Record<string, unknown>;
-    await setDoc(
-      dstWs,
-      wsData.updatedAt ? wsData : { ...wsData, updatedAt: serverTimestamp() },
-      { merge: true },
-    );
-    copiedDocs += 1;
+  try {
+    const wsSnap = await retryWithBackoff(() => getDoc(srcWs));
+    if (wsSnap.exists()) {
+      const wsData = wsSnap.data() as Record<string, unknown>;
+      await retryWithBackoff(() =>
+        setDoc(
+          dstWs,
+          wsData.updatedAt ? wsData : { ...wsData, updatedAt: serverTimestamp() },
+          { merge: true },
+        ),
+      );
+      copiedDocs += 1;
+    }
+  } catch (err) {
+    failedCollections.workspaces = formatStorageError(err);
   }
 
   for (let i = 0; i < WORKSPACE_COLLECTIONS.length; i++) {
@@ -312,23 +363,66 @@ export async function transferAllWorkspaceData(
       collectionIndex: i + 1,
       totalCollections: WORKSPACE_COLLECTIONS.length,
       copiedDocs,
+      failedCollections: { ...failedCollections },
     });
-    const snap = await getDocs(collection(srcWs, col.key));
-    const docs = snap.docs;
-    for (let offset = 0; offset < docs.length; offset += 350) {
-      const chunk = docs.slice(offset, offset + 350);
-      const batch = writeBatch(targetDb);
-      for (const d of chunk) {
-        const raw = d.data() as Record<string, unknown>;
-        batch.set(
-          doc(dstWs, col.key, d.id),
-          raw.updatedAt ? raw : { ...raw, updatedAt: serverTimestamp() },
-          { merge: true },
-        );
+    try {
+      const snap = await retryWithBackoff(() => getDocs(collection(srcWs, col.key)));
+      let existingAppendOnlyIds: Set<string> | null = null;
+      if (APPEND_ONLY_COLLECTIONS.has(col.key)) {
+        try {
+          const dstSnap = await retryWithBackoff(() => getDocs(collection(dstWs, col.key)), 2);
+          existingAppendOnlyIds = new Set(dstSnap.docs.map((d) => d.id));
+        } catch {
+          existingAppendOnlyIds = new Set();
+        }
       }
-      await batch.commit();
-      copiedDocs += chunk.length;
+      const docs = existingAppendOnlyIds
+        ? snap.docs.filter((d) => !existingAppendOnlyIds!.has(d.id))
+        : snap.docs;
+
+      for (let offset = 0; offset < docs.length; offset += 350) {
+        const chunk = docs.slice(offset, offset + 350);
+        await retryWithBackoff(async () => {
+          const batch = writeBatch(targetDb);
+          for (const d of chunk) {
+            const raw = d.data() as Record<string, unknown>;
+            const payload = raw.updatedAt ? raw : { ...raw, updatedAt: serverTimestamp() };
+            if (APPEND_ONLY_COLLECTIONS.has(col.key)) {
+              batch.set(doc(dstWs, col.key, d.id), payload);
+            } else {
+              batch.set(doc(dstWs, col.key, d.id), payload, { merge: true });
+            }
+          }
+          await batch.commit();
+        });
+        copiedDocs += chunk.length;
+      }
+    } catch (err) {
+      failedCollections[col.key] = formatStorageError(err);
+      onProgress({
+        running: true,
+        phase: `Failed on ${col.label}: ${formatStorageError(err)}`,
+        collectionIndex: i + 1,
+        totalCollections: WORKSPACE_COLLECTIONS.length,
+        copiedDocs,
+        error: summarizeStorageFailures(failedCollections),
+        failedCollections: { ...failedCollections },
+      });
     }
+  }
+
+  if (Object.keys(failedCollections).length > 0) {
+    const failureMsg = `Transfer incomplete (${copiedDocs} docs copied). ${summarizeStorageFailures(failedCollections)}`;
+    onProgress({
+      running: false,
+      phase: `Transfer failed on ${Object.keys(failedCollections).length} collection(s)`,
+      collectionIndex: WORKSPACE_COLLECTIONS.length,
+      totalCollections: WORKSPACE_COLLECTIONS.length,
+      copiedDocs,
+      error: failureMsg,
+      failedCollections: { ...failedCollections },
+    });
+    throw new Error(failureMsg);
   }
 
   const summary = `Transferred ${copiedDocs} documents to ${targetCfg.projectId.trim()} (${new Date().toLocaleString()}).`;
@@ -383,35 +477,40 @@ function deserializeFirestoreValue(v: unknown): unknown {
 export async function exportCompleteWorkspaceJson(db: Firestore, profile: StorageProfileMode): Promise<string> {
   const srcWs = doc(db, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID);
   const collectionsOut: Record<string, Record<string, unknown>> = {};
+  const failedCollections: Record<string, string> = {};
   let totalDocuments = 0;
 
   let workspaceMeta: unknown = null;
   try {
-    const wsSnap = await getDoc(srcWs);
+    const wsSnap = await retryWithBackoff(() => getDoc(srcWs));
     if (wsSnap.exists()) {
       workspaceMeta = serializeFirestoreValue(wsSnap.data());
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    failedCollections.workspaces = formatStorageError(err);
   }
 
   for (const col of WORKSPACE_COLLECTIONS) {
     const colMap: Record<string, unknown> = {};
     try {
-      const snap = await getDocs(collection(srcWs, col.key));
+      const snap = await retryWithBackoff(() => getDocs(collection(srcWs, col.key)));
       snap.forEach((d) => {
         colMap[d.id] = serializeFirestoreValue(d.data());
         totalDocuments += 1;
       });
-    } catch {
-      // keep empty collection entry
+    } catch (err) {
+      failedCollections[col.key] = formatStorageError(err);
     }
     collectionsOut[col.key] = colMap;
   }
 
+  if (Object.keys(failedCollections).length > 0) {
+    throw new Error(`Backup export aborted to prevent partial snapshot. ${summarizeStorageFailures(failedCollections)}`);
+  }
+
   const payload = {
     app: 'GVPL Nexus ERP',
-    schemaVersion: 2,
+    schemaVersion: 'GVPL_NEXUS_BACKUP_V4',
     workspaceId: ERP_CONSTANTS.WORKSPACE_ID,
     storageProfile: profile,
     exportedAt: new Date().toISOString(),
@@ -430,7 +529,7 @@ export async function restoreCompleteWorkspaceJson(
 ): Promise<number> {
   const parsed = JSON.parse(jsonText) as {
     workspaceMeta?: Record<string, unknown>;
-    collections?: Record<string, Record<string, Record<string, unknown>>>;
+    collections?: Record<string, unknown>;
   };
   if (!parsed || typeof parsed.collections !== 'object' || !parsed.collections) {
     throw new Error('Invalid GVPL backup file: missing "collections" object.');
@@ -438,18 +537,27 @@ export async function restoreCompleteWorkspaceJson(
 
   const dstWs = doc(targetDb, 'workspaces', ERP_CONSTANTS.WORKSPACE_ID);
   let restored = 0;
+  const failedCollections: Record<string, string> = {};
 
   if (parsed.workspaceMeta) {
-    const metaDoc = deserializeFirestoreValue(parsed.workspaceMeta) as Record<string, unknown>;
-    await setDoc(
-      dstWs,
-      metaDoc.updatedAt ? metaDoc : { ...metaDoc, updatedAt: serverTimestamp() },
-      { merge: true },
-    );
-    restored += 1;
+    try {
+      const metaDoc = deserializeFirestoreValue(parsed.workspaceMeta) as Record<string, unknown>;
+      await retryWithBackoff(() =>
+        setDoc(
+          dstWs,
+          metaDoc.updatedAt ? metaDoc : { ...metaDoc, updatedAt: serverTimestamp() },
+          { merge: true },
+        ),
+      );
+      restored += 1;
+    } catch (err) {
+      failedCollections.workspaces = formatStorageError(err);
+    }
   }
 
-  const keys = WORKSPACE_COLLECTIONS.filter((c) => parsed.collections && parsed.collections[c.key]);
+  const keys = [...WORKSPACE_COLLECTIONS, ...OPTIONAL_RESTORE_COLLECTIONS].filter(
+    (c) => parsed.collections && Object.prototype.hasOwnProperty.call(parsed.collections, c.key),
+  );
   for (let i = 0; i < keys.length; i++) {
     const col = keys[i];
     onProgress({
@@ -458,22 +566,61 @@ export async function restoreCompleteWorkspaceJson(
       collectionIndex: i + 1,
       totalCollections: Math.max(1, keys.length),
       copiedDocs: restored,
+      failedCollections: { ...failedCollections },
     });
-    const entries = Object.entries(parsed.collections[col.key] || {});
-    for (let offset = 0; offset < entries.length; offset += 350) {
-      const chunk = entries.slice(offset, offset + 350);
-      const batch = writeBatch(targetDb);
-      for (const [docId, docData] of chunk) {
-        const docPayload = deserializeFirestoreValue(docData) as Record<string, unknown>;
-        batch.set(
-          doc(dstWs, col.key, docId),
-          docPayload.updatedAt ? docPayload : { ...docPayload, updatedAt: serverTimestamp() },
-          { merge: true },
-        );
+    const entries = extractRestoreEntries(col.key, parsed.collections[col.key]);
+    if (entries.length === 0) continue;
+
+    try {
+      let existingAppendOnlyIds: Set<string> | null = null;
+      if (APPEND_ONLY_COLLECTIONS.has(col.key)) {
+        try {
+          const dstSnap = await retryWithBackoff(() => getDocs(collection(dstWs, col.key)), 2);
+          existingAppendOnlyIds = new Set(dstSnap.docs.map((d) => d.id));
+        } catch {
+          existingAppendOnlyIds = new Set();
+        }
       }
-      await batch.commit();
-      restored += chunk.length;
+      const writeEntries = existingAppendOnlyIds
+        ? entries.filter(([docId]) => !existingAppendOnlyIds!.has(docId))
+        : entries;
+
+      for (let offset = 0; offset < writeEntries.length; offset += 350) {
+        const chunk = writeEntries.slice(offset, offset + 350);
+        await retryWithBackoff(async () => {
+          const batch = writeBatch(targetDb);
+          for (const [docId, docData] of chunk) {
+            const docPayload = deserializeFirestoreValue(docData) as Record<string, unknown>;
+            const finalPayload = docPayload.updatedAt
+              ? docPayload
+              : { ...docPayload, updatedAt: serverTimestamp() };
+            if (APPEND_ONLY_COLLECTIONS.has(col.key)) {
+              batch.set(doc(dstWs, col.key, docId), finalPayload);
+            } else {
+              batch.set(doc(dstWs, col.key, docId), finalPayload, { merge: true });
+            }
+          }
+          await batch.commit();
+        });
+        restored += chunk.length;
+      }
+    } catch (err) {
+      failedCollections[col.key] = formatStorageError(err);
     }
+  }
+
+  if (Object.keys(failedCollections).length > 0) {
+    const failureMsg = `Restore completed with ${Object.keys(failedCollections).length} failed collection(s) (${restored} docs restored). ${summarizeStorageFailures(failedCollections)}`;
+    onProgress({
+      running: false,
+      phase: `Restore failed on ${Object.keys(failedCollections).length} collection(s)`,
+      collectionIndex: keys.length,
+      totalCollections: Math.max(1, keys.length),
+      copiedDocs: restored,
+      error: failureMsg,
+      failedCollections: { ...failedCollections },
+    });
+    throw new Error(failureMsg);
   }
 
   onProgress({

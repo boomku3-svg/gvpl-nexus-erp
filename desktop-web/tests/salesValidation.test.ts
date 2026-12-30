@@ -554,3 +554,67 @@ test('multiple revisions of one quotation cannot both become non-cancelled Sales
   });
   assert.equal(allowedAfterCancel.valid, true);
 });
+
+test('evaluateSalesFeasibility deducts shared FG free stock cumulatively across multiple SO lines', () => {
+  const meta = {
+    orderMode: 'STANDARD' as const,
+    specialRequirements: [],
+    customSpecNote: '',
+    clientSuppliedItems: '',
+    estMinDays: 0,
+    estMaxDays: 0,
+    estMinDate: '',
+    estMaxDate: '',
+  };
+  const sharedRes = evaluateSalesFeasibility({
+    lines: [
+      makeLine({ itemName: 'Needle Valve 1/2" NPT', qty: 6 }),
+      makeLine({ itemName: 'Needle Valve 1/2" NPT', qty: 6 }),
+    ],
+    allItems: [makeFgItem({ itemName: 'Needle Valve 1/2" NPT', stockQty: 10 })],
+    allSalesDocs: [],
+    allPurchaseDocs: [],
+    downtimeRecords: [],
+    currentOrderId: '',
+    meta,
+    allDispatches: [],
+  });
+  assert.equal(sharedRes.components.length, 1);
+  assert.equal(sharedRes.components[0].requiredQty, 12);
+  assert.equal(sharedRes.components[0].freeStockQty, 10);
+  assert.equal(sharedRes.components[0].shortageQty, 2);
+  assert.equal(sharedRes.summaryBadge, 'FULL_PROCUREMENT');
+
+  // With a child BOM on FG, line 1 consumes 6/10 FG stock leaving 4 for line 2, so only 2 units explode into RM demand
+  const fgWithBom = makeFgItem({
+    itemName: 'Needle Valve 1/2" NPT',
+    stockQty: 10,
+    bomSummary: 'SS316 Bar :: 2',
+  });
+  const rmChild: ItemRecord = {
+    id: 'rm_1',
+    itemType: 'RAW_MATERIAL',
+    itemCode: 'RM-01',
+    itemName: 'SS316 Bar',
+    category: 'Round Bar',
+    uom: 'KG',
+    stockQty: 0,
+    price: 300,
+  } as ItemRecord;
+  const bomShared = evaluateSalesFeasibility({
+    lines: [
+      makeLine({ itemName: 'Needle Valve 1/2" NPT', qty: 6 }),
+      makeLine({ itemName: 'Needle Valve 1/2" NPT', qty: 6 }),
+    ],
+    allItems: [fgWithBom, rmChild],
+    allSalesDocs: [],
+    allPurchaseDocs: [],
+    downtimeRecords: [],
+    currentOrderId: '',
+    meta,
+    allDispatches: [],
+  });
+  const childRow = bomShared.components.find((c) => c.itemName === 'SS316 Bar');
+  assert.ok(childRow);
+  assert.equal(childRow.requiredQty, 4); // 2 valves to build * 2 KG/valve
+});

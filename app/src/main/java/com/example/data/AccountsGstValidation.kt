@@ -271,6 +271,127 @@ object AccountsGstValidation {
         )
     }
 
+    /**
+     * Line-wise mixed-GST voucher calculator preserving per-item GST slabs (e.g. 5% + 12% + 18%).
+     * Freight & packing default to the weighted-average line GST rate unless explicitly overridden.
+     */
+    fun computeMixedGstVoucherTotals(
+        lines: List<SalesLineItem>,
+        gstType: String = "CGST_SGST",
+        freightAmount: Double = 0.0,
+        packingAmount: Double = 0.0,
+        freightPackingGstPercent: Double? = null,
+        fallbackGstPercent: Double = 18.0,
+        tcsPercent: Double = 0.0,
+        tdsAmount: Double = 0.0,
+        applyRoundOff: Boolean = true
+    ): VoucherTotals {
+        val normGst = gstType.trim().uppercase()
+        if (lines.isEmpty()) {
+            val effPct = if (normGst == "EXEMPT") 0.0 else (freightPackingGstPercent ?: fallbackGstPercent)
+            return computeVoucherTotals(
+                subTotal = 0.0,
+                freightAmount = freightAmount,
+                packingAmount = packingAmount,
+                gstType = gstType,
+                gstPercent = effPct,
+                tcsPercent = tcsPercent,
+                tdsAmount = tdsAmount,
+                applyRoundOff = applyRoundOff
+            )
+        }
+        val safeFreight = if (freightAmount.isFinite() && freightAmount > 0.0) freightAmount else 0.0
+        val safePacking = if (packingAmount.isFinite() && packingAmount > 0.0) packingAmount else 0.0
+        val safeTcsPct = if (tcsPercent.isFinite() && tcsPercent > 0.0) tcsPercent else 0.0
+        val safeTds = if (tdsAmount.isFinite() && tdsAmount > 0.0) tdsAmount else 0.0
+
+        var subTotalRaw = 0.0
+        var cgstRaw = 0.0
+        var sgstRaw = 0.0
+        var igstRaw = 0.0
+        lines.forEach { ln ->
+            val qty = if (ln.qty.isFinite() && ln.qty > 0.0) ln.qty else 0.0
+            val price = if (ln.price.isFinite() && ln.price > 0.0) ln.price else 0.0
+            val gross = qty * price
+            val disc = if (ln.discPercent.isFinite()) ln.discPercent.coerceIn(0.0, 100.0) else 0.0
+            val lineTaxable = round2(gross - (gross * disc / 100.0))
+            val lineGstPct = if (normGst == "EXEMPT") 0.0 else (if (ln.gstPercent.isFinite() && ln.gstPercent > 0.0) ln.gstPercent else 0.0)
+            subTotalRaw += lineTaxable
+            when (normGst) {
+                "CGST_SGST" -> {
+                    val halfTax = round2(lineTaxable * (lineGstPct / 2.0) / 100.0)
+                    cgstRaw += halfTax
+                    sgstRaw += halfTax
+                }
+                "IGST" -> {
+                    igstRaw += round2(lineTaxable * lineGstPct / 100.0)
+                }
+            }
+        }
+
+        val fpTotal = round2(safeFreight + safePacking)
+        if (fpTotal > 0.0 && normGst != "EXEMPT") {
+            val lineTaxSum = cgstRaw + sgstRaw + igstRaw
+            val fpRate = when {
+                freightPackingGstPercent != null && freightPackingGstPercent.isFinite() && freightPackingGstPercent >= 0.0 ->
+                    freightPackingGstPercent
+                subTotalRaw > 0.0 -> (lineTaxSum / subTotalRaw) * 100.0
+                else -> if (fallbackGstPercent.isFinite() && fallbackGstPercent >= 0.0) fallbackGstPercent else 0.0
+            }
+            when (normGst) {
+                "CGST_SGST" -> {
+                    val halfFp = round2(fpTotal * (fpRate / 2.0) / 100.0)
+                    cgstRaw += halfFp
+                    sgstRaw += halfFp
+                }
+                "IGST" -> {
+                    igstRaw += round2(fpTotal * fpRate / 100.0)
+                }
+            }
+        }
+
+        val subTotal = round2(subTotalRaw)
+        val taxableTotal = round2(subTotal + safeFreight + safePacking)
+        val cgstAmount = round2(cgstRaw)
+        val sgstAmount = round2(sgstRaw)
+        val igstAmount = round2(igstRaw)
+        val totalTax = round2(cgstAmount + sgstAmount + igstAmount)
+        val tcsBase = round2(taxableTotal + totalTax)
+        val tcs = round2(tcsBase * safeTcsPct / 100.0)
+        val grossBeforeRound = round2(tcsBase + tcs - safeTds)
+        val net = if (applyRoundOff) round(grossBeforeRound) else grossBeforeRound
+        val roundOff = round2(net - grossBeforeRound)
+
+        return VoucherTotals(
+            subTotal = subTotal,
+            freightAmount = round2(safeFreight),
+            packingAmount = round2(safePacking),
+            taxableTotal = taxableTotal,
+            cgstAmount = cgstAmount,
+            sgstAmount = sgstAmount,
+            igstAmount = igstAmount,
+            totalTax = totalTax,
+            tcsBase = tcsBase,
+            tcsAmount = tcs,
+            tdsAmount = round2(safeTds),
+            grossBeforeRound = grossBeforeRound,
+            roundOffAmount = roundOff,
+            netAmount = round2(net)
+        )
+    }
+
+    private val NON_BILLABLE_GRN_STATUSES: Set<String> = setOf(
+        "REJECTED", "HOLD", "QC_HOLD", "PENDING", "PENDING_INSPECTION", "INWARD_PENDING", "DRAFT"
+    )
+
+    fun resolveGrnBillableAcceptedQty(grn: StoreTxnRecord): Double {
+        val statusUpper = grn.status.trim().uppercase()
+        if (statusUpper in NON_BILLABLE_GRN_STATUSES) return 0.0
+        if (grn.acceptedQty.isFinite() && grn.acceptedQty > 0.0) return grn.acceptedQty
+        if (grn.rejectedQty > 0.0 || grn.missedQty > 0.0 || grn.scrapQty > 0.0) return 0.0
+        return if (grn.qty.isFinite() && grn.qty > 0.0) grn.qty else 0.0
+    }
+
     fun isValidGstSlab(gstPercent: Double): Boolean =
         gstPercent.isFinite() && VALID_GST_SLABS.any { abs(it - gstPercent) < 0.001 }
 
@@ -410,21 +531,63 @@ object AccountsGstValidation {
             issues += "Supplier mismatch: bill is for '${bill.partyName}' but PO '$poNo' belongs to '${po.partyName}'."
         }
 
-        val grnReceivedQty = round2(grnTxns.sumOf {
-            val acc = if (it.acceptedQty > 0) it.acceptedQty else it.qty
-            acc.coerceAtLeast(0.0)
-        })
+        val grnReceivedQty = round2(grnTxns.sumOf { resolveGrnBillableAcceptedQty(it) })
+        if (grnReceivedQty <= 0.0) {
+            val blockedSummary = grnTxns.joinToString(", ") {
+                val idLabel = it.docNo.ifBlank { "GRN" }
+                "$idLabel (${it.status.ifBlank { "UNINSPECTED" }})"
+            }
+            issues += "GRN(s) against PO '$poNo' have 0 billable accepted quantity ($blockedSummary)."
+        }
+        val poLinesQty = round2(GvplPurchaseCatalog.parsePurchaseLineItems(po).sumOf { it.qty.coerceAtLeast(0.0) })
+        val poExpectedQty = if (poLinesQty > 0.0) poLinesQty else round2(po.orderQty.coerceAtLeast(0.0))
+
         val billLines = GvplSalesCatalog.parseSalesLines(bill.itemsJson)
         val billQty = round2(billLines.sumOf { it.qty.coerceAtLeast(0.0) })
-        if (billQty > 0.0 && grnReceivedQty > 0.0 && billQty > grnReceivedQty + 0.001) {
-            issues += "Billed quantity ($billQty) exceeds GRN accepted quantity ($grnReceivedQty)."
+
+        val priorBills = existingVouchers.filter {
+            it.id != bill.id &&
+                it.voucherType.equals("PURCHASE_BILL", true) &&
+                !isVoucherCancelled(it) &&
+                it.soOrPoNo.trim().equals(poNo, true)
+        }
+        val priorBilledQty = round2(priorBills.sumOf { pv ->
+            GvplSalesCatalog.parseSalesLines(pv.itemsJson).sumOf { it.qty.coerceAtLeast(0.0) }
+        })
+        val priorBilledAmt = round2(priorBills.sumOf { it.netAmount.coerceAtLeast(0.0) })
+        val cumQty = round2(priorBilledQty + billQty)
+        val cumAmt = round2(priorBilledAmt + bill.netAmount)
+
+        if (cumQty > 0.0 && grnReceivedQty > 0.0 && cumQty > grnReceivedQty + 0.001) {
+            issues += if (priorBilledQty > 0.0) {
+                "Cumulative billed quantity ($cumQty: prior $priorBilledQty + current $billQty) exceeds GRN accepted quantity ($grnReceivedQty)."
+            } else {
+                "Billed quantity ($billQty) exceeds GRN accepted quantity ($grnReceivedQty)."
+            }
         }
 
-        val variance = round2(bill.netAmount - po.netAmount)
-        if (po.netAmount > 0.0 && abs(variance) > amountTolerance) {
-            issues += "Bill amount (₹${"%.2f".format(Locale.US, bill.netAmount)}) differs from PO amount (₹${"%.2f".format(Locale.US, po.netAmount)}) by ₹${"%.2f".format(Locale.US, abs(variance))} (tolerance ₹${"%.0f".format(Locale.US, amountTolerance)})."
-        } else if (po.netAmount > 0.0 && abs(variance) > 0.01) {
-            warnings += "Minor rounding variance of ₹${"%.2f".format(Locale.US, variance)} vs PO."
+        val variance = round2(cumAmt - po.netAmount)
+        if (po.netAmount > 0.0) {
+            if (cumAmt > po.netAmount + amountTolerance) {
+                issues += if (priorBilledAmt > 0.0) {
+                    "Cumulative billed amount (₹${"%.2f".format(Locale.US, cumAmt)} = prior ₹${"%.2f".format(Locale.US, priorBilledAmt)} + current ₹${"%.2f".format(Locale.US, bill.netAmount)}) exceeds PO amount (₹${"%.2f".format(Locale.US, po.netAmount)}) by ₹${"%.2f".format(Locale.US, variance)} (tolerance ₹${"%.0f".format(Locale.US, amountTolerance)})."
+                } else {
+                    "Bill amount (₹${"%.2f".format(Locale.US, bill.netAmount)}) differs from PO amount (₹${"%.2f".format(Locale.US, po.netAmount)}) by ₹${"%.2f".format(Locale.US, abs(variance))} (tolerance ₹${"%.0f".format(Locale.US, amountTolerance)})."
+                }
+            } else if (cumAmt < po.netAmount - amountTolerance) {
+                val isPartialBill =
+                    priorBills.isNotEmpty() ||
+                        (billQty > 0.0 && grnReceivedQty > 0.0 && cumQty < grnReceivedQty - 0.001) ||
+                        (billQty > 0.0 && poExpectedQty > 0.0 && cumQty < poExpectedQty - 0.001)
+                if (isPartialBill) {
+                    val pending = round2(po.netAmount - cumAmt)
+                    warnings += "Partial billing active against PO '$poNo': cumulative ₹${"%.2f".format(Locale.US, cumAmt)} billed of ₹${"%.2f".format(Locale.US, po.netAmount)} (₹${"%.2f".format(Locale.US, pending)} remaining)."
+                } else {
+                    issues += "Bill amount (₹${"%.2f".format(Locale.US, bill.netAmount)}) differs from PO amount (₹${"%.2f".format(Locale.US, po.netAmount)}) by ₹${"%.2f".format(Locale.US, abs(variance))} (tolerance ₹${"%.0f".format(Locale.US, amountTolerance)})."
+                }
+            } else if (abs(variance) > 0.01) {
+                warnings += "Minor rounding variance of ₹${"%.2f".format(Locale.US, variance)} vs PO."
+            }
         }
 
         val finalStatus = if (issues.isEmpty()) "MATCHED" else "MISMATCH"
@@ -627,7 +790,11 @@ object AccountsGstValidation {
         todayIso: String,
         dueDateIso: String,
         gstType: String = "CGST_SGST",
-        defaultGstPercent: Double = 18.0
+        defaultGstPercent: Double = 18.0,
+        freightAmount: Double = 0.0,
+        packingAmount: Double = 0.0,
+        tcsPercent: Double = 0.0,
+        tdsPercent: Double = 0.0
     ): InvoiceFromDcPlan {
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
@@ -724,15 +891,24 @@ object AccountsGstValidation {
             "WITHOUT_GST" -> "EXEMPT"
             else -> gstType.trim().uppercase().ifBlank { "CGST_SGST" }
         }
-        val subTotal = round2(resolvedLines.sumOf {
-            val gross = it.qty * it.price
-            gross - (gross * (it.discPercent.coerceIn(0.0, 100.0) / 100.0))
-        })
-        val effectiveGstPct = if (normGstType == "EXEMPT") 0.0 else (resolvedLines.firstOrNull()?.gstPercent ?: defaultGstPercent)
-        val totals = computeVoucherTotals(
-            subTotal = subTotal,
+        val baseTotals = computeMixedGstVoucherTotals(
+            lines = resolvedLines,
             gstType = normGstType,
-            gstPercent = effectiveGstPct,
+            freightAmount = freightAmount,
+            packingAmount = packingAmount,
+            fallbackGstPercent = defaultGstPercent,
+            applyRoundOff = false
+        )
+        val safeTdsPct = if (tdsPercent.isFinite() && tdsPercent > 0.0) tdsPercent else 0.0
+        val computedTds = if (safeTdsPct > 0.0) round2(baseTotals.subTotal * safeTdsPct / 100.0) else 0.0
+        val totals = computeMixedGstVoucherTotals(
+            lines = resolvedLines,
+            gstType = normGstType,
+            freightAmount = freightAmount,
+            packingAmount = packingAmount,
+            fallbackGstPercent = defaultGstPercent,
+            tcsPercent = tcsPercent,
+            tdsAmount = computedTds,
             applyRoundOff = true
         )
         val itemsArr = JSONArray()
@@ -766,9 +942,13 @@ object AccountsGstValidation {
             transportName = dc.transportName.trim(),
             itemsJson = itemsArr.toString(),
             subTotal = totals.subTotal,
+            freightAmount = totals.freightAmount,
+            packingAmount = totals.packingAmount,
             cgstAmount = totals.cgstAmount,
             sgstAmount = totals.sgstAmount,
             igstAmount = totals.igstAmount,
+            tcsAmount = totals.tcsAmount,
+            tdsAmount = totals.tdsAmount,
             roundOffAmount = totals.roundOffAmount,
             netAmount = totals.netAmount,
             paidAmount = 0.0,
@@ -967,6 +1147,13 @@ object AccountsGstValidation {
         }
         if (!record.amount.isFinite() || record.amount <= 0.0) {
             errors += "Computed TDS/TCS amount must be greater than zero."
+        } else if (record.taxableBase.isFinite() && record.taxableBase > 0.0 &&
+            record.ratePercent.isFinite() && record.ratePercent > 0.0
+        ) {
+            val expectedAmt = round2(record.taxableBase * record.ratePercent / 100.0)
+            if (abs(record.amount - expectedAmt) > 1.0) {
+                errors += "Entered TDS/TCS amount (₹${"%.2f".format(Locale.US, record.amount)}) does not match ₹${"%.2f".format(Locale.US, expectedAmt)} (${record.ratePercent}% of ₹${"%.2f".format(Locale.US, record.taxableBase)}, ±₹1 rounding allowed)."
+            }
         }
         val refClean = record.voucherRefNo.trim().lowercase()
         val partyClean = record.partyName.trim().lowercase()

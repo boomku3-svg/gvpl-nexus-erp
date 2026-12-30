@@ -3172,7 +3172,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     const session = await connectGoogleDrivePopup(handles.auth, {
-      loginHint: driveLink?.email || user?.email || undefined,
+      loginHint: forceConsent ? undefined : (driveLink?.email || undefined),
       forceConsent,
     });
     setDriveSession(session);
@@ -9834,45 +9834,56 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const buildWorkspaceBackupJson = (): string => {
-    const strip = <T extends { id: string }>(arr: T[]) =>
-      arr.map(({ id, ...rest }) => ({ _id: id, ...rest }));
+    const toDocMap = <T extends { id: string }>(arr: T[]): Record<string, Omit<T, 'id'>> => {
+      const out: Record<string, Omit<T, 'id'>> = {};
+      for (const item of arr) {
+        const { id, ...rest } = item;
+        const docId = (id || '').trim() || slugId('doc');
+        out[docId] = rest;
+      }
+      return out;
+    };
+    const collections = {
+      [FIRESTORE_COLLECTIONS.COMPANY_INFO]: companyInfo ? toDocMap([companyInfo]) : {},
+      [FIRESTORE_COLLECTIONS.CONFIG_MASTERS]: toDocMap(configMasters),
+      [FIRESTORE_COLLECTIONS.EMPLOYEES]: toDocMap(employees),
+      [FIRESTORE_COLLECTIONS.PARTIES]: toDocMap(parties),
+      [FIRESTORE_COLLECTIONS.ITEMS]: toDocMap(items),
+      [FIRESTORE_COLLECTIONS.PURCHASE_ORDERS]: toDocMap(rawPurchaseDocs),
+      [FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS]: toDocMap(rawStoreTxns),
+      [FIRESTORE_COLLECTIONS.PRCS]: toDocMap(rawPrcOrders),
+      [FIRESTORE_COLLECTIONS.PROCESS_LOGS]: toDocMap(rawProcessLogs),
+      [FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS]: toDocMap(rawOutsourceChallans),
+      [FIRESTORE_COLLECTIONS.QC_RECORDS]: toDocMap(rawQcRecords),
+      [FIRESTORE_COLLECTIONS.SALES_DOCS]: toDocMap(rawSalesDocs),
+      [FIRESTORE_COLLECTIONS.DISPATCHES]: toDocMap(rawDispatchRecords),
+      [FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE]: toDocMap(rawShiftAttendance),
+      [FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME]: toDocMap(rawMachineDowntime),
+      [FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS]: toDocMap(rawFinanceVouchers),
+      [FIRESTORE_COLLECTIONS.VALVE_SERIALS]: toDocMap(rawValveSerials),
+      [FIRESTORE_COLLECTIONS.BOM_DEFINITIONS]: toDocMap(bomDefinitions),
+      [FIRESTORE_COLLECTIONS.CAPA_RECORDS]: toDocMap(rawCapaRecords),
+      [FIRESTORE_COLLECTIONS.VENDOR_RATES]: toDocMap(vendorRates),
+      [FIRESTORE_COLLECTIONS.FACTORY_EXPENSES]: toDocMap(rawFactoryExpenses),
+      [FIRESTORE_COLLECTIONS.PAYROLL_RECORDS]: toDocMap(payrollRecords),
+      [FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS]: toDocMap(gateAndAuditRecords),
+      [FIRESTORE_COLLECTIONS.TOOLING_ASSETS]: toDocMap(toolingAssets),
+      [FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS]: toDocMap(qaComplianceRecords),
+      [FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS]: toDocMap(crmServiceRecords),
+      [FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS]: toDocMap(bankingComplianceRecords),
+      [FIRESTORE_COLLECTIONS.IBR_MTCS]: toDocMap(ibrMtcs),
+      [FIRESTORE_COLLECTIONS.IBR_LOGS]: toDocMap(ibrLogs),
+      [FIRESTORE_COLLECTIONS.IBR_MOVES]: toDocMap(ibrMoves),
+      [FIRESTORE_COLLECTIONS.IBR_ORDERS]: toDocMap(ibrOrders),
+    };
+    const totalDocuments = Object.values(collections).reduce((sum, m) => sum + Object.keys(m).length, 0);
     const payload = {
+      app: 'GVPL Nexus ERP',
       schemaVersion: 'GVPL_NEXUS_BACKUP_V4',
       workspaceId: ERP_CONSTANTS.WORKSPACE_ID,
-      exportedAt: nowDisplayTime(),
-      collections: {
-        [FIRESTORE_COLLECTIONS.COMPANY_INFO]: companyInfo ? strip([companyInfo]) : [],
-        [FIRESTORE_COLLECTIONS.CONFIG_MASTERS]: strip(configMasters),
-        [FIRESTORE_COLLECTIONS.EMPLOYEES]: strip(employees),
-        [FIRESTORE_COLLECTIONS.PARTIES]: strip(parties),
-        [FIRESTORE_COLLECTIONS.ITEMS]: strip(items),
-        [FIRESTORE_COLLECTIONS.PURCHASE_ORDERS]: strip(rawPurchaseDocs),
-        [FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS]: strip(rawStoreTxns),
-        [FIRESTORE_COLLECTIONS.PRCS]: strip(rawPrcOrders),
-        [FIRESTORE_COLLECTIONS.PROCESS_LOGS]: strip(rawProcessLogs),
-        [FIRESTORE_COLLECTIONS.OUTSOURCE_CHALLANS]: strip(rawOutsourceChallans),
-        [FIRESTORE_COLLECTIONS.QC_RECORDS]: strip(rawQcRecords),
-        [FIRESTORE_COLLECTIONS.SALES_DOCS]: strip(rawSalesDocs),
-        [FIRESTORE_COLLECTIONS.DISPATCHES]: strip(rawDispatchRecords),
-        [FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE]: strip(rawShiftAttendance),
-        [FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME]: strip(rawMachineDowntime),
-        [FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS]: strip(rawFinanceVouchers),
-        [FIRESTORE_COLLECTIONS.VALVE_SERIALS]: strip(rawValveSerials),
-        [FIRESTORE_COLLECTIONS.BOM_DEFINITIONS]: strip(bomDefinitions),
-        [FIRESTORE_COLLECTIONS.CAPA_RECORDS]: strip(rawCapaRecords),
-        [FIRESTORE_COLLECTIONS.VENDOR_RATES]: strip(vendorRates),
-        [FIRESTORE_COLLECTIONS.FACTORY_EXPENSES]: strip(rawFactoryExpenses),
-        [FIRESTORE_COLLECTIONS.PAYROLL_RECORDS]: strip(payrollRecords),
-        [FIRESTORE_COLLECTIONS.GATE_AND_AUDIT_RECORDS]: strip(gateAndAuditRecords),
-        [FIRESTORE_COLLECTIONS.TOOLING_ASSETS]: strip(toolingAssets),
-        [FIRESTORE_COLLECTIONS.QA_COMPLIANCE_RECORDS]: strip(qaComplianceRecords),
-        [FIRESTORE_COLLECTIONS.CRM_AND_SERVICE_RECORDS]: strip(crmServiceRecords),
-        [FIRESTORE_COLLECTIONS.BANKING_COMPLIANCE_RECORDS]: strip(bankingComplianceRecords),
-        [FIRESTORE_COLLECTIONS.IBR_MTCS]: strip(ibrMtcs),
-        [FIRESTORE_COLLECTIONS.IBR_LOGS]: strip(ibrLogs),
-        [FIRESTORE_COLLECTIONS.IBR_MOVES]: strip(ibrMoves),
-        [FIRESTORE_COLLECTIONS.IBR_ORDERS]: strip(ibrOrders),
-      },
+      exportedAt: new Date().toISOString(),
+      totalDocuments,
+      collections,
     };
     return JSON.stringify(payload, null, 2);
   };
@@ -9884,24 +9895,46 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return 0;
     }
     try {
-      const parsed = JSON.parse(jsonText) as { collections?: Record<string, Array<Record<string, unknown>>> };
-      if (!parsed?.collections || typeof parsed.collections !== 'object') {
+      const parsed = JSON.parse(jsonText) as { collections?: Record<string, unknown> };
+      if (!parsed?.collections || typeof parsed.collections !== 'object' || Array.isArray(parsed.collections)) {
         throw new Error('Invalid GVPL JSON backup file: missing collections.');
       }
       const membersList = activeMemberUids.length ? activeMemberUids : [user.uid];
       let restored = 0;
-      for (const [colName, docs] of Object.entries(parsed.collections)) {
-        if (!COLLECTION_ALLOWED_KEYS[colName] || !Array.isArray(docs)) continue;
-        for (const rawDoc of docs) {
-          const docId = typeof rawDoc._id === 'string' && rawDoc._id.trim() ? rawDoc._id.trim() : slugId('rst');
+      for (const [colName, colRaw] of Object.entries(parsed.collections)) {
+        if (!COLLECTION_ALLOWED_KEYS[colName]) continue;
+        const entries = Array.isArray(colRaw)
+          ? colRaw
+              .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
+              .map((rawDoc, idx) => {
+                const docId =
+                  typeof rawDoc._id === 'string' && rawDoc._id.trim()
+                    ? rawDoc._id.trim()
+                    : typeof rawDoc.id === 'string' && rawDoc.id.trim()
+                      ? rawDoc.id.trim()
+                      : slugId(`rst_${idx}`);
+                return [docId, rawDoc] as const;
+              })
+          : colRaw && typeof colRaw === 'object'
+            ? Object.entries(colRaw as Record<string, unknown>)
+                .filter(
+                  (entry): entry is [string, Record<string, unknown>] =>
+                    Boolean(entry[0].trim() && entry[1] && typeof entry[1] === 'object' && !Array.isArray(entry[1])),
+                )
+            : [];
+        for (const [docId, rawDoc] of entries) {
           const clean = sanitizePayloadForCollection(colName, rawDoc);
-          await setDoc(doc(wsCol(handles.db, colName), docId), {
-            ...clean,
-            memberUids: membersList,
-            createdBy: user.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          await setDoc(
+            doc(wsCol(handles.db, colName), docId),
+            {
+              ...clean,
+              memberUids: membersList,
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
           restored++;
         }
       }

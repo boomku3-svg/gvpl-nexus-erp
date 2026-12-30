@@ -57,7 +57,11 @@ if (!isPlainObject(parsed)) {
 if (parsed.app !== 'GVPL Nexus ERP') {
   fail(`Unexpected app header: ${String(parsed.app)}`);
 }
-if (parsed.schemaVersion !== 'GVPL_NEXUS_BACKUP_V4') {
+const isSupportedSchema =
+  parsed.schemaVersion === 'GVPL_NEXUS_BACKUP_V4' ||
+  parsed.schemaVersion === 2 ||
+  parsed.schemaVersion === '2';
+if (!isSupportedSchema) {
   fail(`Unexpected schemaVersion: ${String(parsed.schemaVersion)}`);
 }
 if (typeof parsed.exportedAt !== 'string' || Number.isNaN(Date.parse(parsed.exportedAt))) {
@@ -70,6 +74,28 @@ if (!isPlainObject(parsed.collections)) {
   fail('Missing or invalid collections object.');
 }
 
+function validateCollectionPayload(colName, payload, requiredLabel = 'Collection') {
+  if (Array.isArray(payload)) {
+    for (let i = 0; i < payload.length; i += 1) {
+      if (!isPlainObject(payload[i])) {
+        fail(`${requiredLabel} "${colName}" entry at index ${i} is not a valid object.`);
+      }
+    }
+    return payload.length;
+  }
+  if (isPlainObject(payload)) {
+    const entries = Object.entries(payload);
+    for (const [docId, docVal] of entries) {
+      if (!docId || !isPlainObject(docVal)) {
+        fail(`${requiredLabel} "${colName}" entry "${docId}" is not a valid document object.`);
+      }
+    }
+    return entries.length;
+  }
+  fail(`${requiredLabel} "${colName}" must be an object map or an array.`);
+  return 0;
+}
+
 let totalDocs = 0;
 const missingCollections = [];
 for (const colName of REQUIRED_COLLECTIONS) {
@@ -77,16 +103,7 @@ for (const colName of REQUIRED_COLLECTIONS) {
     missingCollections.push(colName);
     continue;
   }
-  const rows = parsed.collections[colName];
-  if (!Array.isArray(rows)) {
-    fail(`Collection "${colName}" must be an array.`);
-  }
-  for (let i = 0; i < rows.length; i += 1) {
-    if (!isPlainObject(rows[i])) {
-      fail(`Collection "${colName}" entry at index ${i} is not a valid object.`);
-    }
-  }
-  totalDocs += rows.length;
+  totalDocs += validateCollectionPayload(colName, parsed.collections[colName], 'Collection');
 }
 
 if (missingCollections.length > 0) {
@@ -95,16 +112,7 @@ if (missingCollections.length > 0) {
 
 for (const colName of OPTIONAL_ARRAY_COLLECTIONS) {
   if (!(colName in parsed.collections)) continue;
-  const rows = parsed.collections[colName];
-  if (!Array.isArray(rows)) {
-    fail(`Optional collection "${colName}" must be an array when present.`);
-  }
-  for (let i = 0; i < rows.length; i += 1) {
-    if (!isPlainObject(rows[i])) {
-      fail(`Optional collection "${colName}" entry at index ${i} is not a valid object.`);
-    }
-  }
-  totalDocs += rows.length;
+  totalDocs += validateCollectionPayload(colName, parsed.collections[colName], 'Optional collection');
 }
 
 const isDryRun = parsed.source === 'github-actions-dry-run';
@@ -113,5 +121,5 @@ if (!isDryRun && !isPlainObject(parsed.workspaceMeta)) {
 }
 
 console.log(
-  `Backup verified OK: schema=${parsed.schemaVersion}, workspace=${parsed.workspaceId}, exportedAt=${parsed.exportedAt}, collections=${Object.keys(parsed.collections).length}, documents=${totalDocs}.`
+  `Backup verification OK: schema=${parsed.schemaVersion}, workspace=${parsed.workspaceId}, exportedAt=${parsed.exportedAt}, collections=${Object.keys(parsed.collections).length}, documents=${totalDocs}.`
 );

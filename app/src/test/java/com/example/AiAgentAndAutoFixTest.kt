@@ -124,6 +124,33 @@ class AiAgentAndAutoFixTest {
                 mapOf("itemName" to "Valve Body", "minStockQty" to "-1")
             )
         )
+        // CREATE_FINANCE_VOUCHER_DRAFT rejects missing, zero, or negative amounts
+        assertNotNull(
+            AiActionExecutor.validatePayload(
+                "CREATE_FINANCE_VOUCHER_DRAFT",
+                mapOf("partyName" to "Alpha")
+            )
+        )
+        assertNotNull(
+            AiActionExecutor.validatePayload(
+                "CREATE_FINANCE_VOUCHER_DRAFT",
+                mapOf("partyName" to "Alpha", "amount" to "0")
+            )
+        )
+        assertNotNull(
+            AiActionExecutor.validatePayload(
+                "CREATE_FINANCE_VOUCHER_DRAFT",
+                mapOf("partyName" to "Alpha", "amount" to "-250")
+            )
+        )
+        assertNull(
+            AiActionExecutor.validatePayload(
+                "CREATE_FINANCE_VOUCHER_DRAFT",
+                mapOf("partyName" to "Alpha", "amount" to "1500", "voucherType" to "RECEIPT")
+            )
+        )
+        assertEquals("RCPT", com.example.data.AccountsGstValidation.voucherPrefix("RECEIPT"))
+        assertEquals("PAY", com.example.data.AccountsGstValidation.voucherPrefix("PAYMENT"))
     }
 
     @Test

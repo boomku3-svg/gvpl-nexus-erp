@@ -230,8 +230,10 @@ object AiSettingsEngine {
         if (!personalCheck.isBlank && (!personalCheck.isValid || personalCheck.isWarningOnly)) {
             warnings += "Personal Key: ${personalCheck.message}"
         }
+        var wsKeyCheck: ApiKeyValidationResult? = null
         if (isAdmin) {
             val wsCheck = validateApiKeyFormat(adminSharedKey.ifBlank { sharedPublic?.sharedApiKey.orEmpty() })
+            wsKeyCheck = wsCheck
             if (!wsCheck.isBlank && (!wsCheck.isValid || wsCheck.isWarningOnly)) {
                 warnings += "Workspace Key: ${wsCheck.message}"
             }
@@ -258,10 +260,15 @@ object AiSettingsEngine {
             AiKeyPreference.AUTO, AiKeyPreference.FIREBASE_AI -> Unit
         }
 
+        val isPersonalActive = !creds.useFirebaseAi && creds.sourceLabel.startsWith("Personal", ignoreCase = true)
+        val isWorkspaceActive = !creds.useFirebaseAi && creds.sourceLabel.startsWith("Workspace Shared Key", ignoreCase = true)
+        val activePersonalInvalid = isPersonalActive && !personalCheck.isValid
+        val activeWorkspaceInvalid = isWorkspaceActive && wsKeyCheck?.isValid == false
         val readiness = when {
             creds.useFirebaseAi -> AiConfigReadiness.FIREBASE_AI
             creds.apiKey.isBlank() -> AiConfigReadiness.NEEDS_KEY
-            warnings.any { it.startsWith("Personal Key:") && !personalCheck.isValid } -> AiConfigReadiness.WARNING
+            activePersonalInvalid || activeWorkspaceInvalid ||
+                warnings.any { it.startsWith("Personal Key:") && !personalCheck.isValid } -> AiConfigReadiness.WARNING
             else -> AiConfigReadiness.READY
         }
 

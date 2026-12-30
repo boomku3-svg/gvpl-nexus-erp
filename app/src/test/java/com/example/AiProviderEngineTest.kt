@@ -194,5 +194,32 @@ class AiProviderEngineTest {
         assertTrue(settings.isOpenAiCompatActive())
         assertEquals(orCfg.apiKey, settings.activeCompatConfig().apiKey)
         assertEquals(nvCfg.apiKey, settings.nvidia.apiKey)
+
+        // OpenRouter reasoning field fallback in both SSE and non-streaming responses
+        val orAcc = NvidiaSseAccumulator()
+        orAcc.pushLine("data: {\"choices\":[{\"delta\":{\"reasoning\":\"Step OR\"}}]}")
+        orAcc.pushLine("data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}")
+        orAcc.pushLine("data: [DONE]")
+        assertEquals("Step OR", orAcc.reasoning())
+        assertEquals("Done", orAcc.content())
+
+        val (nsContent, nsReasoning) = AiProviderEngine.extractNonStreamingContent(
+            """{"choices":[{"message":{"content":"OK","reasoning":"Because A"}}]}"""
+        )
+        assertEquals("OK", nsContent)
+        assertEquals("Because A", nsReasoning)
+
+        val or401 = AiProviderEngine.classifyHttpError(
+            status = 401,
+            bodyText = "",
+            baseUrl = AiProviderEngine.DEFAULT_OPENROUTER_BASE_URL
+        )
+        assertTrue(or401.message.contains("OpenRouter"))
+        val nv429 = AiProviderEngine.classifyHttpError(
+            status = 429,
+            bodyText = "",
+            baseUrl = AiProviderEngine.DEFAULT_BASE_URL
+        )
+        assertTrue(nv429.message.contains("NVIDIA"))
     }
 }

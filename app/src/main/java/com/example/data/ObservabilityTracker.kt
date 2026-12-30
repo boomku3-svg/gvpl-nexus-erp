@@ -152,15 +152,18 @@ class ObservabilityTracker(
             Regex("""nvapi-[0-9A-Za-z\-_]{16,}"""),
             Regex("""github_pat_[0-9A-Za-z_]{16,}"""),
             Regex("""ghp_[0-9A-Za-z]{16,}"""),
-            Regex("""sk-[0-9A-Za-z\-_]{16,}"""),
-            Regex("""(?i)Bearer\s+[A-Za-z0-9._\-]{12,}""")
+            Regex("""sk-or-v1-[0-9A-Za-z\-_]{8,}"""),
+            Regex("""sk-or-[0-9A-Za-z\-_]{8,}"""),
+            Regex("""sk-[0-9A-Za-z\-_]{16,}""")
         )
+        private val BEARER_PATTERN = Regex("""(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}""")
 
         fun scrubSecrets(raw: String): String {
             var s = raw
             for (p in SECRET_PATTERNS) {
                 s = s.replace(p, "[REDACTED]")
             }
+            s = s.replace(BEARER_PATTERN, "$1[REDACTED]")
             return s.take(180)
         }
 

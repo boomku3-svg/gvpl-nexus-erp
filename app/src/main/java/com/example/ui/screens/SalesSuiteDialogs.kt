@@ -53,6 +53,8 @@ import com.example.data.MachineDowntimeRecord
 import com.example.data.PackingBatchRow
 import com.example.data.PackingDispatchEngine
 import com.example.data.ComplianceGateResult
+import com.example.data.ConflictAnalysisResult
+import com.example.data.ConflictDiffEngine
 import com.example.data.QaComplianceRecord
 import com.example.data.SalesGovernanceMeta
 import com.example.data.SalesQapMeta
@@ -72,6 +74,7 @@ import com.example.data.SalesOrderEngineeringMeta
 import com.example.data.SalesValidation
 import androidx.compose.ui.platform.LocalContext
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.ConflictDiffDialog
 import com.example.ui.components.DriveAttachmentPickerField
 import com.example.ui.components.ErpDropdownField
 import com.example.ui.components.ErpFormatters
@@ -410,6 +413,18 @@ fun SalesDocumentFormDialog(
     var remark by remember { mutableStateOf(ValveLifecycleEngine.stripSalesQapMeta(initial?.remark ?: "")) }
     var qapMeta by remember { mutableStateOf(ValveLifecycleEngine.parseSalesQapMeta(initial?.remark)) }
     var pendingQapGate by remember { mutableStateOf<ComplianceGateResult?>(null) }
+    val conflictBaseline = remember(initial?.id) {
+        initial?.takeIf { it.id.isNotBlank() }?.let {
+            ConflictDiffEngine.createBaseline(
+                entityType = docType,
+                entityId = it.id,
+                label = it.docNo.ifBlank { it.id },
+                recordFields = ConflictDiffEngine.salesDocToConflictFields(it)
+            )
+        }
+    }
+    var conflictAnalysis by remember { mutableStateOf<ConflictAnalysisResult?>(null) }
+    var pendingConflictRecord by remember { mutableStateOf<Pair<SalesDocRecord, String?>?>(null) }
 
     var editingLineIndex by remember { mutableStateOf<Int?>(null) }
     var showLineEditor by remember { mutableStateOf(false) }
@@ -589,6 +604,22 @@ fun SalesDocumentFormDialog(
             }
             docFormError = null
             val markCompletedId = if (initial == null && sourceDocId.isNotBlank()) sourceDocId else null
+            if (initial?.id?.isNotBlank() == true && conflictBaseline != null) {
+                val liveServer = allSalesDocs.firstOrNull { it.id == initial.id }
+                if (liveServer != null) {
+                    val analysis = ConflictDiffEngine.analyze(
+                        baseline = conflictBaseline,
+                        localFields = ConflictDiffEngine.salesDocToConflictFields(record),
+                        serverFields = ConflictDiffEngine.salesDocToConflictFields(liveServer),
+                        specs = ConflictDiffEngine.SALES_ORDER_FIELDS
+                    )
+                    if (analysis.hasConflict) {
+                        pendingConflictRecord = record to markCompletedId
+                        conflictAnalysis = analysis
+                        return@ErpFormDialog
+                    }
+                }
+            }
             onSave(record, markCompletedId)
             onDismiss()
         }
@@ -1326,6 +1357,32 @@ fun SalesDocumentFormDialog(
                 quickAddTarget = null
             },
             onDismiss = { quickAddTarget = null }
+        )
+    }
+
+    conflictAnalysis?.let { activeAnalysis ->
+        val pendingPair = pendingConflictRecord
+        val editId = initial?.id.orEmpty()
+        ConflictDiffDialog(
+            analysis = activeAnalysis,
+            onApplyMerge = { resolvedItems ->
+                val liveServer = allSalesDocs.firstOrNull { it.id == editId } ?: initial
+                if (pendingPair != null && liveServer != null) {
+                    val merged = ConflictDiffEngine.applySalesDocResolutions(
+                        server = liveServer,
+                        localCandidate = pendingPair.first,
+                        resolvedItems = resolvedItems
+                    )
+                    onSave(merged, pendingPair.second)
+                }
+                conflictAnalysis = null
+                pendingConflictRecord = null
+                onDismiss()
+            },
+            onDismiss = {
+                conflictAnalysis = null
+                pendingConflictRecord = null
+            }
         )
     }
 }

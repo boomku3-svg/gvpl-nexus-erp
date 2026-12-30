@@ -12,7 +12,7 @@ private const val KEY_LAST_CRASH_MSG = "last_crash_summary"
 private const val KEY_LAST_CRASH_AT = "last_crash_at"
 
 private val SECRET_TOKEN_REGEX = Regex(
-    "(ghp_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|nvapi-[A-Za-z0-9_-]{8,}|sk-or-v1-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{12,})"
+    "(ghp_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|nvapi-[A-Za-z0-9_-]{8,}|sk-or-v1-[A-Za-z0-9_-]{8,}|sk-or-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{12,}|(?i)Bearer\\s+[A-Za-z0-9._\\-]{10,})"
 )
 
 fun sanitizeCrashText(raw: String?): String =

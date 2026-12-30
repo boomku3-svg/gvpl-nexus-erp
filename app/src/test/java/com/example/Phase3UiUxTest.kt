@@ -8,7 +8,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class Phase3UiUxTest {
 
     @Test
@@ -102,5 +107,67 @@ class Phase3UiUxTest {
                 LocaleAndStepHelpers.scoreTraceabilityMatch("ht-9", listOf("VLV-01", "HT-99"))
         )
         assertEquals(0, LocaleAndStepHelpers.scoreTraceabilityMatch("zzz", listOf("VLV-01")))
+    }
+
+    @Test
+    fun conflictDiffEngineSupportsPrcOutsourceChallanAndSalesDocTypedMerges() {
+        val baseChallan = com.example.data.OutsourceChallanRecord(
+            id = "oc1",
+            challanNo = "JW/26-27/001",
+            vendorName = "Precision Machining",
+            processName = "CNC Turning",
+            challanQty = 10.0,
+            okQty = 0.0,
+            rejQty = 0.0,
+            pendingQty = 10.0,
+            status = "SENT",
+            remark = "Batch 1"
+        )
+        val localChallan = baseChallan.copy(okQty = 6.0, pendingQty = 4.0, remark = "Local QC note")
+        val serverChallan = baseChallan.copy(vehicleNo = "GJ-01-AB-1234", remark = "Server transport note")
+
+        val baseSnap = ConflictDiffEngine.createBaseline(
+            entityType = "OUTSOURCE_CHALLAN",
+            entityId = "oc1",
+            label = "JW/26-27/001",
+            recordFields = ConflictDiffEngine.challanToConflictFields(baseChallan)
+        )
+        val analysis = ConflictDiffEngine.analyze(
+            baseline = baseSnap,
+            localFields = ConflictDiffEngine.challanToConflictFields(localChallan),
+            serverFields = ConflictDiffEngine.challanToConflictFields(serverChallan),
+            specs = ConflictDiffEngine.OUTSOURCE_CHALLAN_FIELDS
+        )
+        assertTrue(analysis.hasConflict)
+        assertEquals(1, analysis.conflictCount)
+        assertEquals(FieldDiffKind.CONFLICT, analysis.items.first { it.key == "remark" }.kind)
+
+        val resolved = ConflictDiffEngine.setFieldResolution(analysis.items, "remark", FieldResolutionChoice.SERVER)
+        val mergedChallan = ConflictDiffEngine.applyChallanResolutions(serverChallan, localChallan, resolved)
+        assertEquals(6.0, mergedChallan.okQty, 0.001)
+        assertEquals("GJ-01-AB-1234", mergedChallan.vehicleNo)
+        assertEquals(
+            "Server transport note",
+            com.example.data.EnterpriseUpgradeEngine.stripOutsourceScoMeta(mergedChallan.remark)
+        )
+        assertEquals(6.0, com.example.data.EnterpriseUpgradeEngine.parseOutsourceScoMeta(mergedChallan).processedQty, 0.001)
+
+        val baseSo = com.example.data.SalesDocRecord(
+            id = "so1", docType = "SALES_ORDER", docNo = "SO/1",
+            customerName = "Apex", status = "PENDING",
+            termsAndConditions = "[GVPL_SO_GOV]{\"paymentTerms\":\"30 Days\"}[/GVPL_SO_GOV]"
+        )
+        val localSo = baseSo.copy(termsAndConditions = "[GVPL_SO_GOV]{\"paymentTerms\":\"45 Days\"}[/GVPL_SO_GOV]")
+        val serverSo = baseSo.copy(status = "APPROVED")
+        val soAnalysis = ConflictDiffEngine.analyze(
+            baseline = ConflictDiffEngine.createBaseline("SALES_ORDER", "so1", "SO/1", ConflictDiffEngine.salesDocToConflictFields(baseSo)),
+            localFields = ConflictDiffEngine.salesDocToConflictFields(localSo),
+            serverFields = ConflictDiffEngine.salesDocToConflictFields(serverSo),
+            specs = ConflictDiffEngine.SALES_ORDER_FIELDS
+        )
+        assertFalse(soAnalysis.hasConflict)
+        val mergedSo = ConflictDiffEngine.applySalesDocResolutions(serverSo, localSo, soAnalysis.items)
+        assertEquals("APPROVED", mergedSo.status)
+        assertTrue(mergedSo.termsAndConditions.contains("45 Days"))
     }
 }

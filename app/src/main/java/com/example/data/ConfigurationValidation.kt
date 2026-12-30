@@ -90,11 +90,21 @@ object ConfigurationValidation {
         if (!PINCODE_REGEX.matches(pincode)) errors += "Company Pincode must be 4–10 digits."
         if (address.length < 4) errors += "Company Address must be at least 4 characters."
 
-        if (gstin.isNotBlank() && !isValidGstin(gstin)) {
-            errors += "Invalid Company GSTIN format (expected 15-character Indian GSTIN, e.g., 24AABCG1234F1Z5)."
+        if (gstin.isNotBlank()) {
+            if (!isValidGstin(gstin)) {
+                errors += "Invalid Company GSTIN format (expected 15-character Indian GSTIN, e.g., 24AABCG1234F1Z5)."
+            } else if (!GvplAccountCatalog.verifyGstinChecksum(gstin)) {
+                warnings += "Company GSTIN check digit mismatch — please double-check the 15th character."
+            }
         }
         if (pan.isNotBlank() && !isValidPan(pan)) {
             errors += "Invalid PAN format (expected 10 characters, e.g., AABCG1234F)."
+        }
+        if (gstin.length == 15 && isValidGstin(gstin) && pan.length == 10 && isValidPan(pan)) {
+            val embeddedPan = gstin.substring(2, 12)
+            if (embeddedPan != pan) {
+                warnings += "Company PAN ($pan) differs from GSTIN-embedded PAN ($embeddedPan)."
+            }
         }
         if (ifsc.isNotBlank() && !isValidIfsc(ifsc)) {
             errors += "Invalid IFSC format (expected 11 characters, e.g., HDFC0001234)."
@@ -255,7 +265,9 @@ object ConfigurationValidation {
                 if (amountEffect.isBlank()) amountEffect = if (flagB) "Add" else "Deduct"
                 flagB = amountEffect.equals("Add", ignoreCase = true)
                 if (numericA < 0.0 || !numericA.isFinite()) errors += "Sequence cannot be negative."
-                if (numericB < 0.0 || numericB > 100.0 && calcType.equals("Percentage", true)) {
+                if (!numericB.isFinite() || numericB < 0.0) {
+                    errors += "Default amount/percentage cannot be negative."
+                } else if (calcType.equals("Percentage", true) && numericB > 100.0) {
                     errors += "Default percentage must be between 0 and 100."
                 }
             }
