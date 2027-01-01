@@ -42,7 +42,7 @@ enum class PrivateServerProtocol(val label: String) {
     REST_API("REST API / Custom Backend"),
     WEBDAV("WebDAV / Nextcloud / OwnCloud"),
     S3_COMPATIBLE("S3-Compatible (MinIO / R2 / AWS / B2)"),
-    SFTP_FTP_GATEWAY("SFTP / FTP / LAN Gateway Bridge")
+    SFTP_FTP_GATEWAY("LAN HTTP Gateway Bridge (SFTP/FTP/NAS)")
 }
 
 enum class OtherCloudProtocol(val label: String) {
@@ -723,6 +723,16 @@ object UniversalStorageEngine {
         globalAllowLanHttp: Boolean,
         allowlistHosts: List<String> = emptyList()
     ): EndpointValidationResult {
+        val rawHost = profile.hostUrl.trim().trim('"', '\'').trim()
+        if (rawHost.startsWith("sftp://", ignoreCase = true) ||
+            rawHost.startsWith("ftp://", ignoreCase = true) ||
+            rawHost.startsWith("ftps://", ignoreCase = true)
+        ) {
+            return EndpointValidationResult(
+                valid = false,
+                reason = "Raw sftp:// or ftp:// sockets cannot run directly in browser/mobile clients. Start the HTTP/HTTPS LAN Gateway Bridge (port 8787 exposing /api/health, /api/files/*, and /api/db/collections/*) and enter its http:// or https:// URL."
+            )
+        }
         val allowLan = globalAllowLanHttp || profile.allowLanHttp
         val normalized = buildNormalizedBaseUrl(profile.hostUrl, profile.port, profile.useTls, allowLan)
         if (normalized.isBlank()) {
@@ -753,6 +763,15 @@ object UniversalStorageEngine {
                 valid = false,
                 normalizedBaseUrl = normalized,
                 reason = ssrfCheck.reason
+            )
+        }
+        val effectivePort = parsed.port.takeIf { it > 0 }?.toString() ?: profile.port.trim()
+        if (profile.protocol == PrivateServerProtocol.SFTP_FTP_GATEWAY &&
+            (effectivePort == "22" || effectivePort == "21" || effectivePort == "990")
+        ) {
+            return EndpointValidationResult(
+                valid = false,
+                reason = "Port $effectivePort is raw SFTP/FTP, not the HTTP gateway port. Use the LAN HTTP Gateway Bridge port (default 8787) exposing /api/health, /api/files/upload, and /api/db/collections/:name."
             )
         }
         val isLan = isPrivateLanHost(host)
@@ -1273,9 +1292,12 @@ object UniversalStorageEngine {
         val cleanRoot = StoragePathBuilder.sanitizeRootFolder(rootFolder)
         return """
             # ==============================================================================
-            # GVPL NEXUS ERP — SELF-HOSTED PRIVATE SERVER & SFTP/LAN GATEWAY STARTER KIT
+            # GVPL NEXUS ERP — SELF-HOSTED PRIVATE SERVER & LAN/SFTP HTTP GATEWAY STARTER KIT
             # Works on Raspberry Pi 5 + 1 TB NVMe SSD, Office PC/NAS, Docker, or Termux
-            # Zero code changes needed inside the Android or Desktop Web ERP apps.
+            # Protocol Note: Select "LAN HTTP Gateway Bridge (SFTP/FTP/NAS)" and connect
+            # to this HTTP/HTTPS gateway URL (default port 8787 exposing /api/health, /api/files/*,
+            # and /api/db/collections/:name). Never enter raw sftp:// URLs or SSH port 22;
+            # this bridge forwards files to your local disk or SFTP NAS (ssh2-sftp-client).
             # ==============================================================================
             
             # 1) Node.js Express Gateway (server.js) — supports REST DB + Tree File Vault + SHA-256 Integrity

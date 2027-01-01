@@ -463,6 +463,9 @@ export async function testStorageConnectionWeb(
     const canRead = json?.canRead === undefined ? true : Boolean(json.canRead);
     const canWrite = json?.canWrite === undefined ? true : Boolean(json.canWrite);
     const freeText = freeBytes ? ` | Free: ${formatBytesShort(freeBytes)}` : '';
+    const bridgeNote = !isOtherCloud && profile.protocol === 'SFTP_FTP_GATEWAY'
+      ? ' via LAN/SFTP HTTP Gateway Bridge (/api/health & /api/db/collections/*)'
+      : '';
     return {
       status: 'CONNECTED',
       latencyMs,
@@ -470,7 +473,7 @@ export async function testStorageConnectionWeb(
       canWrite,
       freeBytes,
       totalBytes,
-      message: `Connected in ${latencyMs} ms (Read: ${canRead}, Write: ${canWrite})${freeText}`,
+      message: `Connected in ${latencyMs} ms${bridgeNote} (Read: ${canRead}, Write: ${canWrite})${freeText}`,
       testedAt: nowStr,
     };
   } catch (err) {

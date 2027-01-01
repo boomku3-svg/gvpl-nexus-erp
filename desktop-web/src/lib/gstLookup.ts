@@ -78,6 +78,63 @@ function decodePanEntityType(pan: string): string {
   }
 }
 
+function parseGstApiPayload(
+  json: Record<string, unknown>,
+  local: ReturnType<typeof verifyIndianGstin>,
+  stateCode: string,
+  entityType: string,
+  taxRegime: string,
+  sourceLabel: string
+): GstOnlineLookupResult | null {
+  const gstin = local.normalizedGstin;
+  const dataObj = ((json.data as Record<string, unknown> | undefined) || json) as Record<string, unknown>;
+  const lgnm = String(dataObj.lgnm || '').trim();
+  const tradeNam = String(dataObj.tradeNam || '').trim();
+  const bestName = tradeNam || lgnm;
+  if (!bestName) return null;
+
+  const sts = String(dataObj.sts || 'Active').trim();
+  const pradr = (dataObj.pradr as Record<string, unknown> | undefined) || {};
+  const addrObj = (pradr.addr as Record<string, unknown> | undefined) || {};
+  const formattedAdr = String(pradr.adr || '').trim();
+
+  const parts = [
+    String(addrObj.bno || '').trim(),
+    String(addrObj.flno || '').trim(),
+    String(addrObj.bnm || '').trim(),
+    String(addrObj.st || '').trim(),
+    String(addrObj.loc || '').trim(),
+    String(addrObj.dst || '').trim(),
+    String(addrObj.stcd || '').trim(),
+    String(addrObj.pncd || '').trim(),
+  ].filter(Boolean);
+  const address = formattedAdr || Array.from(new Set(parts)).join(', ');
+  const district = String(addrObj.dst || '').trim();
+  const city = district || String(addrObj.loc || '').trim();
+  const state = String(addrObj.stcd || '').trim() || local.stateName;
+  const pincode = String(addrObj.pncd || '').trim();
+
+  return {
+    valid: true,
+    onlineMatched: true,
+    normalizedGstin: gstin,
+    legalName: lgnm,
+    tradeName: tradeNam,
+    address,
+    city,
+    district,
+    state,
+    stateCode,
+    pincode,
+    pan: local.extractedPan,
+    gstStatus: sts,
+    entityType,
+    taxRegime,
+    sourceLabel,
+    message: `${sourceLabel} matched: ${bestName} | Status: ${sts} | ${state} (${stateCode}) | ${taxRegime}`,
+  };
+}
+
 export async function lookupGstinOnline(
   rawGstin: string,
   companyStateCode = '24',
@@ -112,7 +169,41 @@ export async function lookupGstinOnline(
   const taxRegime = stateCode === companyStateCode ? 'Intra-State (CGST + SGST)' : 'Inter-State (IGST)';
   const apiKey = (customApiKey ?? getSavedGstApiKey()).trim();
 
+  // Desktop / Electron IPC proxy (CORS-free, rate-limited, host-allowlisted)
+  if (typeof window !== 'undefined' && typeof window.gvplDesktop?.lookupGstin === 'function') {
+    try {
+      const ipcRes = await window.gvplDesktop.lookupGstin({ gstin, apiKey });
+      if (ipcRes?.ok && ipcRes.data) {
+        const parsed = parseGstApiPayload(
+          ipcRes.data,
+          local,
+          stateCode,
+          entityType,
+          taxRegime,
+          ipcRes.source || 'Desktop GST Proxy'
+        );
+        if (parsed) return parsed;
+      }
+    } catch {
+      // Fall back cleanly to configured web proxy / direct endpoints
+    }
+  }
+
   const endpoints: Array<{ source: string; url: string }> = [];
+  const configuredProxyBase = (() => {
+    try {
+      const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
+      return String(meta?.env?.VITE_GST_LOOKUP_PROXY_URL || '').trim().replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
+  })();
+  if (configuredProxyBase) {
+    endpoints.push({
+      source: 'Configured GST Proxy',
+      url: `${configuredProxyBase}?gstin=${encodeURIComponent(gstin)}`,
+    });
+  }
   if (apiKey) {
     endpoints.push({
       source: 'Custom GST API',
@@ -146,52 +237,8 @@ export async function lookupGstinOnline(
         );
       if (!res.ok) continue;
       const json = (await res.json()) as Record<string, unknown>;
-      const dataObj = ((json.data as Record<string, unknown> | undefined) || json) as Record<string, unknown>;
-      const lgnm = String(dataObj.lgnm || '').trim();
-      const tradeNam = String(dataObj.tradeNam || '').trim();
-      const bestName = tradeNam || lgnm;
-      if (!bestName) continue;
-
-      const sts = String(dataObj.sts || 'Active').trim();
-      const pradr = (dataObj.pradr as Record<string, unknown> | undefined) || {};
-      const addrObj = (pradr.addr as Record<string, unknown> | undefined) || {};
-      const formattedAdr = String(pradr.adr || '').trim();
-
-      const parts = [
-        String(addrObj.bno || '').trim(),
-        String(addrObj.flno || '').trim(),
-        String(addrObj.bnm || '').trim(),
-        String(addrObj.st || '').trim(),
-        String(addrObj.loc || '').trim(),
-        String(addrObj.dst || '').trim(),
-        String(addrObj.stcd || '').trim(),
-        String(addrObj.pncd || '').trim(),
-      ].filter(Boolean);
-      const address = formattedAdr || Array.from(new Set(parts)).join(', ');
-      const district = String(addrObj.dst || '').trim();
-      const city = district || String(addrObj.loc || '').trim();
-      const state = String(addrObj.stcd || '').trim() || local.stateName;
-      const pincode = String(addrObj.pncd || '').trim();
-
-      return {
-        valid: true,
-        onlineMatched: true,
-        normalizedGstin: gstin,
-        legalName: lgnm,
-        tradeName: tradeNam,
-        address,
-        city,
-        district,
-        state,
-        stateCode,
-        pincode,
-        pan: local.extractedPan,
-        gstStatus: sts,
-        entityType,
-        taxRegime,
-        sourceLabel: ep.source,
-        message: `${ep.source} matched: ${bestName} | Status: ${sts} | ${state} (${stateCode}) | ${taxRegime}`,
-      };
+      const parsed = parseGstApiPayload(json, local, stateCode, entityType, taxRegime, ep.source);
+      if (parsed) return parsed;
       } catch {
         // Try next endpoint or fall back to instant decoder
       }

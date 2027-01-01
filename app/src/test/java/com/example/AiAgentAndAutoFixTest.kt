@@ -22,6 +22,7 @@ import com.example.data.StoreTxnRecord
 import com.example.data.WorkspaceIntegritySnapshot
 import com.example.data.WorkspaceMember
 import com.example.data.WorkspaceSession
+import com.example.data.toCreateMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -412,6 +413,36 @@ class AiAgentAndAutoFixTest {
         }
         assertEquals(30, history.size)
         assertEquals("Heal 34", history.first().summary)
+    }
+
+    @Test
+    fun prcValveCategoryNormalizesToRuleEnumAndMaintenanceIndentAndAiHubExist() {
+        assertEquals("FORGED", AiActionExecutor.normalizePrcValveCategory("Gate Valve", "", "2in Class 800 Gate"))
+        assertEquals("FORGED", AiActionExecutor.normalizePrcValveCategory("", "Forged Steel", "25mm Globe"))
+        assertEquals("CAST", AiActionExecutor.normalizePrcValveCategory("Cast Carbon Steel", "", "4in Ball Valve"))
+        assertEquals("CAST", AiActionExecutor.normalizePrcValveCategory("", "CAST", "80mm Check Valve"))
+        assertEquals("CAST", AiActionExecutor.normalizePrcValveCategory("", "", "150# Cast Steel Globe"))
+
+        // Verify ErpDestination includes full-screen AI_ASSISTANT hub parity
+        assertTrue(com.example.data.ErpDestination.entries.any { it == com.example.data.ErpDestination.AI_ASSISTANT })
+
+        // Verify Maintenance Dept INDENT record preserves expected rule fields in toCreateMap
+        val maintIndent = PurchaseDocRecord(
+            docType = "INDENT",
+            docNo = "IND/MNT/26-27/001",
+            docDate = "25-12-2026",
+            partyName = "Maintenance Dept",
+            refNo = "BD/26-27/001",
+            itemName = "SKF 6205 Bearing",
+            uom = "NOS",
+            orderQty = 2.0,
+            pendingQty = 2.0,
+            status = "PENDING"
+        )
+        val createMap = maintIndent.toCreateMap("maint_uid_001", listOf("maint_uid_001"))
+        assertEquals("INDENT", createMap["docType"])
+        assertEquals("Maintenance Dept", createMap["partyName"])
+        assertEquals("BD/26-27/001", createMap["refNo"])
     }
 }
 

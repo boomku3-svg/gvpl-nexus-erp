@@ -3579,6 +3579,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         FIRESTORE_COLLECTIONS.PAYROLL_RECORDS,
         FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS,
         FIRESTORE_COLLECTIONS.SYSTEM_COUNTERS,
+        FIRESTORE_COLLECTIONS.AI_LEARNING_MEMORY,
       ];
       const settled = await Promise.allSettled(
         cols.map(async (c) => {
@@ -5127,6 +5128,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const isMrpBomRunDoc =
       collectionName === FIRESTORE_COLLECTIONS.BOM_DEFINITIONS &&
       String(payload.drawingRev || '').trim().toUpperCase() === 'MRP_RUN';
+    const isMaintenanceIndent =
+      collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS &&
+      String(payload.docType || '').trim().toUpperCase() === 'INDENT' &&
+      String(payload.partyName || '').trim().toUpperCase() === 'MAINTENANCE DEPT';
     const moduleAllowed =
       adminOnlyTarget
         ? isAdmin
@@ -5139,7 +5144,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           canPerformModuleAction(currentMember, isAdmin, targetMod, 'M')
         : collectionName === FIRESTORE_COLLECTIONS.VENDOR_RATES
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', id ? 'M' : 'W') ||
-          canPerformModuleAction(currentMember, isAdmin, 'Production', id ? 'M' : 'W')
+          canPerformModuleAction(currentMember, isAdmin, 'Production', id ? 'M' : 'W') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Account Master', id ? 'M' : 'W')
         : collectionName === FIRESTORE_COLLECTIONS.PURCHASE_ORDERS && options?.allowApproveAction
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'A') ||
           canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'M')
@@ -5154,6 +5160,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', reqAction) ||
           canPerformModuleAction(currentMember, isAdmin, 'Production', 'W') ||
           canPerformModuleAction(currentMember, isAdmin, 'Production', 'M')
+        : isMaintenanceIndent
+        ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', reqAction) ||
+          canPerformModuleAction(currentMember, isAdmin, 'Maintenance', reqAction)
         : collectionName === FIRESTORE_COLLECTIONS.PRCS && id
         ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'M') ||
           canPerformModuleAction(currentMember, isAdmin, 'Production', 'W') ||
@@ -7365,10 +7374,15 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ['PROCESS_STAGE', 'REJECTION_REASON', 'IDLE_REASON', 'REWORK_REASON'].includes(
         String(cfgRow.masterType || '').trim().toUpperCase()
       );
+    const qcRow =
+      collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS
+        ? rawQcRecordsRef.current.find((q) => q.id === id)
+        : undefined;
     const deleteAllowed =
       collectionName === FIRESTORE_COLLECTIONS.VENDOR_RATES
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'D') ||
-          canPerformModuleAction(currentMember, isAdmin, 'Production', 'D')
+          canPerformModuleAction(currentMember, isAdmin, 'Production', 'D') ||
+          canPerformModuleAction(currentMember, isAdmin, 'Account Master', 'D')
         : isStoreReqDelete
         ? canPerformModuleAction(currentMember, isAdmin, 'Purchase', 'D') ||
           canPerformModuleAction(currentMember, isAdmin, 'Store', 'D')
@@ -7379,7 +7393,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? canPerformModuleAction(currentMember, isAdmin, 'Production', 'D') ||
           canPerformModuleAction(currentMember, isAdmin, 'Configuration', 'D')
         : collectionName === FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE ||
-          collectionName === FIRESTORE_COLLECTIONS.PAYROLL_RECORDS
+          collectionName === FIRESTORE_COLLECTIONS.PAYROLL_RECORDS ||
+          collectionName === FIRESTORE_COLLECTIONS.PROCESS_LOGS
         ? isAdmin
         : collectionName === FIRESTORE_COLLECTIONS.MACHINE_DOWNTIME
         ? isAdmin || canPerformModuleAction(currentMember, isAdmin, 'Maintenance', 'D')
@@ -7391,12 +7406,20 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? (() => {
             const gateRow = rawGateAndAuditRecords.find((g) => g.id === id);
             return (
-              gateRow?.recordType === 'SCRAP_REGISTER' &&
-              (canPerformModuleAction(currentMember, isAdmin, 'Store', 'D') ||
-                canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'D') ||
-                canPerformModuleAction(currentMember, isAdmin, 'Production', 'D'))
+              isAdmin ||
+              (gateRow?.recordType === 'SCRAP_REGISTER' &&
+                (canPerformModuleAction(currentMember, isAdmin, 'Store', 'D') ||
+                  canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'D') ||
+                  canPerformModuleAction(currentMember, isAdmin, 'Production', 'D')))
             );
           })()
+        : collectionName === FIRESTORE_COLLECTIONS.QC_RECORDS
+        ? canPerformModuleAction(currentMember, isAdmin, 'Quality & NDT', 'D') ||
+          Boolean(
+            qcRow &&
+              effectiveQcModule(qcRow) === 'INWARD_QC' &&
+              canPerformModuleAction(currentMember, isAdmin, 'Store', 'D')
+          )
         : canPerformModuleAction(currentMember, isAdmin, targetMod, 'D');
     if (!deleteAllowed) {
       notify(`Read-Only / Access Denied: You do not have permission to delete records in ${targetMod}.`, 'error');
@@ -9822,7 +9845,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     const adminName = currentMember?.displayName || user.displayName || 'GVPL Admin';
-    const nextStatus = approve ? 'APPROVED' : 'REJECTED';
+    const nextStatus = approve ? 'VERIFIED' : 'REJECTED';
     try {
       const ref = doc(wsCol(handles.db, FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS), txn.id);
       await updateDoc(ref, {

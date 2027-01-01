@@ -1,0 +1,177 @@
+name: Validate & Deploy Firestore Rules
+
+on:
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - "firestore.rules"
+      - "firestore.indexes.json"
+      - "firebase.json"
+      - ".firebaserc"
+      - "firestore.test.js"
+      - ".github/workflows/firestore-rules.yml"
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "firestore.rules"
+      - "firestore.indexes.json"
+      - "firebase.json"
+      - ".firebaserc"
+      - "firestore.test.js"
+      - ".github/workflows/firestore-rules.yml"
+  workflow_dispatch:
+    inputs:
+      deploy_rules:
+        description: "Deploy firestore.rules after validation (requires firebase-production environment approval)"
+        required: true
+        type: boolean
+        default: false
+      deploy_indexes:
+        description: "Also deploy firestore.indexes.json (requires firebase-production environment approval)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  FIREBASE_PROJECT_ID: gen-lang-client-0238064153
+  FIRESTORE_DATABASE_ID: ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  validate-firestore:
+    name: Validate Rules, Indexes & Emulator Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21 (for Firestore Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Verify Firebase project, database ID, JSON configs, and .gitignore parity
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+
+          root = pathlib.Path(".")
+
+          rc = json.loads((root / ".firebaserc").read_text(encoding="utf-8"))
+          assert rc.get("projects", {}).get("default") == "gen-lang-client-0238064153", rc
+
+          fb = json.loads((root / "firebase.json").read_text(encoding="utf-8"))
+          fs_entries = fb.get("firestore", [])
+          assert isinstance(fs_entries, list) and len(fs_entries) >= 1, fs_entries
+          primary = fs_entries[0]
+          assert primary.get("database") == "ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491", primary
+          assert primary.get("rules") == "firestore.rules", primary
+          assert primary.get("indexes") == "firestore.indexes.json", primary
+
+          idx = json.loads((root / "firestore.indexes.json").read_text(encoding="utf-8"))
+          assert isinstance(idx.get("indexes"), list), idx
+          assert isinstance(idx.get("fieldOverrides"), list), idx
+
+          web_types = (root / "desktop-web/src/types/erp.ts").read_text(encoding="utf-8")
+          assert "DEFAULT_PROJECT_ID: 'gen-lang-client-0238064153'" in web_types
+          assert "DEFAULT_DATABASE_ID: 'ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491'" in web_types
+
+          android_xml = (root / "app/src/main/res/values/firebase_applet_config.xml").read_text(encoding="utf-8")
+          assert "ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491" in android_xml
+
+          android_parity = (root / "app/src/main/java/com/example/data/CloudSyncParity.kt").read_text(encoding="utf-8")
+          assert 'PRIMARY_PROJECT_ID = "gen-lang-client-0238064153"' in android_parity
+          assert 'PRIMARY_DATABASE_ID = "ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491"' in android_parity
+
+          gi = (root / ".gitignore").read_text(encoding="utf-8")
+          for pat in ["*firebase-adminsdk*.json", "service-account*.json", "app/google-services.json", ".firebase/"]:
+              assert pat in gi, f"Missing .gitignore rule: {pat}"
+
+          print("Verified Web, Android, and Firebase CLI config parity.")
+          PY
+
+      - name: Install Firebase CLI and rules unit-testing dependencies
+        run: |
+          npm install --no-save --no-package-lock @firebase/rules-unit-testing firebase-tools
+
+      - name: Run Firestore security rules unit tests against emulator
+        env:
+          GCP_PROJECT: ${{ env.FIREBASE_PROJECT_ID }}
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8085
+        run: |
+          npx firebase emulators:exec --only firestore --project "${FIREBASE_PROJECT_ID}" "node --test firestore.test.js"
+
+      - name: Run Web TypeScript & cloud sync parity tests
+        working-directory: desktop-web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+
+  deploy-firestore-rules:
+    name: Deploy Firestore Rules (Protected Manual Approval)
+    needs: validate-firestore
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.deploy_rules == true || inputs.deploy_indexes == true)
+    runs-on: ubuntu-latest
+    environment: firebase-production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Firebase CLI
+        run: npm install --no-save --no-package-lock firebase-tools
+
+      - name: Validate repository secret and prepare ephemeral credentials
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::error::Missing secret FIREBASE_SERVICE_ACCOUNT. Configure a GCP Service Account JSON key (Firebase Rules Admin) in GitHub Environment 'firebase-production' or Repository Secrets."
+            exit 1
+          fi
+          SA_FILE="${RUNNER_TEMP}/firebase-sa-${GITHUB_RUN_ID}.json"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$SA_FILE"
+          chmod 600 "$SA_FILE"
+          python3 - "$SA_FILE" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert data.get("type") == "service_account", "Secret must be a GCP service_account JSON key"
+          assert data.get("project_id") == "gen-lang-client-0238064153", f"Service account project_id mismatch: {data.get('project_id')}"
+          print("Validated service account JSON for project gen-lang-client-0238064153.")
+          PY
+          echo "GOOGLE_APPLICATION_CREDENTIALS=${SA_FILE}" >> "$GITHUB_ENV"
+
+      - name: Deploy Firestore Rules (and optional Indexes) to gen-lang-client-0238064153
+        run: |
+          if [ "${{ inputs.deploy_rules }}" = "true" ] && [ "${{ inputs.deploy_indexes }}" = "true" ]; then
+            npx firebase deploy --only firestore:rules,firestore:indexes --project "${FIREBASE_PROJECT_ID}" --non-interactive
+          elif [ "${{ inputs.deploy_rules }}" = "true" ]; then
+            npx firebase deploy --only firestore:rules --project "${FIREBASE_PROJECT_ID}" --non-interactive
+          else
+            npx firebase deploy --only firestore:indexes --project "${FIREBASE_PROJECT_ID}" --non-interactive
+          fi
+
+      - name: Clean up ephemeral credentials
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/firebase-sa-${GITHUB_RUN_ID}.json"

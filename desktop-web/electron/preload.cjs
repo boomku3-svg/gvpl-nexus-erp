@@ -14,6 +14,11 @@ contextBridge.exposeInMainWorld('gvplDesktop', {
     }
     return ipcRenderer.invoke('gvpl:fetch-json', url);
   },
+  lookupGstin: (params) => {
+    const gstin = typeof params?.gstin === 'string' ? params.gstin : '';
+    const apiKey = typeof params?.apiKey === 'string' ? params.apiKey : '';
+    return ipcRenderer.invoke('gvpl:gst:lookup', { gstin, apiKey });
+  },
   setPresenceOfflineTarget: (target) => {
     ipcRenderer.send('gvpl:presence-offline-target', target && typeof target === 'object' ? target : null);
   },

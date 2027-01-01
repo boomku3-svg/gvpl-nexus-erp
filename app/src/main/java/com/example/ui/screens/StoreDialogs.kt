@@ -1705,7 +1705,7 @@ fun StoreVerifyDialog(
                     rack = rack.trim(),
                     qty = StoreValidation.roundQty(pq),
                     stockBefore = item.stockQty,
-                    status = "PENDING_APPROVAL",
+                    status = "PENDING",
                     remark = remark.trim().ifBlank { "Physical count variance: ${if (variance >= 0) "+" else ""}$variance" }
                 )
             )

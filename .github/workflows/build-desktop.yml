@@ -313,15 +313,17 @@ jobs:
 
       - name: Normalize filenames & generate desktop-update-manifest.json
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VER: ${{ needs.build-web.outputs.version }}
           APP_BUILD: ${{ needs.build-web.outputs.build_code }}
           REPO_FULL: ${{ github.repository }}
         run: |
-          mkdir -p publish-files
+          mkdir -p publish-files prev-meta
           cp -f release-assets/* publish-files/ 2>/dev/null || true
+          if gh release view desktop-latest >/dev/null 2>&1; then
+            gh release download desktop-latest -p "desktop-update-manifest.json" -p "GVPL-Nexus-ERP-SHA256SUMS.txt" -D prev-meta 2>/dev/null || true
+          fi
           cd publish-files
-          BASE="https://github.com/${REPO_FULL}/releases/download/desktop-latest"
-          ANDROID_BASE="https://github.com/${REPO_FULL}/releases/download/latest"
 
           # Create stable desktop-latest aliases alongside versioned files
           WIN_SETUP=$(ls *Setup*.exe 2>/dev/null | head -n1 || true)
@@ -339,45 +341,16 @@ jobs:
           [ -n "$LIN_DEB" ] && cp "$LIN_DEB" "GVPL-Nexus-ERP-linux-x64.deb"
 
           COMMIT_MSG=$(git log -1 --pretty=%s | tr '\n\r' ' ')
-          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          COMMIT_MSG="$COMMIT_MSG" \
-          PUBLISHED_AT="$PUBLISHED_AT" \
-          BASE_URL="$BASE" \
-          ANDROID_BASE_URL="$ANDROID_BASE" \
-          node -e '
-            const fs = require("fs");
-            const crypto = require("crypto");
-            const files = fs.readdirSync(".").filter((f) => f.startsWith("GVPL-Nexus-ERP-") && !f.endsWith("SHA256SUMS.txt")).sort();
-            const assetChecksums = {};
-            const sumLines = [];
-            for (const f of files) {
-              const buf = fs.readFileSync(f);
-              const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
-              assetChecksums[f] = { sha256, sizeBytes: buf.length };
-              sumLines.push(`${sha256}  ${f}`);
-            }
-            fs.writeFileSync("GVPL-Nexus-ERP-SHA256SUMS.txt", sumLines.join("\n") + "\n");
-            const base = process.env.BASE_URL;
-            const manifest = {
-              version: process.env.APP_VER,
-              buildCode: Number(process.env.APP_BUILD || 0),
-              publishedAt: process.env.PUBLISHED_AT,
-              releaseNotes: process.env.COMMIT_MSG,
-              releasePageUrl: `https://github.com/${process.env.REPO_FULL}/releases/tag/desktop-latest`,
-              windowsInstallerUrl: `${base}/GVPL-Nexus-ERP-Setup-win-x64.exe`,
-              windowsPortableUrl: `${base}/GVPL-Nexus-ERP-Portable-win-x64.exe`,
-              macArm64Url: `${base}/GVPL-Nexus-ERP-mac-arm64.dmg`,
-              macX64Url: `${base}/GVPL-Nexus-ERP-mac-x64.dmg`,
-              linuxAppImageUrl: `${base}/GVPL-Nexus-ERP-linux-x64.AppImage`,
-              linuxDebUrl: `${base}/GVPL-Nexus-ERP-linux-x64.deb`,
-              webZipUrl: `${base}/GVPL-Nexus-ERP-Web.zip`,
-              androidApkUrl: `${process.env.ANDROID_BASE_URL}/GVPL-Nexus-ERP.apk`,
-              assetChecksums,
-            };
-            fs.writeFileSync("desktop-update-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
-            JSON.parse(fs.readFileSync("desktop-update-manifest.json", "utf8"));
-          '
+          cd ..
+          node .github/scripts/merge-desktop-manifest.mjs \
+            --dir publish-files \
+            --repo "${REPO_FULL}" \
+            --version "${APP_VER}" \
+            --build-code "${APP_BUILD}" \
+            --release-notes "${COMMIT_MSG}" \
+            --existing-manifest prev-meta/desktop-update-manifest.json \
+            --existing-sums prev-meta/GVPL-Nexus-ERP-SHA256SUMS.txt
+          node -e 'JSON.parse(require("fs").readFileSync("publish-files/desktop-update-manifest.json", "utf8"))'
 
       - name: Upload Desktop & Web files to GitHub Release (desktop-latest)
         env:
@@ -435,6 +408,7 @@ jobs:
             publish-files/GVPL-Nexus-ERP-linux-x64.AppImage \
             publish-files/GVPL-Nexus-ERP-linux-x64.deb \
             publish-files/GVPL-Nexus-ERP-Web.zip \
+            publish-files/GVPL-Nexus-ERP-SHA256SUMS.txt \
             publish-files/desktop-update-manifest.json; do
             [ -f "$F" ] && BRIDGE_FILES="$BRIDGE_FILES $F"
           done

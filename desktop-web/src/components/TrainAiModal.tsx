@@ -68,6 +68,7 @@ export const TrainAiModal: React.FC<TrainAiModalProps> = ({ open, onClose, prefi
     importAiLearningRules,
     deleteAiLearningRule,
     clearAiFeedbackLogs,
+    confirmAction,
     destination,
     notify,
   } = useErp();
@@ -268,13 +269,14 @@ export const TrainAiModal: React.FC<TrainAiModalProps> = ({ open, onClose, prefi
 
   const handleClearAllFeedback = async () => {
     if (allFeedback.length === 0) return;
-    if (
-      !window.confirm(
-        `Delete all ${allFeedback.length} feedback log entries? Custom SOP rules will not be affected.`
-      )
-    ) {
-      return;
-    }
+    const confirmed = await confirmAction({
+      title: 'Clear All Feedback Logs?',
+      message: `Delete all ${allFeedback.length} feedback log entries? Custom SOP rules will not be affected.`,
+      confirmLabel: 'Delete All Feedback',
+      cancelLabel: 'Cancel',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setClearingFeedback(true);
     try {
       await clearAiFeedbackLogs();

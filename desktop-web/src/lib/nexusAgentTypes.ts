@@ -146,6 +146,13 @@ declare global {
       arch: string;
       openExternal: (url: string) => void;
       fetchJson: (url: string) => Promise<{ ok: boolean; status: number; data?: unknown; error?: string }>;
+      lookupGstin?: (params: { gstin: string; apiKey?: string }) => Promise<{
+        ok: boolean;
+        status?: number;
+        source?: string;
+        data?: Record<string, unknown>;
+        error?: string;
+      }>;
       streamPost?: (...args: unknown[]) => unknown;
       openApiPortal?: (params: { url: string; email?: string; providerLabel?: string }) => Promise<{ ok: boolean; mode?: string; error?: string }>;
       onApiPortalClosed?: (cb: (data: { url?: string }) => void) => () => void;

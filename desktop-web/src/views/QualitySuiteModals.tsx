@@ -662,7 +662,7 @@ export const TpQcCreateModal: React.FC<{
     >
       <InlineFormError message={err} />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="T.P. QC No." value={activeReportNo} onChange={() => {}} mono />
+        <Field label="T.P. QC No." value={activeReportNo} readOnly mono />
         <Field label="Date *" value={date} onChange={setDate} type="date" />
         <SearchableSelect label="Item / Material *" value={itemName} options={itemOptions} onChange={setItemName} allowCustom placeholder="Search item..." />
         <SearchableSelect label="Testing Lab / T.P. Agency *" value={agencyName} options={agencyOptions} onChange={setAgencyName} allowCustom placeholder="e.g. TCR / Metallurgical Lab..." />
@@ -880,7 +880,7 @@ export const RejectionReviewModal: React.FC<{
         </div>
       )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="Review No." value={activeReportNo} onChange={() => {}} mono />
+        <Field label="Review No." value={activeReportNo} readOnly mono />
         <Field label="Review Date" value={date} onChange={setDate} type="date" />
         <SearchableSelect label="Item *" value={itemName} options={itemOptions} onChange={setItemName} allowCustom />
         <Field label="Source Ref (PRC / GRN)" value={refDocNo} onChange={setRefDocNo} mono />
@@ -1084,7 +1084,7 @@ export const SarIprInspectionModal: React.FC<{
         <div><span className="text-[var(--gvpl-text-meta)]">Batch / Qty:</span> <strong className="block font-mono">{activeBatch || '-'} / {prc?.qty ?? samplingQty}</strong></div>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <Field label="Report No." value={activeReportNo} onChange={() => {}} mono />
+        <Field label="Report No." value={activeReportNo} readOnly mono />
         <Field label="Date" value={date} onChange={setDate} type="date" />
         <Field label="Time" value={timeStr} onChange={setTimeStr} type="time" />
         <div className="flex items-end gap-1.5">
@@ -1956,7 +1956,7 @@ export const GaugeSendChallanModal: React.FC<{
         <strong>{gauge.productName}</strong> ({gauge.refDocNo})
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="QC Challan No." value={challanNo} onChange={() => {}} mono />
+        <Field label="QC Challan No." value={challanNo} readOnly mono />
         <SelectField label="Challan Type" value={challanType} options={QC_CHALLAN_TYPES} onChange={setChallanType} />
         <SearchableSelect label="Calibration Lab / Party" value={partyName} options={partyOptions} onChange={setPartyName} allowCustom placeholder="Search lab or vendor..." />
         <SearchableSelect label="Handover / Issue To" value={handoverTo} options={empOptions} onChange={setHandoverTo} allowCustom placeholder="Select operator / courier..." />

@@ -3839,6 +3839,8 @@ class ErpViewModel(
             (doc.partyName.trim().equals("MRP AUTO INDENT", ignoreCase = true) ||
                 doc.termsText.contains("@PGOV::"))) ||
             (doc.docType.equals("PO", ignoreCase = true) && doc.termsText.contains("@PGOV::"))
+        val isMaintenanceIndent = doc.docType.equals("INDENT", ignoreCase = true) &&
+            doc.partyName.trim().equals("Maintenance Dept", ignoreCase = true)
         val permOk = when {
             allowApproveAction -> {
                 GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'A') ||
@@ -3852,6 +3854,11 @@ class ErpViewModel(
             isMrpPurchaseDoc -> {
                 val act = if (doc.id.isBlank()) 'W' else 'M'
                 GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", act) ||
+                    requireModuleAction("Purchase", act)
+            }
+            isMaintenanceIndent -> {
+                val act = if (doc.id.isBlank()) 'W' else 'M'
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Maintenance", act) ||
                     requireModuleAction("Purchase", act)
             }
             else -> requireModuleAction("Purchase", if (doc.id.isBlank()) 'W' else 'M')
@@ -4292,7 +4299,7 @@ class ErpViewModel(
         }
         viewModelScope.launch {
             val adminName = _session.value.member?.displayName?.ifBlank { "GVPL Admin" } ?: "GVPL Admin"
-            val nextStatus = if (approve) "APPROVED" else "REJECTED"
+            val nextStatus = if (approve) "VERIFIED" else "REJECTED"
             val nextRemark = listOf(txn.remark.trim(), "${if (approve) "Approved" else "Rejected"} by $adminName")
                 .filter { it.isNotBlank() }
                 .joinToString(" • ")
@@ -7924,6 +7931,8 @@ class ErpViewModel(
             cfgRec.masterType in listOf("PROCESS_STAGE", "REJECTION_REASON", "IDLE_REASON", "REWORK_REASON")
         val isMaintMasterDelete = cfgRec != null &&
             cfgRec.masterType in listOf("MAINTENANCE_ACTIVITY", "IDLE_REASON", "MACHINE")
+        val qcRow = if (collectionName == "qc_records") allQcRecords.value.firstOrNull { it.id == docId } else null
+        val gateRow = if (collectionName == "gate_and_audit_records") gateAndAuditRecords.value.firstOrNull { it.id == docId } else null
         val moduleKey = GvplUserCatalog.collectionToModuleKey(collectionName)
         val deleteAllowed = when {
             isStoreReqDelete ->
@@ -7935,6 +7944,35 @@ class ErpViewModel(
             isProdMasterDelete ->
                 GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'D') ||
                     requireModuleAction("Configuration", 'D')
+            collectionName == "vendor_rates" ->
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'D') ||
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'D') ||
+                    requireModuleAction("Account Master", 'D')
+            collectionName == "shift_attendance" || collectionName == "payroll_records" || collectionName == "process_logs" ->
+                if (_session.value.isAdmin) true else {
+                    showMessage("Access Denied: Only Workspace Administrators can delete ${moduleKey} logs.")
+                    false
+                }
+            collectionName == "machine_downtime" ->
+                _session.value.isAdmin || requireModuleAction("Maintenance", 'D')
+            collectionName == "tooling_assets" ->
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'D') ||
+                    GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Maintenance", 'D') ||
+                    requireModuleAction("Store", 'D')
+            collectionName == "gate_and_audit_records" ->
+                if (_session.value.isAdmin || (gateRow?.recordType.equals("SCRAP_REGISTER", true) && (
+                        GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'D') ||
+                            GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Quality & NDT", 'D') ||
+                            GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'D')
+                    ))) true else {
+                    showMessage("Access Denied: Admin or authorized Scrap delete permission required.")
+                    false
+                }
+            collectionName == "qc_records" ->
+                GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Quality & NDT", 'D') ||
+                    (qcRow != null && GvplQualityCatalog.effectiveModule(qcRow) == "INWARD_QC" &&
+                        GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Store", 'D')) ||
+                    requireModuleAction("Quality & NDT", 'D')
             else -> requireModuleAction(moduleKey, 'D')
         }
         if (!deleteAllowed) return
@@ -8386,7 +8424,25 @@ class ErpViewModel(
                                 reconcileStockItemNames = affected
                             )
                         }
-                        "sales_docs" -> syncItemOperationalCounters(salesDocsOverride = allSalesDocs.value.filter { it.id != docId })
+                        "sales_docs" -> {
+                            val removedSales = allSalesDocs.value.firstOrNull { it.id == docId }
+                            var nextSales = allSalesDocs.value.filter { it.id != docId }
+                            if (removedSales != null && removedSales.sourceDocId.isNotBlank()) {
+                                val srcId = removedSales.sourceDocId.trim()
+                                val hasOther = nextSales.any {
+                                    it.sourceDocId == srcId &&
+                                        it.docType.equals(removedSales.docType, true) &&
+                                        it.status.uppercase() !in listOf("CANCELLED", "REGRETTED")
+                                }
+                                val parentDoc = nextSales.firstOrNull { it.id == srcId }
+                                if (!hasOther && parentDoc != null && parentDoc.status.equals("COMPLETED", true)) {
+                                    val revertStatus = if (parentDoc.docType.equals("ENQUIRY", true)) "PENDING" else "APPROVED"
+                                    repository.updateFields("sales_docs", parentDoc.id, mapOf("status" to revertStatus))
+                                    nextSales = nextSales.map { if (it.id == parentDoc.id) it.copy(status = revertStatus) else it }
+                                }
+                            }
+                            syncItemOperationalCounters(salesDocsOverride = nextSales)
+                        }
                         "dispatches" -> {
                             val removedDsp = allDispatches.value.firstOrNull { it.id == docId }
                             syncItemOperationalCounters(
@@ -13184,7 +13240,8 @@ class ErpViewModel(
     fun saveVendorRate(rate: VendorRateRecord) {
         val reqAct = if (rate.id.isBlank()) 'W' else 'M'
         val hasPurchase = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", reqAct)
-        if (!hasPurchase && !requireModuleAction("Production", reqAct)) return
+        val hasProduction = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", reqAct)
+        if (!hasPurchase && !hasProduction && !requireModuleAction("Account Master", reqAct)) return
         viewModelScope.launch {
             val updates = mapOf(
                 "vendorName" to rate.vendorName,
@@ -13212,7 +13269,8 @@ class ErpViewModel(
     fun deleteVendorRate(rate: VendorRateRecord) {
         if (rate.id.isBlank()) return
         val hasPurchase = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Purchase", 'D')
-        if (!hasPurchase && !requireModuleAction("Production", 'D')) return
+        val hasProduction = GvplUserCatalog.canPerformModuleAction(_session.value.member, _session.value.isAdmin, "Production", 'D')
+        if (!hasPurchase && !hasProduction && !requireModuleAction("Account Master", 'D')) return
         val label = rate.vendorName.ifBlank { rate.processName }
         scheduleDeferredDelete("vendor_rates", rate.id, label) {
             repository.deleteDocument("vendor_rates", rate.id).fold(

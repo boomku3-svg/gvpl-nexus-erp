@@ -664,8 +664,8 @@ export const StockVerifyModal: React.FC<{
       <InlineFormError message={error} />
       <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
         {isAdmin
-          ? 'Saved as PENDING_APPROVAL. Approve in the Verification History table below to post the stock adjustment.'
-          : 'Zero-Trust Stock Control: Physical counts submit as PENDING_APPROVAL. Admin approves and posts the stock adjustment.'}
+          ? 'Saved as PENDING (awaiting Admin approval). Approve in the Verification History table below to post the stock adjustment.'
+          : 'Zero-Trust Stock Control: Physical counts submit as PENDING approval. Admin approves and posts the stock adjustment.'}
       </div>
       <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-[var(--gvpl-bg)] border border-[var(--gvpl-border)] text-xs">
         <div>

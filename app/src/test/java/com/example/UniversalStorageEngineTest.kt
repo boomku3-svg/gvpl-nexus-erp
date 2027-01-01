@@ -203,6 +203,33 @@ class UniversalStorageEngineTest {
             listOf("127.0.0.1", "localhost"),
             UniversalStorageEngine.publicConfigFromJson(legacyJson).lanAllowlistHosts
         )
+
+        // SFTP_FTP_GATEWAY rejects raw sftp:// or SSH port 22 with HTTP bridge guidance
+        val rawSftpRes = UniversalStorageEngine.validateEndpoint(
+            StorageConnectionProfile(
+                protocol = com.example.data.PrivateServerProtocol.SFTP_FTP_GATEWAY,
+                hostUrl = "sftp://192.168.1.50",
+                port = "22",
+                useTls = false,
+                allowLanHttp = true
+            ),
+            globalAllowLanHttp = true
+        )
+        assertFalse(rawSftpRes.valid)
+        assertTrue(rawSftpRes.reason.contains("8787"))
+
+        val port22Res = UniversalStorageEngine.validateEndpoint(
+            StorageConnectionProfile(
+                protocol = com.example.data.PrivateServerProtocol.SFTP_FTP_GATEWAY,
+                hostUrl = "http://192.168.1.50",
+                port = "22",
+                useTls = false,
+                allowLanHttp = true
+            ),
+            globalAllowLanHttp = true
+        )
+        assertFalse(port22Res.valid)
+        assertTrue(port22Res.reason.contains("raw SFTP/FTP", ignoreCase = true))
     }
 
     @Test

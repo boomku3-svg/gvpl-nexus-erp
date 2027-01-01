@@ -261,18 +261,20 @@ class StoreValidationTest {
             stockBefore = 10.0,
             heatBatchNo = "HT-1",
             rack = "RM A-1",
-            status = "PENDING_APPROVAL"
+            status = "PENDING"
         )
 
         assertFalse(StoreValidation.isStockVerificationPosted(pendingSv))
+        assertFalse(StoreValidation.isStockVerificationPosted(pendingSv.copy(status = "PENDING_APPROVAL")))
         val pendingStocks = ItemCountersSync.computeExpectedStockByItem(listOf(grn, pendingSv))
         assertEquals(10.0, pendingStocks["a105 forged body 2 inch"] ?: -1.0, 0.001)
         assertEquals(10.0, StoreCatalog.computeBatchStockForItem("A105 Forged Body 2 Inch", listOf(grn, pendingSv)).first().availableQty, 0.001)
 
-        val approvedSv = pendingSv.copy(status = "APPROVED")
-        assertTrue(StoreValidation.isStockVerificationPosted(approvedSv))
-        val approvedStocks = ItemCountersSync.computeExpectedStockByItem(listOf(grn, approvedSv))
-        assertEquals(25.0, approvedStocks["a105 forged body 2 inch"] ?: -1.0, 0.001)
+        val verifiedSv = pendingSv.copy(status = "VERIFIED")
+        assertTrue(StoreValidation.isStockVerificationPosted(verifiedSv))
+        assertTrue(StoreValidation.isStockVerificationPosted(pendingSv.copy(status = "APPROVED")))
+        val verifiedStocks = ItemCountersSync.computeExpectedStockByItem(listOf(grn, verifiedSv))
+        assertEquals(25.0, verifiedStocks["a105 forged body 2 inch"] ?: -1.0, 0.001)
     }
 
     @Test

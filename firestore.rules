@@ -520,7 +520,7 @@ service cloud.firestore {
       );
     }
 
-    function memberDocAllowsPoUpdate(m, existingDocType, existingRefNo, exStatus, inStatus, diffKeys) {
+    function memberDocAllowsPoUpdate(m, existingDocType, existingRefNo, existingPartyName, exStatus, inStatus, diffKeys) {
       let perms = m.get('permissions', {});
       let isGranular = perms is map && perms.get('_granular', '') == '1';
       let modeOk = !isGranular || !(perms.get('_mode', '') in ['READ_ONLY', 'NONE']);
@@ -539,6 +539,8 @@ service cloud.firestore {
             permMatchesAny(perms, isGranular, 'Purchase', 'MD') ||
             (existingDocType == 'INDENT' && existingRefNo == 'STORE_REQ' &&
               permMatchesAny(perms, isGranular, 'Store', 'WM')) ||
+            (existingDocType == 'INDENT' && existingPartyName == 'Maintenance Dept' &&
+              permMatchesAny(perms, isGranular, 'Maintenance', 'WM')) ||
             (existingDocType == 'PO' &&
               diffKeys.hasOnly(['receiveQty', 'pendingQty', 'status', 'lineItemsText', 'remark', 'updatedAt', 'updatedByName', 'memberUids']) &&
               permMatchesAny(perms, isGranular, 'Store', 'WMD'))
@@ -547,12 +549,12 @@ service cloud.firestore {
       );
     }
 
-    function canPoUpdate(workspaceId, existingDocType, existingRefNo, exStatus, inStatus, diffKeys) {
+    function canPoUpdate(workspaceId, existingDocType, existingRefNo, existingPartyName, exStatus, inStatus, diffKeys) {
       let path = memberDocPath(workspaceId);
       return isBootstrappedAdmin() || (
         isSignedIn() &&
         exists(path) &&
-        memberDocAllowsPoUpdate(get(path).data, existingDocType, existingRefNo, exStatus, inStatus, diffKeys)
+        memberDocAllowsPoUpdate(get(path).data, existingDocType, existingRefNo, existingPartyName, exStatus, inStatus, diffKeys)
       );
     }
 
@@ -1746,10 +1748,11 @@ service cloud.firestore {
           isValidPurchaseDoc(incoming()) &&
           (canModuleAction(workspaceId, 'Purchase', 'W') ||
             (incoming().docType == 'INDENT' && incoming().get('refNo', '') == 'STORE_REQ' && canModuleAction(workspaceId, 'Store', 'W')) ||
-            (incoming().docType == 'INDENT' && incoming().get('partyName', '') == 'MRP AUTO INDENT' && canModuleAction(workspaceId, 'Production', 'W')));
+            (incoming().docType == 'INDENT' && incoming().get('partyName', '') == 'MRP AUTO INDENT' && canModuleAction(workspaceId, 'Production', 'W')) ||
+            (incoming().docType == 'INDENT' && incoming().get('partyName', '') == 'Maintenance Dept' && canModuleAction(workspaceId, 'Maintenance', 'W')));
         allow update: if isSignedIn() && isValidId(docId) &&
           isValidPurchaseDoc(incoming()) &&
-          canPoUpdate(workspaceId, existing().docType, existing().get('refNo', ''), existing().status, incoming().status, incoming().diff(existing()).affectedKeys()) &&
+          canPoUpdate(workspaceId, existing().docType, existing().get('refNo', ''), existing().get('partyName', ''), existing().status, incoming().status, incoming().diff(existing()).affectedKeys()) &&
           incoming().createdBy == existing().createdBy &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['docType', 'docNo', 'docDate', 'deliveryDate', 'partyName', 'gstin', 'refNo', 'refDate', 'indentRefNo', 'deliveryAddress', 'deliveryPincode', 'itemName', 'uom', 'orderQty', 'receiveQty', 'pendingQty', 'rate', 'discount', 'cgstPercent', 'sgstPercent', 'igstPercent', 'tcsPercent', 'tcsAmount', 'tdsPercent', 'tdsAmount', 'roundOff', 'subTotal', 'netAmount', 'leadTimeDays', 'moq', 'quotNo', 'quotDate', 'feasible', 'quotRemark', 'termsText', 'status', 'lineItemsText', 'remark', 'createdByName', 'updatedByName', 'memberUids', 'updatedAt']);

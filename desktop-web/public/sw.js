@@ -1,5 +1,5 @@
 // Network-first service worker with runtime caching and draft-safe update activation
-const CACHE_NAME = 'gvpl-nexus-erp-v3.0.0';
+const CACHE_NAME = 'gvpl-nexus-erp-__GVPL_SW_BUILD__';
 
 self.addEventListener('install', () => {
   // Wait in "installed" state until the active tab confirms no unsaved drafts exist

@@ -1759,7 +1759,7 @@ export const StoreView: React.FC = () => {
           <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>
-              <strong>Zero-Trust Stock Verification:</strong> Store submissions stay <b>PENDING_APPROVAL</b> until Admin clicks <b>Approve</b> to post variance to Item Master stock.
+              <strong>Zero-Trust Stock Verification:</strong> Store submissions stay <b>PENDING</b> Admin approval until Admin clicks <b>Approve</b> to post variance to Item Master stock.
             </span>
           </div>
 

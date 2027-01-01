@@ -3559,6 +3559,7 @@ test("Hyper-scale erp_rollups counters allow active writers, block viewers/outsi
   await assertSucceeds(rollupRef(adminDb).delete());
 });
 
+<<<<<<< HEAD
 test("presence_sessions enforces session ownership, platform enum, int heartbeat, and member isolation", async () => {
   await seedMembers();
   const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
@@ -3907,16 +3908,115 @@ test("360 tracking, V2V outsource transfer, valve serial allocation, and COMPLET
       status: "COMPLETED",
       memberUids: members,
       createdBy: purchUid,
+=======
+test("Maintenance writer can create/update Maintenance Dept INDENT and store STOCK_VERIFICATION enforces PENDING/VERIFIED enums", async () => {
+  await seedMembers();
+  const adminDb = adminContext().firestore();
+  const maintUid = "maint_uid_001";
+  await adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(maintUid).set({
+    uid: maintUid,
+    email: "maint@gevalves.in",
+    displayName: "Maint Engineer",
+    role: "staff",
+    active: true,
+    permissions: {
+      _mode: "CUSTOM",
+      _granular: "1",
+      Maintenance: "RW",
+      Store: "RW",
+    },
+    addedAt: new Date(Date.now() - 2000),
+  });
+  const maintDb = testEnv.authenticatedContext(maintUid).firestore();
+  const now = new Date(Date.now() - 1000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID, maintUid];
+
+  // Maintenance user CAN raise Maintenance Dept spare INDENT even without Purchase write
+  await assertSucceeds(
+    maintDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("m_ind_1").set({
+      docType: "INDENT",
+      docNo: "IND/MNT/26-27/1",
+      docDate: "25-12-2026",
+      partyName: "Maintenance Dept",
+      refNo: "BD/26-27/1",
+      itemName: "SKF 6205 Bearing",
+      uom: "NOS",
+      orderQty: 4,
+      receiveQty: 0,
+      pendingQty: 4,
+      status: "PENDING",
+      memberUids: members,
+      createdBy: maintUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Maintenance user CANNOT raise regular Purchase Order or supplier INDENT without Purchase write
+  await assertFails(
+    maintDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("m_po_bad").set({
+      docType: "PO",
+      docNo: "PO/26-27/999",
+      docDate: "25-12-2026",
+      partyName: "ABC Bearings",
+      itemName: "SKF 6205 Bearing",
+      status: "PENDING",
+      memberUids: members,
+      createdBy: maintUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Store STOCK_VERIFICATION succeeds with PENDING and VERIFIED (admin) and fails with invalid PENDING_APPROVAL/APPROVED
+  await assertSucceeds(
+    maintDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("sv_ok").set({
+      txnType: "STOCK_VERIFICATION",
+      docNo: "SV/26-27/10",
+      txnDate: "25-12-2026",
+      itemName: "SKF 6205 Bearing",
+      uom: "NOS",
+      qty: 12,
+      stockBefore: 10,
+      status: "PENDING",
+      memberUids: members,
+      createdBy: maintUid,
+>>>>>>> e5e672d (fix(parity,security,ci): align Firestore rules/enums, Android AI hub, Electron IPC, SFTP clarity, tests, and release manifests)
       createdAt: now,
       updatedAt: now,
     })
   );
   await assertSucceeds(
+<<<<<<< HEAD
     ws(purchDb).collection("purchase_orders").doc("ind_comp_1").update({
       status: "APPROVED",
       remark: "Reversed stage to Approved",
       updatedByName: "Purchase Lead",
       updatedAt: new Date(Date.now() - 400),
+=======
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("sv_ok").update({
+      status: "VERIFIED",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    maintDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("sv_bad_pending").set({
+      txnType: "STOCK_VERIFICATION",
+      docNo: "SV/26-27/11",
+      txnDate: "25-12-2026",
+      itemName: "SKF 6205 Bearing",
+      status: "PENDING_APPROVAL",
+      memberUids: members,
+      createdBy: maintUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("sv_ok").update({
+      status: "APPROVED",
+      updatedAt: new Date(Date.now() - 300),
+>>>>>>> e5e672d (fix(parity,security,ci): align Firestore rules/enums, Android AI hub, Electron IPC, SFTP clarity, tests, and release manifests)
     })
   );
 });

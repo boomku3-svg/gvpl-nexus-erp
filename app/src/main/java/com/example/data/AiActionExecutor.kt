@@ -192,6 +192,15 @@ object AiActionExecutor {
     private fun Map<String, String>.intVal(key: String, fallback: Int = 0): Int =
         this[key]?.trim()?.toDoubleOrNull()?.toInt() ?: fallback
 
+    fun normalizePrcValveCategory(
+        rawCategory: String = "",
+        itemCategory: String = "",
+        productName: String = ""
+    ): String {
+        val combined = "$rawCategory $itemCategory $productName".lowercase()
+        return if (combined.contains("cast")) "CAST" else "FORGED"
+    }
+
     fun execute(
         action: AgentAction,
         editedPayload: Map<String, String>,
@@ -510,6 +519,14 @@ object AiActionExecutor {
                 }
                 val productName = p.str("productName", "2\" Class 150 Gate Valve")
                 val qty = maxOf(1.0, p.dbl("qty", 10.0))
+                val matchedItem = viewModel.items.value.firstOrNull {
+                    it.itemName.trim().equals(productName.trim(), ignoreCase = true)
+                }
+                val normalizedValveCategory = normalizePrcValveCategory(
+                    rawCategory = p.str("valveCategory"),
+                    itemCategory = matchedItem?.category.orEmpty(),
+                    productName = productName
+                )
                 viewModel.savePrc(
                     PrcRecord(
                         prcNo = prcNo,
@@ -518,7 +535,7 @@ object AiActionExecutor {
                         customerName = p.str("customerName", "SELF"),
                         soNo = p.str("soNo"),
                         productName = productName,
-                        valveCategory = p.str("valveCategory", "GATE VALVE"),
+                        valveCategory = normalizedValveCategory,
                         batchNo = batchNo,
                         heatNo = p.str("heatNo"),
                         qty = qty,

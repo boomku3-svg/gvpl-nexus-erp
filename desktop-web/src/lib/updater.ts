@@ -11,12 +11,19 @@ export interface DesktopReleaseManifest {
   releaseNotes: string;
   releasePageUrl: string;
   windowsInstallerUrl?: string;
+  windowsInstallerSha256?: string;
   windowsPortableUrl?: string;
+  windowsPortableSha256?: string;
   macArm64Url?: string;
+  macArm64Sha256?: string;
   macX64Url?: string;
+  macX64Sha256?: string;
   linuxAppImageUrl?: string;
+  linuxAppImageSha256?: string;
   linuxDebUrl?: string;
+  linuxDebSha256?: string;
   webZipUrl?: string;
+  webZipSha256?: string;
   androidApkUrl?: string;
   assetChecksums?: Record<string, AssetSecurityMeta>;
 }
@@ -324,12 +331,19 @@ export async function checkDesktopUpdate(
           releaseNotes: json.releaseNotes || 'Latest GVPL Nexus ERP Desktop & Web release.',
           releasePageUrl: json.releasePageUrl || releasePageUrl,
           windowsInstallerUrl: json.windowsInstallerUrl,
+          windowsInstallerSha256: json.windowsInstallerSha256,
           windowsPortableUrl: json.windowsPortableUrl,
+          windowsPortableSha256: json.windowsPortableSha256,
           macArm64Url: json.macArm64Url,
+          macArm64Sha256: json.macArm64Sha256,
           macX64Url: json.macX64Url,
+          macX64Sha256: json.macX64Sha256,
           linuxAppImageUrl: json.linuxAppImageUrl,
+          linuxAppImageSha256: json.linuxAppImageSha256,
           linuxDebUrl: json.linuxDebUrl,
+          linuxDebSha256: json.linuxDebSha256,
           webZipUrl: json.webZipUrl,
+          webZipSha256: json.webZipSha256,
           androidApkUrl: json.androidApkUrl,
           assetChecksums: json.assetChecksums,
         };

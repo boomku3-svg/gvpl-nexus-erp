@@ -188,21 +188,28 @@ export const SaveActionButton: React.FC<{
 export const Field: React.FC<{
   label: string;
   value: string | number;
-  onChange: (v: string) => void;
+  onChange?: (v: string) => void;
   placeholder?: string;
   type?: string;
   disabled?: boolean;
+  readOnly?: boolean;
   mono?: boolean;
-}> = ({ label, value, onChange, placeholder, type = 'text', disabled, mono }) => (
+}> = ({ label, value, onChange, placeholder, type = 'text', disabled, readOnly, mono }) => (
   <label className="block space-y-1">
     <span className="text-xs font-medium text-[var(--gvpl-text-sec)]">{label}</span>
     <input
       type={type}
       value={value}
       disabled={disabled}
-      onChange={(e) => onChange(e.target.value)}
+      readOnly={readOnly}
+      aria-readonly={readOnly || undefined}
+      onChange={(e) => {
+        if (!readOnly && onChange) onChange(e.target.value);
+      }}
       placeholder={placeholder}
-      className={`w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] text-[var(--gvpl-text)] placeholder:text-[var(--gvpl-text-meta)] focus:outline-none focus:ring-2 focus:ring-[var(--gvpl-accent)]/40 focus:border-[var(--gvpl-accent)] disabled:opacity-60 ${
+      className={`w-full px-3 py-2 text-sm rounded-md border border-[var(--gvpl-border)] ${
+        readOnly ? 'bg-[var(--gvpl-header)] text-[var(--gvpl-text-sec)] cursor-default' : 'bg-[var(--gvpl-card)] text-[var(--gvpl-text)]'
+      } placeholder:text-[var(--gvpl-text-meta)] focus:outline-none focus:ring-2 focus:ring-[var(--gvpl-accent)]/40 focus:border-[var(--gvpl-accent)] disabled:opacity-60 ${
         mono ? 'font-mono' : ''
       }`}
     />

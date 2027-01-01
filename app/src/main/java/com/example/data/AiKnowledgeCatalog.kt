@@ -474,6 +474,25 @@ object AiKnowledgeCatalog {
                 "Company configuration mein kaunsi important detail missing hai?"
             )
         ),
+        "AI_ASSISTANT" to ErpModuleExplainGuide(
+            key = "AI_ASSISTANT",
+            title = "AI ERP Agent, Nexus CLI & Auto-Fix Hub",
+            dostLine = "Main hoon GVPL Dost 3.0! Factory alerts, Auto-Fix scanner, Train My AI, aur Nexus Device Hub sab yahin se chalao.",
+            whatItDoes = "Full-screen AI Command Center jahan aap Plant Copilot se poochh sakte ho, 1-Tap ERP entries bana sakte ho, Auto-Fix diagnostics chala sakte ho, aur Train My AI rules manage kar sakte ho.",
+            howToUseSteps = listOf(
+                "Prompt likho ya 108 AI Powers picker se quick ERP action chalao.",
+                "Top icons se Nexus Device Hub, Train My AI, Guideline ya AI Settings kholo."
+            ),
+            keyFields = listOf(
+                GuideFieldNote("108 AI Powers", "Direct Purchase, Store, PRC, Quality, Dispatch & Billing action drafts.", "Ready")
+            ),
+            commonMistakes = listOf(
+                "Read-only account se write draft save karne ki koshish karna."
+            ),
+            samplePrompts = listOf(
+                "Open breakdown, pending IQC aur low stock items ka summary do."
+            )
+        ),
         "AI_SETTINGS" to ErpModuleExplainGuide(
             key = "AI_SETTINGS",
             title = "AI Settings, GVPL Dost Vibe & Keys",

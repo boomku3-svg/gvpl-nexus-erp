@@ -43,8 +43,10 @@ function startLoopbackServer(distDir) {
         let relPath = decodeURIComponent(reqUrl.pathname);
         if (relPath === '/' || relPath === '') relPath = '/index.html';
 
+        const distBase = distDir.endsWith(path.sep) ? distDir : distDir + path.sep;
         const safePath = path.normalize(path.join(distDir, relPath));
-        let targetFile = safePath.startsWith(distDir) && fs.existsSync(safePath) && fs.statSync(safePath).isFile()
+        const withinDist = safePath === distDir || safePath.startsWith(distBase);
+        let targetFile = withinDist && fs.existsSync(safePath) && fs.statSync(safePath).isFile()
           ? safePath
           : path.join(distDir, 'index.html');
 
@@ -95,9 +97,42 @@ function startLoopbackServer(distDir) {
       const addr = server.address();
       const port = typeof addr === 'object' && addr ? addr.port : 43817;
       staticServer = server;
+      trustedLoopbackOrigin = `http://localhost:${port}`;
+      trustedLoopbackPort = String(port);
       resolve(`http://localhost:${port}`);
     });
   });
+}
+
+let trustedLoopbackOrigin = '';
+let trustedLoopbackPort = '';
+
+function isTrustedIpcEvent(event) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed() && event?.sender !== mainWindow.webContents) {
+      return false;
+    }
+    const senderUrl = String(event?.senderFrame?.url || event?.sender?.getURL?.() || '').trim();
+    if (!senderUrl) return false;
+    const u = new URL(senderUrl);
+    if (process.env.VITE_DEV_SERVER_URL) {
+      const devUrl = new URL(process.env.VITE_DEV_SERVER_URL);
+      if (u.origin === devUrl.origin) return true;
+    }
+    if (trustedLoopbackOrigin) {
+      if (u.origin === trustedLoopbackOrigin) return true;
+      if (
+        u.protocol === 'http:' &&
+        (u.hostname === 'localhost' || u.hostname === '127.0.0.1') &&
+        u.port === trustedLoopbackPort
+      ) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function isAllowedPopupOrigin(rawUrl) {
@@ -200,7 +235,8 @@ function isAllowedGithubUpdateUrl(rawUrl) {
   }
 }
 
-ipcMain.on('gvpl:open-external', (_event, url) => {
+ipcMain.on('gvpl:open-external', (event, url) => {
+  if (!isTrustedIpcEvent(event)) return;
   if (typeof url !== 'string' || /[\x00-\x1F\s]/.test(url)) return;
   try {
     const u = new URL(url);
@@ -223,7 +259,10 @@ ipcMain.on('gvpl:open-external', (_event, url) => {
   }
 });
 
-ipcMain.handle('gvpl:fetch-json', async (_event, url) => {
+ipcMain.handle('gvpl:fetch-json', async (event, url) => {
+  if (!isTrustedIpcEvent(event)) {
+    return { ok: false, status: 403, error: 'Untrusted IPC sender.' };
+  }
   if (typeof url !== 'string' || !isAllowedGithubUpdateUrl(url)) {
     return { ok: false, status: 400, error: 'Unsupported update URL.' };
   }
@@ -267,6 +306,7 @@ ipcMain.handle('gvpl:fetch-json', async (_event, url) => {
   return { ok: false, status: 0, error: lastError };
 });
 
+<<<<<<< HEAD
 const activeDownloads = new Map();
 
 function getUpdatesDownloadDir() {
@@ -670,6 +710,83 @@ ipcMain.handle('gvpl:download-reveal', async (_event, filePath) => {
   }
 });
 
+const gstLookupWindowTimestamps = [];
+
+ipcMain.handle('gvpl:gst:lookup', async (event, params) => {
+  if (!isTrustedIpcEvent(event)) {
+    return { ok: false, status: 403, error: 'Untrusted IPC sender.' };
+  }
+  const gstin = String(params?.gstin || '').trim().toUpperCase();
+  if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(gstin)) {
+    return { ok: false, status: 400, error: 'Invalid 15-character GSTIN format.' };
+  }
+  const now = Date.now();
+  while (gstLookupWindowTimestamps.length > 0 && now - gstLookupWindowTimestamps[0] > 60_000) {
+    gstLookupWindowTimestamps.shift();
+  }
+  if (gstLookupWindowTimestamps.length >= 15) {
+    return { ok: false, status: 429, error: 'GST lookup rate limit reached (max 15 requests/min).' };
+  }
+  gstLookupWindowTimestamps.push(now);
+
+  const apiKey = String(params?.apiKey || '').trim();
+  const endpoints = [];
+  if (apiKey && !/[/?#\s]/.test(apiKey) && apiKey.length <= 160) {
+    endpoints.push({
+      source: 'Custom GST API',
+      url: `https://sheet.gstincheck.co.in/check/${encodeURIComponent(apiKey)}/${encodeURIComponent(gstin)}`,
+    });
+  }
+  endpoints.push({
+    source: 'Public GST Lookup',
+    url: `https://commonapi.mastersindia.co/commonapis/searchgstin?gstin=${encodeURIComponent(gstin)}`,
+  });
+
+  let lastStatus = 0;
+  let lastError = 'Live GST portal unreachable';
+  for (const ep of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    try {
+      const res = await fetch(ep.url, {
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'GVPL-Nexus-ERP-Desktop',
+        },
+      });
+      lastStatus = res.status;
+      if (!res.ok) {
+        lastError = `HTTP ${res.status}`;
+        continue;
+      }
+      const json = await res.json();
+      const dataObj = (json && typeof json === 'object' && json.data && typeof json.data === 'object')
+        ? json.data
+        : json;
+      const lgnm = String(dataObj?.lgnm || '').trim();
+      const tradeNam = String(dataObj?.tradeNam || '').trim();
+      if (!lgnm && !tradeNam) {
+        lastError = 'Empty GSTIN record';
+        continue;
+      }
+      return { ok: true, status: res.status, source: ep.source, data: json };
+    } catch (err) {
+      lastError =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'GST lookup timed out'
+          : err instanceof Error
+          ? err.message
+          : 'Network error';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { ok: false, status: lastStatus, error: lastError };
+>>>>>>> e5e672d (fix(parity,security,ci): align Firestore rules/enums, Android AI hub, Electron IPC, SFTP clarity, tests, and release manifests)
+});
+
 function isAllowedAiStreamUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || /[\x00-\x1F\s]/.test(rawUrl)) return false;
   try {
@@ -710,6 +827,16 @@ const activeAiStreams = new Map();
 ipcMain.on('gvpl:stream-post-start', async (event, payload) => {
   const { requestId, url, headers, body, timeoutMs } = payload || {};
   if (!requestId || typeof requestId !== 'string') return;
+  if (!isTrustedIpcEvent(event)) {
+    if (!event?.sender?.isDestroyed?.()) {
+      event.sender.send('gvpl:stream-post-error', {
+        requestId,
+        status: 403,
+        message: 'Untrusted IPC sender.',
+      });
+    }
+    return;
+  }
   if (typeof url !== 'string' || !isAllowedAiStreamUrl(url)) {
     event.sender.send('gvpl:stream-post-error', {
       requestId,
@@ -789,7 +916,8 @@ ipcMain.on('gvpl:stream-post-start', async (event, payload) => {
   }
 });
 
-ipcMain.on('gvpl:stream-post-cancel', (_event, requestId) => {
+ipcMain.on('gvpl:stream-post-cancel', (event, requestId) => {
+  if (!isTrustedIpcEvent(event)) return;
   const controller = activeAiStreams.get(requestId);
   if (controller) {
     controller.abort();
@@ -867,6 +995,9 @@ function buildPortalBannerDataUrl(email, providerLabel) {
 }
 
 ipcMain.handle('gvpl:open-api-portal', async (event, params) => {
+  if (!isTrustedIpcEvent(event)) {
+    return { ok: false, error: 'Untrusted IPC sender.' };
+  }
   const targetUrl = typeof params?.url === 'string' ? params.url : '';
   const email = typeof params?.email === 'string' ? params.email : '';
   const providerLabel = typeof params?.providerLabel === 'string' ? params.providerLabel : 'API Provider';
@@ -1013,7 +1144,15 @@ ipcMain.handle('gvpl:open-api-portal', async (event, params) => {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
-  registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMainWindow: () => mainWindow });
+  registerNexusBridge({
+    ipcMain,
+    dialog,
+    shell,
+    safeStorage,
+    app,
+    getMainWindow: () => mainWindow,
+    isTrustedIpcSender: isTrustedIpcEvent,
+  });
   void createWindow();
 
   app.on('activate', () => {

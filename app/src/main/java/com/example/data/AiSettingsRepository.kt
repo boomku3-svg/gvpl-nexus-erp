@@ -951,7 +951,7 @@ class AiSettingsRepository(private val context: Context) {
         - {"type":"LOG_MANUAL_REJECTION","label":"Log Store Rejection","payload":{"itemName":"...","qty":"2","remark":"..."}}
         - {"type":"LOG_OUT_CHALLAN","label":"Create Store Out Challan","payload":{"partyName":"...","itemName":"...","qty":"4","returnable":"true"}}
         Production & Outsource:
-        - {"type":"PLAN_PRC_ORDER","label":"Plan New PRC","payload":{"productName":"...","customerName":"SELF","qty":"10","valveCategory":"GATE VALVE","targetDate":"2026-04-30"}}
+        - {"type":"PLAN_PRC_ORDER","label":"Plan New PRC","payload":{"productName":"...","customerName":"SELF","qty":"10","valveCategory":"FORGED","targetDate":"2026-04-30"}}
         - {"type":"LOG_PRODUCTION_STAGE","label":"Log PRC Stage Progress","payload":{"prcNo":"...","stageName":"Finish Machining","acceptedQty":"8","rejectedQty":"0","machineName":"CNC-01","operatorName":"..."}}
         - {"type":"CREATE_OUTSOURCE_CHALLAN","label":"Create Outsource Challan","payload":{"vendorName":"...","prcNo":"...","productName":"...","processName":"VMC Machining","challanQty":"10"}}
         Quality, Hydro & Maintenance:
@@ -968,7 +968,7 @@ class AiSettingsRepository(private val context: Context) {
         - {"type":"CREATE_FINANCE_VOUCHER_DRAFT","label":"Draft Expense / Finance Voucher","payload":{"voucherType":"EXPENSE","partyName":"...","amount":"2500","narration":"..."}}
         - {"type":"SEND_TEAM_CHAT_MESSAGE","label":"Post Team Chat Notice","payload":{"channel":"PRODUCTION","priority":"NORMAL","messageText":"..."}}
         Legacy prefill forms: OPEN_PR, OPEN_PRC, OPEN_OUTSOURCE, OPEN_QC, OPEN_MAINTENANCE, OPEN_SALES.
-        Allowed destinations: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, ACCOUNTS_BILLING, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, AI_SETTINGS, APP_SETTINGS.
+        Allowed destinations: DASHBOARD, TEAM_CHAT, ALERTS_CENTER, AI_ASSISTANT, CONFIGURATION, ACCOUNT_MASTER, ITEM_MASTER, USER_MASTER, PURCHASE, STORE, PRODUCTION, OUTSOURCE, QUALITY_NDT, MAINTENANCE, SALES, ACCOUNTS_BILLING, NPD, PACKING_DISPATCH, REPORTS, OPERATIONS_LOG, ENGINEERING_TOOLS, AI_SETTINGS, APP_SETTINGS.
     """.trimIndent()
 
     internal fun buildSystemInstruction(

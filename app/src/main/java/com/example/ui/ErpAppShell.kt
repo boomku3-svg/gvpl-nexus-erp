@@ -134,6 +134,7 @@ import com.example.ui.screens.AccountMasterScreen
 import com.example.ui.screens.AccountsBillingScreen
 import com.example.data.EnterpriseUpgradeEngine
 import com.example.ui.screens.AiAssistantDialog
+import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.AiSettingsScreen
 import com.example.ui.screens.AppLockPinGate
 import com.example.ui.screens.ApprovalsInboxDialog
@@ -1832,6 +1833,11 @@ private fun AdaptiveErpShell(
                                 viewModel = viewModel,
                                 appSettings = appSettings
                             )
+                            ErpDestination.AI_ASSISTANT -> AiAssistantScreen(
+                                viewModel = viewModel,
+                                onOpenSettings = { viewModel.navigateTo(ErpDestination.AI_SETTINGS) },
+                                onOpenQrLookup = { showQrLookup = true }
+                            )
                             ErpDestination.CONFIGURATION -> ConfigurationScreen(viewModel)
                             ErpDestination.ACCOUNT_MASTER -> AccountMasterScreen(viewModel)
                             ErpDestination.ITEM_MASTER -> ItemMasterScreen(viewModel)
@@ -2728,6 +2734,7 @@ private fun iconForDestination(dest: ErpDestination): ImageVector = when (dest) 
     ErpDestination.DASHBOARD -> GvplIcons.Dashboard
     ErpDestination.TEAM_CHAT -> GvplIcons.TeamChat
     ErpDestination.ALERTS_CENTER -> GvplIcons.BellAlert
+    ErpDestination.AI_ASSISTANT -> GvplIcons.AiAssistant
     ErpDestination.CONFIGURATION -> GvplIcons.Configuration
     ErpDestination.ACCOUNT_MASTER -> GvplIcons.Accounts
     ErpDestination.ITEM_MASTER -> GvplIcons.ItemMaster

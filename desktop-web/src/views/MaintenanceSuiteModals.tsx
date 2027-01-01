@@ -56,11 +56,12 @@ const SparesEditorPanel: React.FC<{
   const { items, canWriteModule, isAdmin } = useErp();
   const canWriteStore = isAdmin || canWriteModule('Store');
   const canWritePurchase = isAdmin || canWriteModule('Purchase');
+  const canWriteMaintenanceIndent = canWritePurchase || canWriteModule('Maintenance');
 
   const [pickItem, setPickItem] = useState('');
   const [pickQty, setPickQty] = useState('1');
   const [pickSource, setPickSource] = useState<MaintenanceSpareItem['source']>(
-    canWriteStore ? 'STORE_ISSUE' : canWritePurchase ? 'PURCHASE_INDENT' : 'EXISTING'
+    canWriteStore ? 'STORE_ISSUE' : canWriteMaintenanceIndent ? 'PURCHASE_INDENT' : 'EXISTING'
   );
   const [lineError, setLineError] = useState<string | null>(null);
 
@@ -127,8 +128,8 @@ const SparesEditorPanel: React.FC<{
         );
         return;
       }
-    } else if (pickSource === 'PURCHASE_INDENT' && !canWritePurchase) {
-      setLineError('Purchase Write permission is required to raise a Purchase Indent.');
+    } else if (pickSource === 'PURCHASE_INDENT' && !canWriteMaintenanceIndent) {
+      setLineError('Maintenance or Purchase Write permission is required to raise a Spare Purchase Indent.');
       return;
     }
 

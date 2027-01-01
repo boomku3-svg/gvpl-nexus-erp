@@ -548,6 +548,23 @@ fun UniversalStorageManagerCard(
             }
         }
 
+        if (!isOtherCloud && currentProfile.protocol == PrivateServerProtocol.SFTP_FTP_GATEWAY) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = t.accentContainer,
+                border = BorderStroke(1.dp, t.accentBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "LAN HTTP Gateway Bridge Mode: Android connects to the Node.js HTTP/HTTPS bridge (default port 8787) exposing GET /api/health, POST /api/files/upload, and POST /api/db/collections/:name. Do not enter raw sftp:// URLs or SSH port 22.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = t.textPrimary,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
         Spacer(Modifier.height(8.dp))
 
         // Connection Form Fields

@@ -137,6 +137,7 @@ enum class ErpDestination(val title: String, val group: String) {
     DASHBOARD("Dashboard", "Core"),
     TEAM_CHAT("Team Chat", "Core"),
     ALERTS_CENTER("Smart Alerts", "Core"),
+    AI_ASSISTANT("AI ERP Agent & Auto-Fix", "Core"),
     CONFIGURATION("Configuration", "Masters"),
     ACCOUNT_MASTER("Account Master", "Masters"),
     ITEM_MASTER("Item Master", "Masters"),

@@ -1008,8 +1008,26 @@ function createSafeStorageHandlers({ safeStorage, vaultFilePath }) {
   };
 }
 
-function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMainWindow }) {
+function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMainWindow, isTrustedIpcSender }) {
   ensureDefaultWorkspace();
+
+  const isTrustedEvent = (event) => {
+    if (typeof isTrustedIpcSender === 'function' && !isTrustedIpcSender(event)) {
+      return false;
+    }
+    const win = getMainWindow?.();
+    if (win && !win.isDestroyed?.() && event?.sender && event.sender !== win.webContents) {
+      return false;
+    }
+    const senderUrl = String(event?.senderFrame?.url || event?.sender?.getURL?.() || '').trim();
+    if (!senderUrl) return false;
+    try {
+      const u = new URL(senderUrl);
+      return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+    } catch {
+      return false;
+    }
+  };
 
   const userDataDir = app && typeof app.getPath === 'function' ? app.getPath('userData') : ensureDefaultWorkspace();
   const vaultHandlers = createSafeStorageHandlers({
@@ -1018,19 +1036,36 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
   });
 
   ipcMain.on('gvpl:secure-available', (event) => {
+    if (!isTrustedEvent(event)) {
+      event.returnValue = false;
+      return;
+    }
     event.returnValue = vaultHandlers.isAvailable();
   });
   ipcMain.on('gvpl:secure-get', (event, key) => {
+    if (!isTrustedEvent(event)) {
+      event.returnValue = '';
+      return;
+    }
     event.returnValue = vaultHandlers.getItem(key);
   });
   ipcMain.on('gvpl:secure-set', (event, params) => {
+    if (!isTrustedEvent(event)) {
+      event.returnValue = false;
+      return;
+    }
     event.returnValue = vaultHandlers.setItem(params?.key, params?.value);
   });
   ipcMain.on('gvpl:secure-remove', (event, key) => {
+    if (!isTrustedEvent(event)) {
+      event.returnValue = false;
+      return;
+    }
     event.returnValue = vaultHandlers.removeItem(key);
   });
 
-  ipcMain.handle('gvpl:nexus-workspace-info', async () => {
+  ipcMain.handle('gvpl:nexus-workspace-info', async (event) => {
+    if (!isTrustedEvent(event)) return { ok: false, error: 'Untrusted IPC sender.' };
     const [git, node, npm, python, adb] = await Promise.all([
       probeCommandVersion('git'),
       probeCommandVersion('node'),
@@ -1049,7 +1084,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     };
   });
 
-  ipcMain.handle('gvpl:nexus-pick-folder', async () => {
+  ipcMain.handle('gvpl:nexus-pick-folder', async (event) => {
+    if (!isTrustedEvent(event)) return { ok: false, error: 'Untrusted IPC sender.' };
     const win = getMainWindow?.();
     const res = await dialog.showOpenDialog(win || undefined, {
       title: 'Select Approved Project / Repo Workspace',
@@ -1064,7 +1100,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     return { ok: true, path: chosen };
   });
 
-  ipcMain.handle('gvpl:nexus-fs-list', async (_event, params) => {
+  ipcMain.handle('gvpl:nexus-fs-list', async (event, params) => {
+    if (!isTrustedEvent(event)) return { ok: false, error: 'Untrusted IPC sender.' };
     try {
       const dir = resolveWorkspaceTarget(params?.path || '.', params?.cwd);
       const entries = fs.readdirSync(dir, { withFileTypes: true })
@@ -1081,7 +1118,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     }
   });
 
-  ipcMain.handle('gvpl:nexus-fs-read', async (_event, params) => {
+  ipcMain.handle('gvpl:nexus-fs-read', async (event, params) => {
+    if (!isTrustedEvent(event)) return { ok: false, error: 'Untrusted IPC sender.' };
     try {
       const file = resolveWorkspaceTarget(params?.path, params?.cwd);
       const stat = fs.statSync(file);
@@ -1095,7 +1133,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     }
   });
 
-  ipcMain.handle('gvpl:nexus-fs-write', async (_event, params) => {
+  ipcMain.handle('gvpl:nexus-fs-write', async (event, params) => {
+    if (!isTrustedEvent(event)) return { ok: false, error: 'Untrusted IPC sender.' };
     try {
       const file = resolveWorkspaceTarget(params?.path, params?.cwd);
       const content = String(params?.content ?? '');
@@ -1115,6 +1154,17 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
 
   ipcMain.on('gvpl:nexus-exec-start', async (event, params) => {
     const execId = String(params?.execId || `exec_${Date.now()}`);
+    if (!isTrustedEvent(event)) {
+      if (!event?.sender?.isDestroyed?.()) {
+        event.sender.send('gvpl:nexus-exec-done', {
+          execId,
+          code: 1,
+          error: 'Untrusted IPC sender.',
+          durationMs: 0,
+        });
+      }
+      return;
+    }
     const command = String(params?.command || '').trim();
     const secrets = Array.isArray(params?.scrubSecrets) ? params.scrubSecrets : [];
     const timeoutMs = Math.min(300000, Math.max(5000, Number(params?.timeoutMs) || 120000));
@@ -1210,7 +1260,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     });
   });
 
-  ipcMain.on('gvpl:nexus-exec-cancel', (_event, execId) => {
+  ipcMain.on('gvpl:nexus-exec-cancel', (event, execId) => {
+    if (!isTrustedEvent(event)) return;
     const child = activeChildren.get(execId);
     if (child) {
       try {
@@ -1222,7 +1273,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     }
   });
 
-  ipcMain.handle('gvpl:nexus-lan-scan', async (_event, params) => {
+  ipcMain.handle('gvpl:nexus-lan-scan', async (event, params) => {
+    if (!isTrustedEvent(event)) return { ok: false, error: 'Untrusted IPC sender.', devices: [] };
     try {
       return await runLanScan({ activeSweep: params?.activeSweep !== false });
     } catch (err) {
@@ -1230,7 +1282,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     }
   });
 
-  ipcMain.handle('gvpl:nexus-tv-discover', async () => {
+  ipcMain.handle('gvpl:nexus-tv-discover', async (event) => {
+    if (!isTrustedEvent(event)) return { ok: false, error: 'Untrusted IPC sender.', tvs: [] };
     try {
       return await discoverSmartTvs();
     } catch (err) {
@@ -1238,7 +1291,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     }
   });
 
-  ipcMain.handle('gvpl:nexus-tv-open-youtube', async (_event, params) => {
+  ipcMain.handle('gvpl:nexus-tv-open-youtube', async (event, params) => {
+    if (!isTrustedEvent(event)) return { ok: false, error: 'Untrusted IPC sender.' };
     try {
       return await openYoutubeOnTv(params || {});
     } catch (err) {
@@ -1246,7 +1300,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     }
   });
 
-  ipcMain.handle('gvpl:nexus-os-action', async (_event, params) => {
+  ipcMain.handle('gvpl:nexus-os-action', async (event, params) => {
+    if (!isTrustedEvent(event)) return { ok: false, error: 'Untrusted IPC sender.' };
     try {
       return await handleOsAction(params || {}, shell);
     } catch (err) {
@@ -1254,7 +1309,8 @@ function registerNexusBridge({ ipcMain, dialog, shell, safeStorage, app, getMain
     }
   });
 
-  ipcMain.handle('gvpl:nexus-web-search', async (_event, params) => {
+  ipcMain.handle('gvpl:nexus-web-search', async (event, params) => {
+    if (!isTrustedEvent(event)) return { ok: false, results: [], error: 'Untrusted IPC sender.' };
     try {
       return await runOnlineSearch(params?.query || '', params?.source || 'ALL');
     } catch (err) {

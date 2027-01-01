@@ -102,17 +102,40 @@ jobs:
           path: desktop-web/release/*.dmg
           retention-days: 30
 
-      - name: Attach macOS .dmg installers to desktop-latest release
+      - name: Attach macOS .dmg installers, manifest & SHA-256 sums to desktop-latest release
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VER: ${{ steps.ver.outputs.version }}
+          APP_BUILD: ${{ steps.ver.outputs.build_code }}
+          REPO_FULL: ${{ github.repository }}
         run: |
-          mkdir -p publish-mac
+          mkdir -p publish-mac prev-mac
           MAC_ARM=$(ls desktop-web/release/*mac-arm64*.dmg 2>/dev/null | head -n1 || true)
           MAC_X64=$(ls desktop-web/release/*mac-x64*.dmg 2>/dev/null | head -n1 || true)
           [ -n "$MAC_ARM" ] && cp "$MAC_ARM" "publish-mac/GVPL-Nexus-ERP-mac-arm64.dmg"
           [ -n "$MAC_X64" ] && cp "$MAC_X64" "publish-mac/GVPL-Nexus-ERP-mac-x64.dmg"
-          FILES=$(ls publish-mac/*.dmg 2>/dev/null || true)
+
+          if gh release view desktop-latest >/dev/null 2>&1; then
+            gh release download desktop-latest -p "desktop-update-manifest.json" -p "GVPL-Nexus-ERP-SHA256SUMS.txt" -D prev-mac 2>/dev/null || true
+          fi
+
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '\n\r' ' ')
+          node .github/scripts/merge-desktop-manifest.mjs \
+            --dir publish-mac \
+            --repo "${REPO_FULL}" \
+            --version "${APP_VER}" \
+            --build-code "${APP_BUILD}" \
+            --release-notes "${COMMIT_MSG}" \
+            --existing-manifest prev-mac/desktop-update-manifest.json \
+            --existing-sums prev-mac/GVPL-Nexus-ERP-SHA256SUMS.txt \
+            --preserve-meta
+          node -e 'JSON.parse(require("fs").readFileSync("publish-mac/desktop-update-manifest.json", "utf8"))'
+
+          FILES=$(ls publish-mac/*.dmg publish-mac/desktop-update-manifest.json publish-mac/GVPL-Nexus-ERP-SHA256SUMS.txt 2>/dev/null || true)
           if [ -n "$FILES" ] && gh release view desktop-latest >/dev/null 2>&1; then
             gh release upload desktop-latest $FILES --clobber
+          fi
+          if [ -n "$FILES" ] && gh release view latest >/dev/null 2>&1; then
+            gh release upload latest $FILES --clobber
           fi

@@ -63,7 +63,7 @@ const PRIVATE_PROTOCOLS: Array<{ id: PrivateServerProtocol; label: string }> = [
   { id: 'REST_API', label: 'REST API / Custom Backend' },
   { id: 'WEBDAV', label: 'WebDAV / Nextcloud / OwnCloud' },
   { id: 'S3_COMPATIBLE', label: 'S3-Compatible (MinIO / R2 / AWS / B2)' },
-  { id: 'SFTP_FTP_GATEWAY', label: 'SFTP / FTP / LAN Gateway Bridge' },
+  { id: 'SFTP_FTP_GATEWAY', label: 'LAN HTTP Gateway Bridge (SFTP/FTP/NAS)' },
 ];
 
 const OTHER_PROTOCOLS: Array<{ id: OtherCloudProtocol; label: string }> = [
@@ -534,6 +534,16 @@ export const UniversalStorageManagerPanel: React.FC = () => {
                 </button>
               ))}
         </div>
+
+        {!isOtherCloud && currentProfile.protocol === 'SFTP_FTP_GATEWAY' && (
+          <div className="p-2.5 rounded border border-blue-500/40 bg-blue-500/10 text-[11px] text-[var(--gvpl-text)]">
+            <span className="font-bold">LAN HTTP Gateway Bridge Mode:</span> Browser/Desktop connects via HTTP/HTTPS to
+            the Node.js Gateway Bridge (default port <span className="font-mono font-semibold">8787</span>) exposing{' '}
+            <span className="font-mono">GET /api/health</span>, <span className="font-mono">POST /api/files/upload</span>, and{' '}
+            <span className="font-mono">POST /api/db/collections/:name</span>. Do not enter raw{' '}
+            <span className="font-mono">sftp://</span> URLs or SSH port <span className="font-mono">22</span>.
+          </div>
+        )}
 
         {/* Fields */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">

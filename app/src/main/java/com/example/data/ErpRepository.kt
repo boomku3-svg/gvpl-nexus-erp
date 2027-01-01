@@ -2198,7 +2198,8 @@ class ErpRepository(
                 "ibr_moves",
                 "ibr_orders",
                 "presence_sessions",
-                "system_counters"
+                "system_counters",
+                "ai_learning_memory"
             )
             val effectiveUid = myUid?.takeIf { it.isNotBlank() } ?: currentUid
             val semaphore = Semaphore(8)

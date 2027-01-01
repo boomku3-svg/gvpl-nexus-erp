@@ -134,6 +134,20 @@ test('validateStorageEndpoint enforces HTTPS on public hosts, IPv6 brackets, quo
   );
   assert.equal(ipv6Loopback.valid, true);
   assert.equal(ipv6Loopback.normalizedBaseUrl, 'http://[::1]:8787');
+
+  const rawSftp = validateStorageEndpoint(
+    { protocol: 'SFTP_FTP_GATEWAY', hostUrl: 'sftp://192.168.1.50', port: '22', useTls: false, allowLanHttp: true },
+    true
+  );
+  assert.equal(rawSftp.valid, false);
+  assert.match(rawSftp.reason, /8787/);
+
+  const port22 = validateStorageEndpoint(
+    { protocol: 'SFTP_FTP_GATEWAY', hostUrl: 'http://192.168.1.50', port: '22', useTls: false, allowLanHttp: true },
+    true
+  );
+  assert.equal(port22.valid, false);
+  assert.match(port22.reason, /raw SFTP\/FTP/i);
 });
 
 test('signS3RequestWeb generates deterministic AWS SigV4 authorization headers and virtual-hosted URLs', async () => {

@@ -593,10 +593,23 @@ export function buildNormalizedBaseUrl(
 }
 
 export function validateStorageEndpoint(
-  profile: Pick<StorageConnectionProfile, 'hostUrl' | 'port' | 'useTls' | 'allowLanHttp'>,
+  profile: Pick<StorageConnectionProfile, 'hostUrl' | 'port' | 'useTls' | 'allowLanHttp'> & {
+    protocol?: PrivateServerProtocol;
+  },
   globalAllowLanHttp: boolean,
   allowlistHosts: string[] = []
 ): EndpointValidationResult {
+  const rawHost = (profile.hostUrl || '').trim().replace(/^['"]+|['"]+$/g, '').trim();
+  if (/^(?:sftp|ftp|ftps):\/\//i.test(rawHost)) {
+    return {
+      valid: false,
+      normalizedBaseUrl: '',
+      isLanHost: false,
+      usesCleartextHttp: false,
+      reason:
+        'Raw sftp:// or ftp:// sockets cannot run directly in browser/mobile clients. Start the HTTP/HTTPS LAN Gateway Bridge (port 8787 exposing /api/health, /api/files/*, and /api/db/collections/*) and enter its http:// or https:// URL.',
+    };
+  }
   const allowLan = Boolean(globalAllowLanHttp || profile.allowLanHttp);
   const normalizedBaseUrl = buildNormalizedBaseUrl(profile.hostUrl, profile.port, profile.useTls, allowLan);
   if (!normalizedBaseUrl) {
@@ -631,6 +644,16 @@ export function validateStorageEndpoint(
       isLanHost: false,
       usesCleartextHttp: scheme === 'http',
       reason: ssrfCheck.reason,
+    };
+  }
+  const effectivePort = parsed.port || (profile.port || '').trim();
+  if (profile.protocol === 'SFTP_FTP_GATEWAY' && (effectivePort === '22' || effectivePort === '21' || effectivePort === '990')) {
+    return {
+      valid: false,
+      normalizedBaseUrl: '',
+      isLanHost: false,
+      usesCleartextHttp: false,
+      reason: `Port ${effectivePort} is raw SFTP/FTP, not the HTTP gateway port. Use the LAN HTTP Gateway Bridge port (default 8787) exposing /api/health, /api/files/upload, and /api/db/collections/:name.`,
     };
   }
   const isLanHost = isPrivateLanHost(host);
@@ -1173,9 +1196,12 @@ export async function computeCollectionManifestSha256Web(checks: CollectionInteg
 export function buildSelfHostedGatewayStarterKit(rootFolder = DEFAULT_ERP_ROOT_FOLDER): string {
   const cleanRoot = sanitizeRootFolder(rootFolder);
   return `# ==============================================================================
-# GVPL NEXUS ERP — SELF-HOSTED PRIVATE SERVER & SFTP/LAN GATEWAY STARTER KIT
+# GVPL NEXUS ERP — SELF-HOSTED PRIVATE SERVER & LAN/SFTP HTTP GATEWAY STARTER KIT
 # Works on Raspberry Pi 5 + 1 TB NVMe SSD, Office PC/NAS, Docker, or Termux
-# Zero code changes needed inside the Android or Desktop Web ERP apps.
+# Protocol Note: In GVPL ERP select "LAN HTTP Gateway Bridge (SFTP/FTP/NAS)" and connect
+# to this HTTP/HTTPS gateway URL (default port 8787 exposing /api/health, /api/files/*,
+# and /api/db/collections/:name). Never enter raw sftp:// URLs or SSH port 22 in ERP settings;
+# this bridge forwards files to your local disk or SFTP NAS (ssh2-sftp-client) cleanly.
 # ==============================================================================
 
 # 1) Node.js Express Gateway (server.js) — supports REST DB + Tree File Vault + SHA-256 Integrity

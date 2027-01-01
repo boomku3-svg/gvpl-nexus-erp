@@ -18,6 +18,15 @@ import type { AgentAction } from './geminiAi';
 import { validateAndNormalizeItem } from './itemValidation';
 import { validateStoreStockIssue } from './storeValidation';
 
+export function normalizePrcValveCategory(
+  rawCategory = '',
+  itemCategory = '',
+  productName = ''
+): 'CAST' | 'FORGED' {
+  const combined = `${rawCategory} ${itemCategory} ${productName}`.toLowerCase();
+  return combined.includes('cast') ? 'CAST' : 'FORGED';
+}
+
 export interface AiActionContextBridge {
   financialYear: string;
   canWrite: boolean;
@@ -64,6 +73,7 @@ export interface AiActionContextBridge {
     itemCode: string;
     hsnCode: string;
     materialGrade: string;
+    category?: string;
     itemType?: string;
     stockQty?: number;
   }>;
@@ -784,6 +794,14 @@ export async function executeConfirmedAgentAction(
         );
         const productName = strVal(p.productName, '2" Class 150 Gate Valve');
         const qty = Math.max(1, numVal(p.qty, 10));
+        const matchedItem = (bridge.items || []).find(
+          (it) => it.itemName.trim().toLowerCase() === productName.trim().toLowerCase()
+        );
+        const normalizedValveCategory = normalizePrcValveCategory(
+          strVal(p.valveCategory),
+          matchedItem?.category || '',
+          productName
+        );
         await bridge.saveRecord(
           FIRESTORE_COLLECTIONS.PRCS,
           null,
@@ -795,8 +813,8 @@ export async function executeConfirmedAgentAction(
             soNo: strVal(p.soNo),
             custPoNo: strVal(p.custPoNo),
             productName,
-            valveCategory: strVal(p.valveCategory, 'Gate Valve'),
-            mfgRoute: 'Machining -> Assembly -> Hydro Test',
+            valveCategory: normalizedValveCategory,
+            mfgRoute: normalizedValveCategory === 'CAST' ? 'Fettling -> Machining -> Assembly -> Hydro Test' : 'Forging -> Machining -> Assembly -> Hydro Test',
             batchNo,
             heatNo: strVal(p.heatNo),
             qty,

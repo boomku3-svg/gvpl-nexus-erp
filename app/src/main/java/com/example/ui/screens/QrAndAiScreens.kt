@@ -343,8 +343,40 @@ private fun CameraQrPreview(
 }
 
 @Composable
+fun AiAssistantScreen(
+    viewModel: ErpViewModel,
+    onOpenSettings: () -> Unit,
+    onOpenQrLookup: () -> Unit = {}
+) {
+    AiAssistantContent(
+        viewModel = viewModel,
+        isDialogMode = false,
+        onOpenSettings = onOpenSettings,
+        onOpenQrLookup = onOpenQrLookup,
+        onDismiss = {}
+    )
+}
+
+@Composable
 fun AiAssistantDialog(
     viewModel: ErpViewModel,
+    onOpenSettings: () -> Unit,
+    onOpenQrLookup: () -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    AiAssistantContent(
+        viewModel = viewModel,
+        isDialogMode = true,
+        onOpenSettings = onOpenSettings,
+        onOpenQrLookup = onOpenQrLookup,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun AiAssistantContent(
+    viewModel: ErpViewModel,
+    isDialogMode: Boolean,
     onOpenSettings: () -> Unit,
     onOpenQrLookup: () -> Unit = {},
     onDismiss: () -> Unit
@@ -514,19 +546,19 @@ fun AiAssistantDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = {
-            stopSpeaking()
-            onDismiss()
-        },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+    val renderAssistantSurface: @Composable () -> Unit = {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp)
-                .widthIn(max = 680.dp)
-                .heightIn(min = 440.dp, max = 760.dp),
+            modifier = if (isDialogMode) {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp)
+                    .widthIn(max = 680.dp)
+                    .heightIn(min = 440.dp, max = 760.dp)
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .padding(8.dp)
+            },
             shape = RoundedCornerShape(12.dp),
             color = CrispCardSurface,
             border = BorderStroke(1.dp, StructuralBorder)
@@ -565,7 +597,7 @@ fun AiAssistantDialog(
                         onSwitchProvider = viewModel::switchAiProvider,
                         onOpenSettings = {
                             stopSpeaking()
-                            onDismiss()
+                            if (isDialogMode) onDismiss()
                             onOpenSettings()
                         },
                         modifier = Modifier.padding(end = 4.dp)
@@ -578,6 +610,17 @@ fun AiAssistantDialog(
                             Icon(GvplIcons.DesktopPc, contentDescription = "Nexus CLI and Devices Hub", tint = GvplRoyalBlue, modifier = Modifier.size(19.dp))
                         }
                         IconButton(
+                            onClick = { viewModel.openAutoFixDialog() },
+                            modifier = Modifier.testTag("ai_dialog_autofix_btn")
+                        ) {
+                            Icon(
+                                GvplIcons.WrenchMaintenance,
+                                contentDescription = "Auto-Fix Scanner (${diagnosticIssues.size} issues)",
+                                tint = if (diagnosticIssues.isNotEmpty()) MutedCrimson else GvplRoyalBlue,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
                             onClick = { showTrainAiDialog = true },
                             modifier = Modifier.testTag("ai_dialog_train_btn")
                         ) {
@@ -588,7 +631,7 @@ fun AiAssistantDialog(
                         }
                         IconButton(
                             onClick = {
-                                onDismiss()
+                                if (isDialogMode) onDismiss()
                                 viewModel.openExplainDialog()
                             },
                             modifier = Modifier.testTag("ai_dialog_guideline_btn")
@@ -598,20 +641,22 @@ fun AiAssistantDialog(
                         IconButton(
                             onClick = {
                                 stopSpeaking()
-                                onDismiss()
+                                if (isDialogMode) onDismiss()
                                 onOpenSettings()
                             }
                         ) {
                             Icon(GvplIcons.Configuration, contentDescription = "Open AI Settings", tint = DeepCharcoalInk, modifier = Modifier.size(19.dp))
                         }
-                        IconButton(
-                            onClick = {
-                                stopSpeaking()
-                                onDismiss()
-                            },
-                            modifier = Modifier.testTag("ai_dialog_close_btn")
-                        ) {
-                            Icon(GvplIcons.CloseX, contentDescription = "Close assistant", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
+                        if (isDialogMode) {
+                            IconButton(
+                                onClick = {
+                                    stopSpeaking()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.testTag("ai_dialog_close_btn")
+                            ) {
+                                Icon(GvplIcons.CloseX, contentDescription = "Close assistant", tint = DeepCharcoalInk, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -1253,6 +1298,20 @@ fun AiAssistantDialog(
                 }
             }
         }
+    }
+
+    if (isDialogMode) {
+        Dialog(
+            onDismissRequest = {
+                stopSpeaking()
+                onDismiss()
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            renderAssistantSurface()
+        }
+    } else {
+        renderAssistantSurface()
     }
 
     if (showCommandPicker) {

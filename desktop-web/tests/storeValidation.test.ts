@@ -378,19 +378,21 @@ test('pending vs posted STOCK_VERIFICATION affects expected stock and batch stoc
     stockBefore: 10,
     heatBatchNo: 'HT-1',
     rack: 'RM A-1',
-    status: 'PENDING_APPROVAL',
+    status: 'PENDING',
   });
 
   assert.equal(isStockVerificationPosted(pendingSv), false);
+  assert.equal(isStockVerificationPosted({ ...pendingSv, status: 'PENDING_APPROVAL' }), false);
   const stocksPending = computeExpectedStockByItem([grn, pendingSv]);
   assert.equal(stocksPending.get('a105 forged body 2 inch'), 10);
   const batchesPending = computeBatchStockForItem('A105 Forged Body 2 Inch', [grn, pendingSv], [item]);
   assert.equal(batchesPending[0]?.stockQty, 10);
 
-  const approvedSv = { ...pendingSv, status: 'APPROVED' };
-  assert.equal(isStockVerificationPosted(approvedSv), true);
-  const stocksApproved = computeExpectedStockByItem([grn, approvedSv]);
-  assert.equal(stocksApproved.get('a105 forged body 2 inch'), 25);
+  const verifiedSv = { ...pendingSv, status: 'VERIFIED' };
+  assert.equal(isStockVerificationPosted(verifiedSv), true);
+  assert.equal(isStockVerificationPosted({ ...pendingSv, status: 'APPROVED' }), true);
+  const stocksVerified = computeExpectedStockByItem([grn, verifiedSv]);
+  assert.equal(stocksVerified.get('a105 forged body 2 inch'), 25);
 });
 
 test('validates Store locations, returns, PRs, Opening Stock, verifications, Gate/Audit/Scrap, and RBAC', () => {

@@ -318,6 +318,9 @@ object StorageAdapters {
                         val canRead = json?.optBoolean("canRead", true) ?: true
                         val canWrite = json?.optBoolean("canWrite", true) ?: true
                         val freeTxt = freeBytes?.let { " | Free: ${GoogleDriveService.formatStorageBytes(it)}" }.orEmpty()
+                        val bridgeNote = if (!isOtherCloud && profile.protocol == PrivateServerProtocol.SFTP_FTP_GATEWAY) {
+                            " via LAN/SFTP HTTP Gateway Bridge (/api/health & /api/db/collections/*)"
+                        } else ""
                         ConnectionTestResult(
                             status = ConnectionProbeStatus.CONNECTED,
                             latencyMs = latency,
@@ -325,7 +328,7 @@ object StorageAdapters {
                             canWrite = canWrite,
                             freeBytes = freeBytes,
                             totalBytes = totalBytes,
-                            message = "Connected in $latency ms (Read: $canRead, Write: $canWrite)$freeTxt",
+                            message = "Connected in $latency ms$bridgeNote (Read: $canRead, Write: $canWrite)$freeTxt",
                             testedAt = nowIso()
                         )
                     }
