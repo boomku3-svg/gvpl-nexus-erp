@@ -50,18 +50,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
-      - name: Setup Java 21 (for Firestore Emulator)
-        uses: actions/setup-java@v4
+      - name: Setup Java 25 (required by firebase-tools 16 Firestore Emulator)
+        uses: actions/setup-java@v5
         with:
           distribution: "temurin"
-          java-version: "21"
+          java-version: "25"
 
       - name: Verify Firebase project, database ID, JSON configs, and .gitignore parity
         run: |
@@ -109,10 +109,10 @@ jobs:
 
       - name: Run Firestore security rules unit tests against emulator
         env:
-          GCP_PROJECT: ${{ env.FIREBASE_PROJECT_ID }}
+          GCP_PROJECT: demo-gvpl-nexus-erp
           FIRESTORE_EMULATOR_HOST: 127.0.0.1:8085
         run: |
-          npx firebase emulators:exec --only firestore --project "${FIREBASE_PROJECT_ID}" "node --test firestore.test.js"
+          npx firebase emulators:exec --only firestore --project demo-gvpl-nexus-erp "node --test firestore.test.js"
 
       - name: Run Web TypeScript & cloud sync parity tests
         working-directory: desktop-web
@@ -131,10 +131,10 @@ jobs:
     environment: firebase-production
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 

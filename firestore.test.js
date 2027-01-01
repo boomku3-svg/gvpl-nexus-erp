@@ -3925,25 +3925,33 @@ test("Maintenance writer can create/update Maintenance Dept INDENT and store STO
   await seedMembers();
   const adminDb = adminContext().firestore();
   const maintUid = "maint_uid_001";
-  await adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(maintUid).set({
-    uid: maintUid,
-    email: "maint@gevalves.in",
-    displayName: "Maint Engineer",
-    role: "staff",
-    active: true,
-    permissions: {
-      _mode: "CUSTOM",
-      _granular: "1",
-      Maintenance: "RW",
-      Store: "RW",
-    },
-    addedAt: new Date(Date.now() - 2000),
+  const now = new Date(Date.now() - 2000);
+  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID, maintUid];
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("workspaces").doc(WORKSPACE_ID).collection("members").doc(maintUid).set({
+      uid: maintUid,
+      empCode: "GVPL2009",
+      email: "maint@gevalves.in",
+      displayName: "Maint Engineer",
+      role: "staff",
+      department: "Maintenance",
+      designation: "Engineer",
+      active: true,
+      permissions: {
+        _mode: "CUSTOM",
+        _granular: "1",
+        Maintenance: "RW",
+        Store: "RW",
+      },
+      memberUids: members,
+      createdAt: now,
+      updatedAt: now,
+    });
   });
   const maintDb = testEnv.authenticatedContext(maintUid).firestore();
-  const now = new Date(Date.now() - 1000);
-  const members = [ADMIN_UID, STAFF_UID, VIEWER_UID, maintUid];
 
-  // Maintenance user CAN raise Maintenance Dept spare INDENT even without Purchase write
+  // Maintenance user CAN raise and update Maintenance Dept spare INDENT even without Purchase write
   await assertSucceeds(
     maintDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("m_ind_1").set({
       docType: "INDENT",
@@ -3961,6 +3969,12 @@ test("Maintenance writer can create/update Maintenance Dept INDENT and store STO
       createdBy: maintUid,
       createdAt: now,
       updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    maintDb.collection("workspaces").doc(WORKSPACE_ID).collection("purchase_orders").doc("m_ind_1").update({
+      remark: "Updated spindle bearing qty spec",
+      updatedAt: new Date(Date.now() - 1000),
     })
   );
 
