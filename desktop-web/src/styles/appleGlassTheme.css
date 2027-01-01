@@ -1,0 +1,528 @@
+/*
+ * GVPL Nexus ERP — Optional "Apple / Linear Glass UI" Theme
+ * Strictly scoped under html[data-ui-theme="apple-glass"].
+ * Zero CSS bleed when Default ERP Theme is active.
+ */
+
+/* -------------------------------------------------------------------------- */
+/* 1. Scoped Design Tokens (Light & Dark Parity — Single Accent: #2563EB)     */
+/* -------------------------------------------------------------------------- */
+html[data-ui-theme="apple-glass"][data-color-mode="light"],
+html[data-ui-theme="apple-glass"]:not([data-color-mode="dark"]) {
+  --ag-canvas: #F8FAFC;
+  --ag-canvas-alt: #FFFFFF;
+  --ag-surface-solid: #FFFFFF;
+  --ag-nested-surface: rgba(248, 250, 252, 0.92);
+  --ag-glass-bg: rgba(255, 255, 255, 0.72);
+  --ag-glass-chrome-bg: rgba(255, 255, 255, 0.78);
+  --ag-glass-modal-bg: rgba(255, 255, 255, 0.86);
+  --ag-glass-fallback-bg: rgba(255, 255, 255, 0.96);
+  --ag-glass-border: rgba(15, 23, 42, 0.08);
+  --ag-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --ag-text-primary: #111827;
+  --ag-text-secondary: #4B5563;
+  --ag-text-muted: #4B5563;
+  --ag-border-hairline: rgba(15, 23, 42, 0.08);
+  --ag-shadow-soft: 0 8px 24px rgba(15, 23, 42, 0.06);
+  --ag-shadow-modal: 0 16px 40px rgba(15, 23, 42, 0.12);
+  --ag-accent: #2563EB;
+  --ag-accent-hover: #1D4ED8;
+  --ag-accent-soft: rgba(37, 99, 235, 0.10);
+  --ag-accent-border: rgba(37, 99, 235, 0.28);
+  --ag-accent-text-on-surface: #2563EB;
+  --ag-ambient-1: rgba(37, 99, 235, 0.10);
+  --ag-ambient-2: rgba(99, 102, 241, 0.08);
+  --ag-ambient-3: rgba(14, 165, 233, 0.07);
+  --ag-table-header-bg: #F1F5F9;
+  --ag-table-stripe: #F8FAFC;
+  --ag-table-hover: #EFF6FF;
+  --ag-input-bg: #FFFFFF;
+  --ag-input-border: rgba(15, 23, 42, 0.14);
+
+  /* Sync existing GVPL CSS custom properties strictly within Apple Glass scope */
+  --gvpl-accent: #2563EB;
+  --gvpl-accent-soft: rgba(37, 99, 235, 0.10);
+  --gvpl-accent-border: rgba(37, 99, 235, 0.30);
+  --gvpl-bg: #F8FAFC;
+  --gvpl-card: #FFFFFF;
+  --gvpl-header: #F1F5F9;
+  --gvpl-stripe: #F8FAFC;
+  --gvpl-border: rgba(15, 23, 42, 0.08);
+  --gvpl-text: #111827;
+  --gvpl-text-sec: #4B5563;
+  --gvpl-text-meta: #4B5563;
+}
+
+html[data-ui-theme="apple-glass"][data-color-mode="dark"] {
+  --ag-canvas: #0B0F17;
+  --ag-canvas-alt: #111318;
+  --ag-surface-solid: #111318;
+  --ag-nested-surface: rgba(17, 19, 24, 0.88);
+  /* Calibrated dark glass: 12% white tint + 55% deep slate readability tint + 24% border */
+  --ag-glass-bg: linear-gradient(rgba(15, 23, 42, 0.55), rgba(15, 23, 42, 0.55)), rgba(255, 255, 255, 0.12);
+  --ag-glass-chrome-bg: linear-gradient(rgba(15, 23, 42, 0.65), rgba(15, 23, 42, 0.65)), rgba(255, 255, 255, 0.12);
+  --ag-glass-modal-bg: linear-gradient(rgba(15, 23, 42, 0.72), rgba(15, 23, 42, 0.72)), rgba(255, 255, 255, 0.12);
+  --ag-glass-fallback-bg: #151B26;
+  --ag-glass-border: rgba(255, 255, 255, 0.24);
+  --ag-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --ag-text-primary: #F3F4F6;
+  --ag-text-secondary: #9CA3AF;
+  --ag-text-muted: #9CA3AF;
+  --ag-border-hairline: rgba(255, 255, 255, 0.10);
+  --ag-shadow-soft: 0 8px 28px rgba(0, 0, 0, 0.24);
+  --ag-shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.36);
+  --ag-accent: #2563EB;
+  --ag-accent-hover: #1D4ED8;
+  --ag-accent-soft: rgba(37, 99, 235, 0.24);
+  --ag-accent-border: rgba(37, 99, 235, 0.55);
+  /* WCAG AA >= 4.5:1 readable text link/active label on dark surfaces while accent CTA stays #2563EB */
+  --ag-accent-text-on-surface: #93C5FD;
+  --ag-ambient-1: rgba(37, 99, 235, 0.14);
+  --ag-ambient-2: rgba(59, 130, 246, 0.09);
+  --ag-ambient-3: rgba(100, 116, 139, 0.10);
+  --ag-table-header-bg: #161B26;
+  --ag-table-stripe: #111620;
+  --ag-table-hover: rgba(37, 99, 235, 0.14);
+  --ag-input-bg: #111318;
+  --ag-input-border: rgba(255, 255, 255, 0.18);
+
+  /* Override even when legacy data-palette attributes exist */
+  --gvpl-accent: #2563EB;
+  --gvpl-accent-soft: rgba(37, 99, 235, 0.24);
+  --gvpl-accent-border: rgba(37, 99, 235, 0.55);
+  --gvpl-bg: #0B0F17;
+  --gvpl-card: #111318;
+  --gvpl-header: #161B26;
+  --gvpl-stripe: #111620;
+  --gvpl-border: rgba(255, 255, 255, 0.10);
+  --gvpl-text: #F3F4F6;
+  --gvpl-text-sec: #9CA3AF;
+  --gvpl-text-meta: #9CA3AF;
+}
+
+/* Lock single accent even when data-palette is set on root */
+html[data-ui-theme="apple-glass"][data-palette] {
+  --gvpl-accent: var(--ag-accent);
+  --gvpl-accent-soft: var(--ag-accent-soft);
+  --gvpl-accent-border: var(--ag-accent-border);
+}
+
+/* -------------------------------------------------------------------------- */
+/* 2. Typography (Inter Only, 2 Weights 400 & 600, 5-Step Scale, Tabular Nums) */
+/* -------------------------------------------------------------------------- */
+html[data-ui-theme="apple-glass"],
+html[data-ui-theme="apple-glass"] body,
+html[data-ui-theme="apple-glass"] #root {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--ag-canvas);
+  color: var(--ag-text-primary);
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-ui-theme="apple-glass"] body {
+  position: relative;
+  overflow-x: hidden;
+}
+
+/* Enforce maximum 2 font weights (400 & 600) cleanly inside Apple Glass UI */
+html[data-ui-theme="apple-glass"] .font-normal,
+html[data-ui-theme="apple-glass"] .font-medium,
+html[data-ui-theme="apple-glass"] td,
+html[data-ui-theme="apple-glass"] p,
+html[data-ui-theme="apple-glass"] span {
+  font-weight: 400;
+}
+
+html[data-ui-theme="apple-glass"] h1,
+html[data-ui-theme="apple-glass"] h2,
+html[data-ui-theme="apple-glass"] h3,
+html[data-ui-theme="apple-glass"] h4,
+html[data-ui-theme="apple-glass"] strong,
+html[data-ui-theme="apple-glass"] th,
+html[data-ui-theme="apple-glass"] .font-semibold,
+html[data-ui-theme="apple-glass"] .font-bold {
+  font-weight: 600;
+}
+
+/* Strict 5-step type scale inside workspace: 14px, 16px, 20px, 24px, 32px */
+html[data-ui-theme="apple-glass"] h1 {
+  font-size: 20px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: var(--ag-text-primary);
+}
+
+html[data-ui-theme="apple-glass"] main h1,
+html[data-ui-theme="apple-glass"] main .text-2xl,
+html[data-ui-theme="apple-glass"] main .text-3xl {
+  font-size: 32px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-ui-theme="apple-glass"] main h2 {
+  font-size: 24px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--ag-text-primary);
+}
+
+html[data-ui-theme="apple-glass"] main h3 {
+  font-size: 20px;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--ag-text-primary);
+}
+
+html[data-ui-theme="apple-glass"] main p,
+html[data-ui-theme="apple-glass"] main button:not(table button) {
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+html[data-ui-theme="apple-glass"] main p {
+  max-width: 65ch;
+  color: var(--ag-text-secondary);
+}
+
+html[data-ui-theme="apple-glass"] main .text-xs,
+html[data-ui-theme="apple-glass"] main .text-\[11px\],
+html[data-ui-theme="apple-glass"] main .text-\[10px\],
+html[data-ui-theme="apple-glass"] table,
+html[data-ui-theme="apple-glass"] table th,
+html[data-ui-theme="apple-glass"] table td,
+html[data-ui-theme="apple-glass"] .ag-caption {
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-ui-theme="apple-glass"] .tabular-nums,
+html[data-ui-theme="apple-glass"] .font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 3. Ambient Non-Interactive Mesh Backdrop Behind Glass Zones                */
+/* -------------------------------------------------------------------------- */
+html[data-ui-theme="apple-glass"] body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(640px circle at 12% 8%, var(--ag-ambient-1), transparent 65%),
+    radial-gradient(560px circle at 88% 14%, var(--ag-ambient-2), transparent 60%),
+    radial-gradient(720px circle at 52% 92%, var(--ag-ambient-3), transparent 68%);
+  filter: blur(40px);
+  transform: translateZ(0);
+}
+
+html[data-ui-theme="apple-glass"] #root {
+  position: relative;
+  z-index: 1;
+  background-color: transparent;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. Selective Frosted Glassmorphism (Navbar, Sidebar, Cards & Modals ONLY)  */
+/* -------------------------------------------------------------------------- */
+html[data-ui-theme="apple-glass"] header {
+  background: var(--ag-glass-chrome-bg) !important;
+  border-bottom: 1px solid var(--ag-glass-border) !important;
+  box-shadow: var(--ag-glass-highlight), var(--ag-shadow-soft);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+html[data-ui-theme="apple-glass"] aside {
+  background: var(--ag-glass-chrome-bg) !important;
+  border-right: 1px solid var(--ag-glass-border) !important;
+  box-shadow: var(--ag-glass-highlight);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+/* Top-level KPI, overview, and settings cards inside main workspace */
+html[data-ui-theme="apple-glass"] main > div > .rounded-lg.border,
+html[data-ui-theme="apple-glass"] main > div > .grid > .rounded-lg.border,
+html[data-ui-theme="apple-glass"] main > div > .space-y-4 > .rounded-lg.border,
+html[data-ui-theme="apple-glass"] main .ag-glass-card {
+  background: var(--ag-glass-bg) !important;
+  border: 1px solid var(--ag-glass-border) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--ag-glass-highlight), var(--ag-shadow-soft);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  padding: 16px;
+  transition: transform 180ms ease-out, backdrop-filter 180ms ease-out, -webkit-backdrop-filter 180ms ease-out, border-color 180ms ease-out, box-shadow 180ms ease-out;
+}
+
+/* Large feature cards step up cleanly to 24px on the 8px grid */
+html[data-ui-theme="apple-glass"] main > div > .grid > .rounded-lg.border.p-5,
+html[data-ui-theme="apple-glass"] main .ag-glass-card-lg {
+  padding: 24px;
+}
+
+/* Hover micro-interaction on interactive glass cards: 2px lift + blur(20px) */
+html[data-ui-theme="apple-glass"] main .cursor-pointer.rounded-lg.border:hover,
+html[data-ui-theme="apple-glass"] main .ag-glass-card-interactive:hover {
+  transform: translateY(-2px);
+  border-color: var(--ag-accent-border) !important;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+/* Modals & Drawers */
+html[data-ui-theme="apple-glass"] .fixed.inset-0 > .rounded-xl.border,
+html[data-ui-theme="apple-glass"] .fixed.inset-0 > .rounded-lg.border,
+html[data-ui-theme="apple-glass"] [role="dialog"] {
+  background: var(--ag-glass-modal-bg) !important;
+  border: 1px solid var(--ag-glass-border) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--ag-glass-highlight), var(--ag-shadow-modal);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+/* STRICT ANTI-GLASS-ON-GLASS RULE: nested cards inside glass containers stay solid/clean */
+html[data-ui-theme="apple-glass"] .rounded-lg.border .rounded-lg.border,
+html[data-ui-theme="apple-glass"] .rounded-xl.border .rounded-lg.border,
+html[data-ui-theme="apple-glass"] .ag-glass-card .ag-glass-card,
+html[data-ui-theme="apple-glass"] [role="dialog"] .rounded-lg.border {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--ag-nested-surface) !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+
+/* Safari / older WebKit fallback when backdrop-filter is unsupported */
+@supports not ((backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px))) {
+  html[data-ui-theme="apple-glass"] header,
+  html[data-ui-theme="apple-glass"] aside,
+  html[data-ui-theme="apple-glass"] main > div > .rounded-lg.border,
+  html[data-ui-theme="apple-glass"] main > div > .grid > .rounded-lg.border,
+  html[data-ui-theme="apple-glass"] main > div > .space-y-4 > .rounded-lg.border,
+  html[data-ui-theme="apple-glass"] main .ag-glass-card,
+  html[data-ui-theme="apple-glass"] .fixed.inset-0 > .rounded-xl.border,
+  html[data-ui-theme="apple-glass"] .fixed.inset-0 > .rounded-lg.border,
+  html[data-ui-theme="apple-glass"] [role="dialog"] {
+    background: var(--ag-glass-fallback-bg) !important;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 5. ERP-Safe Grid, 8px Spacing & Wide Data Table Protection                 */
+/* -------------------------------------------------------------------------- */
+html[data-ui-theme="apple-glass"] main {
+  padding: 16px;
+}
+
+@media (min-width: 768px) {
+  html[data-ui-theme="apple-glass"] main {
+    padding: 24px 32px;
+  }
+}
+
+/* Keep focused pages (Settings, overviews, forms) centered at max-width 1200px */
+html[data-ui-theme="apple-glass"] main > div:not(:has(table)) {
+  max-width: 1200px;
+  margin-inline: auto;
+  text-align: left;
+}
+
+/* Wide multi-column ERP ledgers & tables keep 100% workspace width + smooth scroll */
+html[data-ui-theme="apple-glass"] main > div:has(table),
+html[data-ui-theme="apple-glass"] .ag-wide-table-container {
+  max-width: none;
+  width: 100%;
+}
+
+html[data-ui-theme="apple-glass"] .overflow-x-auto {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Strictly NO glass/blur inside dense ERP tables or form inputs */
+html[data-ui-theme="apple-glass"] table,
+html[data-ui-theme="apple-glass"] thead,
+html[data-ui-theme="apple-glass"] tbody,
+html[data-ui-theme="apple-glass"] tr,
+html[data-ui-theme="apple-glass"] th,
+html[data-ui-theme="apple-glass"] td,
+html[data-ui-theme="apple-glass"] input,
+html[data-ui-theme="apple-glass"] select,
+html[data-ui-theme="apple-glass"] textarea {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-ui-theme="apple-glass"] table {
+  background-color: var(--ag-surface-solid);
+  border-collapse: collapse;
+}
+
+html[data-ui-theme="apple-glass"] table thead th {
+  background-color: var(--ag-table-header-bg);
+  color: var(--ag-text-primary);
+  border-bottom: 1px solid var(--ag-border-hairline);
+  padding: 8px 16px;
+  text-align: left;
+}
+
+html[data-ui-theme="apple-glass"] table tbody tr {
+  border-bottom: 1px solid var(--ag-border-hairline);
+}
+
+html[data-ui-theme="apple-glass"] table tbody tr:nth-child(even) {
+  background-color: var(--ag-table-stripe);
+}
+
+html[data-ui-theme="apple-glass"] table tbody tr:hover {
+  background-color: var(--ag-table-hover);
+}
+
+html[data-ui-theme="apple-glass"] table tbody td {
+  color: var(--ag-text-primary);
+  padding: 8px 16px;
+}
+
+html[data-ui-theme="apple-glass"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html[data-ui-theme="apple-glass"] select,
+html[data-ui-theme="apple-glass"] textarea {
+  background-color: var(--ag-input-bg);
+  color: var(--ag-text-primary);
+  border: 1px solid var(--ag-input-border);
+  border-radius: 8px;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 6. Single Brand Accent (#2563EB), Active Nav, States & 44px Tap Targets    */
+/* -------------------------------------------------------------------------- */
+html[data-ui-theme="apple-glass"] .ag-primary-cta,
+html[data-ui-theme="apple-glass"] aside nav button[class*="bg-[var(--gvpl-accent)]"] {
+  background-color: var(--ag-accent) !important;
+  border-color: var(--ag-accent) !important;
+  color: #FFFFFF !important;
+}
+
+html[data-ui-theme="apple-glass"] .ag-primary-cta:hover:not(:disabled) {
+  background-color: var(--ag-accent-hover) !important;
+  border-color: var(--ag-accent-hover) !important;
+}
+
+/* High-contrast accessible text links inside dark/light mode */
+html[data-ui-theme="apple-glass"] main a {
+  color: var(--ag-accent-text-on-surface);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+/* 44px accessible touch target floor on Settings/theme controls and top/nav buttons */
+html[data-ui-theme="apple-glass"] .ag-theme-controls button,
+html[data-ui-theme="apple-glass"] header button,
+html[data-ui-theme="apple-glass"] aside nav > div > div > button {
+  min-height: 44px;
+}
+
+html[data-ui-theme="apple-glass"] button,
+html[data-ui-theme="apple-glass"] [role="button"],
+html[data-ui-theme="apple-glass"] a,
+html[data-ui-theme="apple-glass"] input,
+html[data-ui-theme="apple-glass"] select,
+html[data-ui-theme="apple-glass"] textarea {
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, transform 120ms ease-out;
+}
+
+html[data-ui-theme="apple-glass"] button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+html[data-ui-theme="apple-glass"] button:focus-visible,
+html[data-ui-theme="apple-glass"] [role="button"]:focus-visible,
+html[data-ui-theme="apple-glass"] a:focus-visible,
+html[data-ui-theme="apple-glass"] input:focus-visible,
+html[data-ui-theme="apple-glass"] select:focus-visible,
+html[data-ui-theme="apple-glass"] textarea:focus-visible {
+  outline: 2px solid var(--ag-accent) !important;
+  outline-offset: 2px !important;
+  box-shadow: none !important;
+}
+
+html[data-ui-theme="apple-glass"] button:disabled,
+html[data-ui-theme="apple-glass"] input:disabled,
+html[data-ui-theme="apple-glass"] select:disabled {
+  opacity: 0.5 !important;
+  cursor: not-allowed !important;
+  transform: none !important;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 7. Reduced Motion Protection                                               */
+/* -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  html[data-ui-theme="apple-glass"] *,
+  html[data-ui-theme="apple-glass"] *::before,
+  html[data-ui-theme="apple-glass"] *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  html[data-ui-theme="apple-glass"] main .cursor-pointer.rounded-lg.border:hover,
+  html[data-ui-theme="apple-glass"] main .ag-glass-card-interactive:hover,
+  html[data-ui-theme="apple-glass"] button:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 8. ERP Print & PDF Protection (Crisp White Paper, Zero Dark/Glass Leaks)   */
+/* -------------------------------------------------------------------------- */
+@media print {
+  html[data-ui-theme="apple-glass"],
+  html[data-ui-theme="apple-glass"][data-color-mode="dark"],
+  html[data-ui-theme="apple-glass"] body,
+  html[data-ui-theme="apple-glass"] #root,
+  html[data-ui-theme="apple-glass"] main {
+    background: #FFFFFF !important;
+    background-color: #FFFFFF !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  html[data-ui-theme="apple-glass"] body::before {
+    display: none !important;
+    content: none !important;
+  }
+
+  html[data-ui-theme="apple-glass"] * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  html[data-ui-theme="apple-glass"] header,
+  html[data-ui-theme="apple-glass"] aside,
+  html[data-ui-theme="apple-glass"] main > div > .rounded-lg.border,
+  html[data-ui-theme="apple-glass"] .ag-glass-card,
+  html[data-ui-theme="apple-glass"] table,
+  html[data-ui-theme="apple-glass"] th,
+  html[data-ui-theme="apple-glass"] td {
+    background: #FFFFFF !important;
+    background-image: none !important;
+    color: #000000 !important;
+    border-color: #CBD5E1 !important;
+  }
+}

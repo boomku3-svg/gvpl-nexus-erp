@@ -4,6 +4,7 @@ import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { setupDraftSafeSwUpdates } from './lib/swUpdateGuard';
 import './index.css';
+import './styles/appleGlassTheme.css';
 
 if (typeof window !== 'undefined') {
   const scrubSecretText = (raw: string) =>
