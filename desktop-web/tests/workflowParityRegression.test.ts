@@ -179,12 +179,19 @@ test('releaseMrpRun, inbox multi-FY handlers, demo reload, route prefetch, and E
     );
   }
 
-  // 4.x Electron download/presence handlers verify sender trust & aistudio bloat dir removed
+  // 4.x Electron download/presence handlers verify sender trust & packaged bundles exclude aistudio chat attachments
   for (const ch of ['gvpl:download-start', 'gvpl:download-cancel', 'gvpl:download-launch', 'gvpl:download-reveal', 'gvpl:presence-offline-target']) {
     const idx = mainCjs.indexOf(`'${ch}'`);
     assert.ok(idx >= 0, `Missing IPC handler ${ch}`);
     const snippet = mainCjs.slice(idx, idx + 180);
     assert.match(snippet, /isTrustedIpcEvent\(event\)/, `${ch} must check isTrustedIpcEvent(event)`);
   }
-  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'public/assets/aistudio')), false);
+  const gitignore = fs.readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8');
+  assert.match(gitignore, /^public\/assets\/aistudio\/?$/m, '.gitignore must exclude public/assets/aistudio/');
+  const webPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'desktop-web/package.json'), 'utf8'));
+  const electronBuildFiles: string[] = Array.isArray(webPkg?.build?.files) ? webPkg.build.files : [];
+  assert.deepEqual(electronBuildFiles, ['dist/**/*', 'electron/**/*', 'package.json']);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'desktop-web/public/assets/aistudio')), false);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'desktop-web/dist/assets/aistudio')), false);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'app/src/main/assets/aistudio')), false);
 });

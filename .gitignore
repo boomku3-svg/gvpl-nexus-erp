@@ -55,3 +55,5 @@ desktop-web/.env.local
 desktop-web/.env.*
 !desktop-web/.env.example
 .build-outputs/
+# AI Studio chat attachments (never commit or ship in release bundles)
+public/assets/aistudio/

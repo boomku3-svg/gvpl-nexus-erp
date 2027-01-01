@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Check required backup secrets
         id: check_secrets
@@ -73,7 +73,7 @@ jobs:
 
       - name: Setup Node.js 22
         if: steps.check_secrets.outputs.ready == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
