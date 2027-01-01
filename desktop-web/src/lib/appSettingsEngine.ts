@@ -1,5 +1,4 @@
 import type { AccentPalette, ThemeMode } from '../types/erp';
-import { syncColorModeWithActiveGlassTheme } from './themeManager';
 
 export type DensityMode = 'COMPACT' | 'COMFORTABLE' | 'SPACIOUS';
 
@@ -823,8 +822,6 @@ export function applyWebDisplaySettingsToDom(
   // Apply UI/font scale cleanly via root font-size percentage (keeps Tailwind rem layout responsive)
   const combinedPct = Math.round(settings.fontScale * settings.uiScale * 100);
   root.style.fontSize = `${Math.max(80, Math.min(130, combinedPct))}%`;
-  // Keep Apple/Linear Glass data-color-mode aligned if active (no-op for default theme)
-  syncColorModeWithActiveGlassTheme(isDark, root);
 }
 
 export function formatExportFilename(

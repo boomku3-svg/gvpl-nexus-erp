@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { Field, Modal, SelectField, StatusBadge } from '../components/UiPrimitives';
-import { AppearanceThemeCard } from '../components/AppearanceThemeCard';
 import { AdminDiagnosticsPanel } from '../components/AdminDiagnosticsPanel';
 import { todayIsoDate } from '../lib/csv';
 import {
@@ -400,10 +399,6 @@ export const AppSettingsWebView: React.FC<{
 
       {activeTab === 'DISPLAY' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <AppearanceThemeCard
-            currentThemeMode={themeMode}
-            onSyncThemeMode={setThemeMode}
-          />
           <div className="rounded-lg border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] p-5 space-y-4">
             <div>
               <h3 className="text-sm font-bold text-[var(--gvpl-text)]">Appearance &amp; Theme</h3>
