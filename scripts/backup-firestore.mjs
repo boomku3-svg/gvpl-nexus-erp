@@ -243,43 +243,74 @@ async function main() {
     return;
   }
 
-  const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  if (!rawSa || !rawSa.trim()) {
-    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON environment variable is missing.');
+  const rawSaJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  const rawSaFallback = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
+  const saSource = rawSaJson ? 'FIREBASE_SERVICE_ACCOUNT_JSON' : 'FIREBASE_SERVICE_ACCOUNT';
+  const rawSa = rawSaJson || rawSaFallback;
+  if (!rawSa) {
+    throw new Error(
+      'Missing Firebase service account secret: set FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_SERVICE_ACCOUNT.'
+    );
   }
   let serviceAccount;
   try {
-    serviceAccount = JSON.parse(rawSa);
+    if (rawSa.startsWith('{')) {
+      serviceAccount = JSON.parse(rawSa);
+    } else {
+      const decoded = Buffer.from(rawSa.replace(/\s+/g, ''), 'base64').toString('utf8');
+      serviceAccount = JSON.parse(decoded);
+    }
   } catch {
-    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON.');
+    throw new Error(`${saSource} is neither valid JSON nor valid base64-encoded service account JSON.`);
+  }
+  if (serviceAccount.type !== 'service_account') {
+    throw new Error(`${saSource} must have type="service_account".`);
   }
   if (!serviceAccount.client_email || !serviceAccount.private_key) {
-    throw new Error('Service account JSON must contain client_email and private_key.');
+    throw new Error(`${saSource} must contain client_email and private_key.`);
   }
 
   const effectiveProjectId = projectId || serviceAccount.project_id;
   assertSafeIdentifier('effective projectId', effectiveProjectId);
-  const accessToken = await getAccessToken(serviceAccount);
+  let accessToken;
+  try {
+    accessToken = await getAccessToken(serviceAccount);
+  } catch (err) {
+    const msg = err?.message || String(err);
+    throw new Error(
+      `OAuth token exchange failed for ${serviceAccount.client_email} (${saSource}): ${msg}`
+    );
+  }
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(effectiveProjectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
 
-  const workspaceMeta = await fetchWorkspaceMeta(baseUrl, workspaceId, accessToken);
+  let workspaceMeta;
   const collections = {};
   let totalDocs = 0;
-
-  for (const colName of ALL_EXPORT_COLLECTIONS) {
-    const docs = await fetchCollectionDocs(baseUrl, workspaceId, colName, accessToken);
-    const colMap = {};
-    for (const d of docs) {
-      const { id, ...rest } = d;
-      const docId = String(id || '').trim();
-      if (docId) {
-        colMap[docId] = rest;
+  try {
+    workspaceMeta = await fetchWorkspaceMeta(baseUrl, workspaceId, accessToken);
+    for (const colName of ALL_EXPORT_COLLECTIONS) {
+      const docs = await fetchCollectionDocs(baseUrl, workspaceId, colName, accessToken);
+      const colMap = {};
+      for (const d of docs) {
+        const { id, ...rest } = d;
+        const docId = String(id || '').trim();
+        if (docId) {
+          colMap[docId] = rest;
+        }
       }
+      collections[colName] = colMap;
+      const docCount = Object.keys(colMap).length;
+      totalDocs += docCount;
+      console.log(`Exported ${colName}: ${docCount} docs`);
     }
-    collections[colName] = colMap;
-    const docCount = Object.keys(colMap).length;
-    totalDocs += docCount;
-    console.log(`Exported ${colName}: ${docCount} docs`);
+  } catch (err) {
+    const msg = err?.message || String(err);
+    if (/HTTP 403|PERMISSION_DENIED/i.test(msg)) {
+      throw new Error(
+        `Insufficient IAM permissions for ${serviceAccount.client_email} (${saSource}) on project '${effectiveProjectId}'. Grant Cloud Datastore Viewer (roles/datastore.viewer) and Service Usage Consumer (roles/serviceusage.serviceUsageConsumer). Original error: ${msg}`
+      );
+    }
+    throw err;
   }
 
   const envelope = {

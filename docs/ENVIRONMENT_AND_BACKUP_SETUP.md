@@ -25,20 +25,21 @@ Configure at:
 
 | Secret Name | Required | Description |
 | --- | --- | --- |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Yes | Full JSON key for a dedicated backup service account granted least-privilege read access (`Cloud Datastore Viewer`). |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Yes (or `FIREBASE_SERVICE_ACCOUNT`) | Full JSON key (raw JSON or base64) for a backup service account with `Cloud Datastore Viewer` (`roles/datastore.viewer`). Backup and rules/index workflows automatically fall back between `FIREBASE_SERVICE_ACCOUNT_JSON` and `FIREBASE_SERVICE_ACCOUNT`. |
+| `FIREBASE_SERVICE_ACCOUNT` | Optional if `FIREBASE_SERVICE_ACCOUNT_JSON` is set | Full JSON key (raw JSON or base64) used by **Validate & Deploy Firestore Rules** (falls back to `FIREBASE_SERVICE_ACCOUNT_JSON`). Deploying rules/indexes requires `Firebase Rules Admin` (`roles/firebaserules.admin`), `Cloud Datastore Index Admin` (`roles/datastore.indexAdmin`), and `Service Usage Consumer` (`roles/serviceusage.serviceUsageConsumer`). |
 | `BACKUP_ENCRYPTION_PASSPHRASE` | Yes | Strong random passphrase (minimum 24 characters). Store a copy in your company password manager — encrypted backups cannot be restored without it. |
 | `FIREBASE_PROJECT_ID` | Optional | Defaults to `gen-lang-client-0238064153`. Override when targeting a staging project. |
 | `FIRESTORE_DATABASE_ID` | Optional | Defaults to `ai-studio-android-gvplnexu-0c2161f7-7f86-4ec8-aa61-03b5102a4491`. |
 | `WORKSPACE_ID` | Optional | Defaults to `gvpl-main`. |
 
-Until `FIREBASE_SERVICE_ACCOUNT_JSON` and `BACKUP_ENCRYPTION_PASSPHRASE` are configured, scheduled runs skip gracefully with a notice so they do not send daily failure alerts; manual runs fail explicitly to confirm configuration is missing.
+Until both a service account secret (`FIREBASE_SERVICE_ACCOUNT_JSON` or `FIREBASE_SERVICE_ACCOUNT`) and `BACKUP_ENCRYPTION_PASSPHRASE` are configured, scheduled backup runs skip gracefully with a notice so they do not send daily failure alerts; manual backup or rules/index deploy runs fail explicitly with exact missing-secret or missing-IAM-role diagnostics.
 
-### Creating the Least-Privilege Backup Service Account
+### Creating the Least-Privilege Service Account(s)
 
 1. Open Google Cloud Console IAM & Admin -> Service Accounts for project `gen-lang-client-0238064153`.
-2. Create a service account named `gvpl-firestore-backup-ro`.
-3. Grant only the **Cloud Datastore Viewer** role (`roles/datastore.viewer`).
-4. Create a JSON key, copy its full contents into GitHub Secret `FIREBASE_SERVICE_ACCOUNT_JSON`, and delete the downloaded JSON file from your computer.
+2. For scheduled backups only, create `gvpl-firestore-backup-ro` and grant **Cloud Datastore Viewer** (`roles/datastore.viewer`).
+3. If using the same (or a dedicated) service account to deploy Firestore rules & composite indexes via **Validate & Deploy Firestore Rules**, also grant **Firebase Rules Admin** (`roles/firebaserules.admin`), **Cloud Datastore Index Admin** (`roles/datastore.indexAdmin`), and **Service Usage Consumer** (`roles/serviceusage.serviceUsageConsumer`).
+4. Create a JSON key, copy its full contents into GitHub Secret `FIREBASE_SERVICE_ACCOUNT_JSON` (and/or `FIREBASE_SERVICE_ACCOUNT` in Repository Secrets or the `firebase-production` environment), and delete the downloaded JSON file from your computer.
 
 ---
 

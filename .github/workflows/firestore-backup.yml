@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 concurrency:
   group: firestore-backup
   cancel-in-progress: false
@@ -25,17 +28,46 @@ jobs:
       - name: Check required backup secrets
         id: check_secrets
         env:
-          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+          HAS_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+          HAS_SA_PRIMARY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
           HAS_PASS: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE != '' }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
+          HAS_SA="false"
+          SA_SOURCE="none"
+          if [ "$HAS_SA_JSON" = "true" ]; then
+            HAS_SA="true"
+            SA_SOURCE="FIREBASE_SERVICE_ACCOUNT_JSON"
+          elif [ "$HAS_SA_PRIMARY" = "true" ]; then
+            HAS_SA="true"
+            SA_SOURCE="FIREBASE_SERVICE_ACCOUNT"
+          fi
+
+          MISSING=""
+          [ "$HAS_SA" != "true" ] && MISSING="${MISSING}FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_SERVICE_ACCOUNT) "
+          [ "$HAS_PASS" != "true" ] && MISSING="${MISSING}BACKUP_ENCRYPTION_PASSPHRASE "
+
           if [ "$HAS_SA" = "true" ] && [ "$HAS_PASS" = "true" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "sa_source=${SA_SOURCE}" >> "$GITHUB_OUTPUT"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "::error::Missing required GitHub Secrets: FIREBASE_SERVICE_ACCOUNT_JSON and/or BACKUP_ENCRYPTION_PASSPHRASE. Add them under Settings -> Secrets and variables -> Actions."
+            echo "::error::Missing required GitHub Secret(s): ${MISSING}. Add them under Settings -> Secrets and variables -> Actions."
+            {
+              echo "### Encrypted Firestore Backup Failed — Missing Secrets"
+              echo ""
+              echo "- **Missing Secret(s):** \`${MISSING}\`"
+              echo "- Configure at: [GitHub Actions Secrets](https://github.com/${GITHUB_REPOSITORY}/settings/secrets/actions)"
+              echo "- Accepted Service Account secret names: \`FIREBASE_SERVICE_ACCOUNT_JSON\` or \`FIREBASE_SERVICE_ACCOUNT\` (requires **Cloud Datastore Viewer** \`roles/datastore.viewer\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           else
-            echo "::notice::Skipping scheduled backup because FIREBASE_SERVICE_ACCOUNT_JSON or BACKUP_ENCRYPTION_PASSPHRASE is not configured yet."
+            echo "::notice::Skipping scheduled backup because secret(s) missing: ${MISSING}."
+            {
+              echo "### Scheduled Firestore Backup Skipped"
+              echo ""
+              echo "- **Missing Secret(s):** \`${MISSING}\`"
+              echo "- Add the missing secret(s) under **Settings → Secrets and variables → Actions** to enable daily encrypted backups."
+            } >> "$GITHUB_STEP_SUMMARY"
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -49,11 +81,13 @@ jobs:
         if: steps.check_secrets.outputs.ready == 'true'
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
           WORKSPACE_ID: ${{ secrets.WORKSPACE_ID }}
           BACKUP_OUTPUT_PATH: /tmp/gvpl-nexus-backup.json
         run: |
+          echo "Using service account from secret: ${{ steps.check_secrets.outputs.sa_source }}"
           node --check scripts/backup-firestore.mjs scripts/verify-backup.mjs
           node scripts/backup-firestore.mjs
 
@@ -75,7 +109,18 @@ jobs:
             -out "${OUT_ENC}" \
             -pass env:BACKUP_ENCRYPTION_PASSPHRASE
           (cd out-backup && sha256sum "$(basename "${OUT_ENC}")" > "$(basename "${OUT_ENC}").sha256")
-          echo "BACKUP_ARTIFACT_NAME=gvpl-firestore-backup-${STAMP}" >> "$GITHUB_ENV"
+          ARTIFACT_NAME="gvpl-firestore-backup-${STAMP}"
+          echo "BACKUP_ARTIFACT_NAME=${ARTIFACT_NAME}" >> "$GITHUB_ENV"
+          {
+            echo "### Encrypted Firestore Backup Complete"
+            echo ""
+            echo "| Setting | Value |"
+            echo "| --- | --- |"
+            echo "| Artifact | \`${ARTIFACT_NAME}\` |"
+            echo "| Secret Source | \`${{ steps.check_secrets.outputs.sa_source }}\` |"
+            echo "| Encryption | AES-256-CBC + PBKDF2 (200,000 iterations) + SHA-256 |"
+            echo "| Retention | 30 days |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Shred temporary plaintext files
         if: always()

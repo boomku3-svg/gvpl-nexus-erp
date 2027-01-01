@@ -144,34 +144,129 @@ jobs:
       - name: Validate repository secret and prepare ephemeral credentials
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: |
-          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
-            echo "::error::Missing secret FIREBASE_SERVICE_ACCOUNT. Configure a GCP Service Account JSON key (Firebase Rules Admin) in GitHub Environment 'firebase-production' or Repository Secrets."
+          SA_RAW=""
+          SA_SOURCE=""
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            SA_RAW="$FIREBASE_SERVICE_ACCOUNT"
+            SA_SOURCE="FIREBASE_SERVICE_ACCOUNT"
+          elif [ -n "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            SA_RAW="$FIREBASE_SERVICE_ACCOUNT_JSON"
+            SA_SOURCE="FIREBASE_SERVICE_ACCOUNT_JSON"
+          fi
+
+          if [ -z "$SA_RAW" ]; then
+            echo "::error::Missing Firebase service account secret. Configure either FIREBASE_SERVICE_ACCOUNT or FIREBASE_SERVICE_ACCOUNT_JSON in GitHub Environment 'firebase-production' or Repository Secrets."
+            {
+              echo "### Firestore Deployment Blocked — Missing Secret"
+              echo ""
+              echo "Neither \`FIREBASE_SERVICE_ACCOUNT\` nor \`FIREBASE_SERVICE_ACCOUNT_JSON\` is configured."
+              echo ""
+              echo "1. Open **Google Cloud Console → IAM & Admin → Service Accounts** for \`${FIREBASE_PROJECT_ID}\` and generate a JSON key with roles:"
+              echo "   - **Firebase Rules Admin** (\`roles/firebaserules.admin\`)"
+              echo "   - **Cloud Datastore Index Admin** (\`roles/datastore.indexAdmin\`)"
+              echo "   - **Service Usage Consumer** (\`roles/serviceusage.serviceUsageConsumer\`)"
+              echo "2. Save the JSON key under [GitHub Actions Secrets](https://github.com/${GITHUB_REPOSITORY}/settings/secrets/actions) (or environment \`firebase-production\`) as \`FIREBASE_SERVICE_ACCOUNT\` (or \`FIREBASE_SERVICE_ACCOUNT_JSON\`)."
+              echo "3. Re-run **Validate & Deploy Firestore Rules**."
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+
           SA_FILE="${RUNNER_TEMP}/firebase-sa-${GITHUB_RUN_ID}.json"
-          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$SA_FILE"
+          printf '%s' "$SA_RAW" > "$SA_FILE"
           chmod 600 "$SA_FILE"
-          python3 - "$SA_FILE" <<'PY'
-          import json, sys
-          data = json.load(open(sys.argv[1], encoding="utf-8"))
-          assert data.get("type") == "service_account", "Secret must be a GCP service_account JSON key"
-          assert data.get("project_id") == "gen-lang-client-0238064153", f"Service account project_id mismatch: {data.get('project_id')}"
-          print("Validated service account JSON for project gen-lang-client-0238064153.")
+          python3 - "$SA_FILE" "$SA_SOURCE" "${FIREBASE_PROJECT_ID}" <<'PY'
+          import base64, json, os, sys
+
+          sa_path, sa_source, expected_project = sys.argv[1], sys.argv[2], sys.argv[3]
+          raw = open(sa_path, "r", encoding="utf-8").read().strip()
+
+          data = None
+          if raw.startswith("{"):
+              try:
+                  data = json.loads(raw)
+              except Exception as exc:
+                  raise SystemExit(f"::error::Secret {sa_source} contains invalid JSON ({exc}). Paste the complete GCP service account .json file contents.")
+          else:
+              try:
+                  decoded = base64.b64decode("".join(raw.split()), validate=False).decode("utf-8")
+                  data = json.loads(decoded)
+                  with open(sa_path, "w", encoding="utf-8") as fh:
+                      fh.write(decoded)
+                  os.chmod(sa_path, 0o600)
+              except Exception as exc:
+                  raise SystemExit(f"::error::Secret {sa_source} is neither valid JSON nor valid base64-encoded service account JSON ({exc}).")
+
+          if not isinstance(data, dict) or data.get("type") != "service_account":
+              raise SystemExit(f"::error::Secret {sa_source} must be a GCP service_account JSON key (found type={data.get('type') if isinstance(data, dict) else 'non-object'}).")
+          if not data.get("client_email") or not data.get("private_key"):
+              raise SystemExit(f"::error::Secret {sa_source} is missing required client_email or private_key fields.")
+          if data.get("project_id") != expected_project:
+              raise SystemExit(f"::error::Secret {sa_source} belongs to project '{data.get('project_id')}', expected '{expected_project}'.")
+
+          client_email = str(data.get("client_email")).strip()
+          print(f"Validated service account {client_email} from secret {sa_source} for project {expected_project}.")
+          github_env = os.environ.get("GITHUB_ENV")
+          if github_env:
+              with open(github_env, "a", encoding="utf-8") as env_file:
+                  env_file.write(f"SA_SECRET_SOURCE={sa_source}\n")
+                  env_file.write(f"SA_CLIENT_EMAIL={client_email}\n")
           PY
           echo "GOOGLE_APPLICATION_CREDENTIALS=${SA_FILE}" >> "$GITHUB_ENV"
 
       - name: Deploy Firestore Rules (and optional Indexes) to gen-lang-client-0238064153
         run: |
           if [ "${{ inputs.deploy_rules }}" = "true" ] && [ "${{ inputs.deploy_indexes }}" = "true" ]; then
-            npx firebase deploy --only firestore:rules,firestore:indexes --project "${FIREBASE_PROJECT_ID}" --non-interactive
+            DEPLOY_TARGET="firestore:rules,firestore:indexes"
           elif [ "${{ inputs.deploy_rules }}" = "true" ]; then
-            npx firebase deploy --only firestore:rules --project "${FIREBASE_PROJECT_ID}" --non-interactive
+            DEPLOY_TARGET="firestore:rules"
           else
-            npx firebase deploy --only firestore:indexes --project "${FIREBASE_PROJECT_ID}" --non-interactive
+            DEPLOY_TARGET="firestore:indexes"
           fi
+
+          DEPLOY_LOG="${RUNNER_TEMP}/firebase-deploy-${GITHUB_RUN_ID}.log"
+          set +e
+          npx firebase deploy --only "${DEPLOY_TARGET}" --project "${FIREBASE_PROJECT_ID}" --non-interactive 2>&1 | tee "${DEPLOY_LOG}"
+          DEPLOY_EXIT=${PIPESTATUS[0]}
+          set -e
+
+          if [ "${DEPLOY_EXIT}" -ne 0 ]; then
+            if grep -qiE 'HTTP Error: 403|serviceusage\.services\.use|PERMISSION_DENIED|Caller does not have required permission' "${DEPLOY_LOG}"; then
+              echo "::error::Insufficient GCP IAM permissions on ${SA_CLIENT_EMAIL} (secret ${SA_SECRET_SOURCE}) for ${DEPLOY_TARGET}. Grant Firebase Rules Admin, Cloud Datastore Index Admin, and Service Usage Consumer on project ${FIREBASE_PROJECT_ID}."
+              {
+                echo "### Firestore Deployment Failed — Insufficient IAM Roles"
+                echo ""
+                echo "- **Secret Used:** \`${SA_SECRET_SOURCE}\`"
+                echo "- **Service Account:** \`${SA_CLIENT_EMAIL}\`"
+                echo "- **Target:** \`${DEPLOY_TARGET}\` on database \`${FIRESTORE_DATABASE_ID}\`"
+                echo ""
+                echo "Grant these IAM roles in [Google Cloud IAM Console](https://console.cloud.google.com/iam-admin/iam?project=${FIREBASE_PROJECT_ID}) and re-run:"
+                echo "- **Firebase Rules Admin** (\`roles/firebaserules.admin\`)"
+                echo "- **Cloud Datastore Index Admin** (\`roles/datastore.indexAdmin\`)"
+                echo "- **Service Usage Consumer** (\`roles/serviceusage.serviceUsageConsumer\`)"
+              } >> "$GITHUB_STEP_SUMMARY"
+            elif grep -qiE 'invalid_grant|invalid_jwt|UNAUTHENTICATED|Could not load the default credentials' "${DEPLOY_LOG}"; then
+              echo "::error::Invalid or revoked service account key in ${SA_SECRET_SOURCE} (${SA_CLIENT_EMAIL}). Generate a new JSON key and update the GitHub Secret."
+            else
+              echo "::error::Firebase deploy failed for ${DEPLOY_TARGET} using ${SA_SECRET_SOURCE} (${SA_CLIENT_EMAIL}). See step logs for details."
+            fi
+            exit "${DEPLOY_EXIT}"
+          fi
+
+          {
+            echo "### Firestore Deployment Succeeded"
+            echo ""
+            echo "| Setting | Value |"
+            echo "| --- | --- |"
+            echo "| Project ID | \`${FIREBASE_PROJECT_ID}\` |"
+            echo "| Database ID | \`${FIRESTORE_DATABASE_ID}\` |"
+            echo "| Deployed Target | \`${DEPLOY_TARGET}\` |"
+            echo "| Secret Source | \`${SA_SECRET_SOURCE}\` |"
+            echo "| Service Account | \`${SA_CLIENT_EMAIL}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up ephemeral credentials
         if: always()
         run: |
-          rm -f "${RUNNER_TEMP}/firebase-sa-${GITHUB_RUN_ID}.json"
+          rm -f "${RUNNER_TEMP}/firebase-sa-${GITHUB_RUN_ID}.json" "${RUNNER_TEMP}/firebase-deploy-${GITHUB_RUN_ID}.log"
