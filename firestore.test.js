@@ -3559,7 +3559,6 @@ test("Hyper-scale erp_rollups counters allow active writers, block viewers/outsi
   await assertSucceeds(rollupRef(adminDb).delete());
 });
 
-<<<<<<< HEAD
 test("presence_sessions enforces session ownership, platform enum, int heartbeat, and member isolation", async () => {
   await seedMembers();
   const staffDb = testEnv.authenticatedContext(STAFF_UID).firestore();
@@ -3908,7 +3907,20 @@ test("360 tracking, V2V outsource transfer, valve serial allocation, and COMPLET
       status: "COMPLETED",
       memberUids: members,
       createdBy: purchUid,
-=======
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ws(purchDb).collection("purchase_orders").doc("ind_comp_1").update({
+      status: "APPROVED",
+      remark: "Reversed stage to Approved",
+      updatedByName: "Purchase Lead",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+
 test("Maintenance writer can create/update Maintenance Dept INDENT and store STOCK_VERIFICATION enforces PENDING/VERIFIED enums", async () => {
   await seedMembers();
   const adminDb = adminContext().firestore();
@@ -3981,19 +3993,11 @@ test("Maintenance writer can create/update Maintenance Dept INDENT and store STO
       status: "PENDING",
       memberUids: members,
       createdBy: maintUid,
->>>>>>> e5e672d (fix(parity,security,ci): align Firestore rules/enums, Android AI hub, Electron IPC, SFTP clarity, tests, and release manifests)
       createdAt: now,
       updatedAt: now,
     })
   );
   await assertSucceeds(
-<<<<<<< HEAD
-    ws(purchDb).collection("purchase_orders").doc("ind_comp_1").update({
-      status: "APPROVED",
-      remark: "Reversed stage to Approved",
-      updatedByName: "Purchase Lead",
-      updatedAt: new Date(Date.now() - 400),
-=======
     adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("sv_ok").update({
       status: "VERIFIED",
       updatedAt: new Date(Date.now() - 500),
@@ -4016,7 +4020,6 @@ test("Maintenance writer can create/update Maintenance Dept INDENT and store STO
     adminDb.collection("workspaces").doc(WORKSPACE_ID).collection("store_transactions").doc("sv_ok").update({
       status: "APPROVED",
       updatedAt: new Date(Date.now() - 300),
->>>>>>> e5e672d (fix(parity,security,ci): align Firestore rules/enums, Android AI hub, Electron IPC, SFTP clarity, tests, and release manifests)
     })
   );
 });

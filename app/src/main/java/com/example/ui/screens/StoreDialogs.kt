@@ -1705,6 +1705,13 @@ fun StoreVerifyDialog(
                     rack = rack.trim(),
                     qty = StoreValidation.roundQty(pq),
                     stockBefore = item.stockQty,
+                    lineItemsText = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(
+                        "",
+                        StoreWarehouseMeta(
+                            warehouseBucket = WarehouseBucket.RAW,
+                            approvalState = ApprovalStateValues.PENDING_APPROVAL
+                        )
+                    ),
                     status = "PENDING",
                     remark = remark.trim().ifBlank { "Physical count variance: ${if (variance >= 0) "+" else ""}$variance" }
                 )

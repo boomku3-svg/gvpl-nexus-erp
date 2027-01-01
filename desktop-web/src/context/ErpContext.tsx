@@ -382,7 +382,11 @@ import {
   serializeMrpRunToBomRecord,
   type MrpRunSnapshot,
 } from '../lib/mrpAndBomTreeEngine';
-import { buildDualEnterpriseDemoBundle } from '../lib/serialSf7AndTraceEngine';
+import {
+  buildDualEnterpriseDemoBundle,
+  resolveSf7QcApprovalUpdate,
+  resolveSf7QcRejectionUpdate,
+} from '../lib/serialSf7AndTraceEngine';
 import { nowDisplayTime, slugId } from '../lib/csv';
 import { DEFAULT_LEGACY_FLAGS, normalizeLegacyFlags } from '../lib/legacyFlags';
 import { belongsToFy, buildAvailableFys, computeIndianFy } from '../lib/financialYear';
@@ -956,6 +960,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'pneumaticPressureBar', 'holdTimeSec', 'inspectedQty', 'acceptedQty', 'rejectedQty',
     'inspectorName', 'result', 'remarks', 'qcModule', 'subStatus', 'refDocNo', 'partyName',
     'processName', 'machineName', 'operatorName', 'inspectionTime', 'samplingQty', 'decision',
+    'allocatedSerials',
     'detailsJson', 'reportImageThumb', 'photoProofDataUrl', 'photoCaption', 'consequenceApplied',
   ]),
   [FIRESTORE_COLLECTIONS.SALES_DOCS]: new Set([
@@ -970,7 +975,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'packingMaterial', 'boxCount', 'totalQty', 'netWeightKg', 'grossWeightKg', 'transportName',
     'vehicleNo', 'lrNo', 'boxDetailsText', 'status', 'remark', 'recordType', 'productName',
     'qtyPerBox', 'packingStandard', 'customerGstin', 'poNo', 'poDate', 'shipTo', 'itemsJson',
-    'batchDetailsJson', 'photoProofDataUrl', 'photoCaption',
+    'batchDetailsJson', 'allocatedSerials', 'photoProofDataUrl', 'photoCaption',
   ]),
   [FIRESTORE_COLLECTIONS.SHIFT_ATTENDANCE]: new Set([
     'attendanceDate', 'empCode', 'employeeName', 'department', 'shift', 'checkInTime',
@@ -1074,7 +1079,7 @@ const COLLECTION_ALLOWED_KEYS: Record<string, Set<string>> = {
     'qty', 'pending', 'specificClient', 'status',
   ]),
   [FIRESTORE_COLLECTIONS.PRESENCE_SESSIONS]: new Set([
-    'uid', 'deviceId', 'sessionId', 'platform', 'status', 'displayName', 'role', 'appVersion', 'clientHeartbeatMs',
+    'uid', 'deviceId', 'sessionId', 'platform', 'status', 'displayName', 'role', 'appVersion', 'lastSeen', 'clientHeartbeatMs',
   ]),
   [FIRESTORE_COLLECTIONS.SYSTEM_COUNTERS]: new Set([
     'counterType', 'prefix', 'padLength', 'lastSeq', 'updatedByName', 'overrideAuditReason', 'lastReservedRange',
@@ -5940,7 +5945,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         soDate: '',
         custPoNo: '',
         productName: ln.itemName,
-        valveCategory: matchedItem?.category || 'Valve',
+        valveCategory: /cast/i.test(matchedItem?.category || '') ? 'CAST' : 'FORGED',
         mfgRoute: ln.executionType === 'SUBCONTRACT' ? 'SUBCONTRACT' : 'IN_HOUSE',
         prcType: ln.demandCategory === 'DEPENDENT' ? 'SUB_ASSEMBLY' : 'STANDARD',
         batchNo: `B-${prcNo}`,
@@ -6246,7 +6251,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     if (item.category === 'SUBCONTRACT') {
-      const ch = outsourceChallans.find((c) => c.id === item.id);
+      const ch = visibleRawOutsourceChallans.find((c) => c.id === item.id);
       if (!ch) return;
       const meta = parseOutsourceScoMeta(ch);
       const nextRemark = mergeOutsourceScoMeta(ch.remark || '', { ...meta, approvalState: 'APPROVED' });
@@ -6263,6 +6268,48 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (item.category === 'QC_SERIAL' || item.category === 'GRN_IQC') {
       const qc = rawQcRecordsRef.current.find((q) => q.id === item.id);
       if (!qc) return;
+      if (item.category === 'QC_SERIAL') {
+        let serialIdHint = '';
+        let serialNoHint = qc.batchNo || qc.refDocNo || '';
+        try {
+          const parsed = JSON.parse(qc.detailsJson || '{}') as Record<string, unknown>;
+          if (parsed.serialId) serialIdHint = String(parsed.serialId);
+          if (parsed.serialNo) serialNoHint = String(parsed.serialNo);
+        } catch {
+          // ignore
+        }
+        const linkedSerial = visibleRawValveSerials.find(
+          (vs) =>
+            (serialIdHint && vs.id === serialIdHint) ||
+            (serialNoHint && vs.serialNo.toLowerCase() === serialNoHint.trim().toLowerCase())
+        );
+        const resolved = resolveSf7QcApprovalUpdate({
+          qc,
+          serial: linkedSerial,
+          actorName: actor,
+          timestamp: stamp,
+          reason,
+        });
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.QC_RECORDS,
+          qc.id,
+          resolved.qcPatch as unknown as Record<string, unknown>,
+          'Quality & NDT',
+          qc.reportNo,
+          { allowApproveAction: true }
+        );
+        if (linkedSerial && resolved.serialPatch) {
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.VALVE_SERIALS,
+            linkedSerial.id,
+            { ...linkedSerial, ...resolved.serialPatch } as unknown as Record<string, unknown>,
+            'Quality & NDT',
+            linkedSerial.serialNo,
+            { allowApproveAction: true }
+          );
+        }
+        return;
+      }
       let nextDetails = qc.detailsJson || '{}';
       try {
         const d = JSON.parse(nextDetails) as Record<string, unknown>;
@@ -6278,6 +6325,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         qc.id,
         {
           result: 'PASS',
+          subStatus: 'APPROVED',
+          decision: 'ACCEPT',
           acceptedQty: Number(qc.acceptedQty || qc.inspectedQty || 0),
           detailsJson: nextDetails,
           remarks: `${qc.remarks ? `${qc.remarks} | ` : ''}Approved by ${actor}`.slice(0, 400),
@@ -6289,7 +6338,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     if (item.category === 'SALES_INVOICE') {
-      const inv = financeVouchers.find((v) => v.id === item.id);
+      const inv = visibleRawFinanceVouchers.find((v) => v.id === item.id);
       if (!inv) return;
       const meta = parseInvoiceGovernanceMeta(inv);
       const nextCrates = mergeInvoiceGovernanceMeta(inv.packingCratesJson || '[]', {
@@ -6299,10 +6348,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         approvedAt: stamp,
         rejectedReason: '',
       });
+      const validStatus = ['UNPAID', 'PARTIAL', 'PAID', 'CANCELLED'].includes(inv.status)
+        ? inv.status
+        : 'UNPAID';
       await saveRecord(
         FIRESTORE_COLLECTIONS.FINANCE_VOUCHERS,
         inv.id,
-        { status: inv.status, packingCratesJson: nextCrates },
+        { status: validStatus, packingCratesJson: nextCrates },
         'Account Master',
         inv.voucherNo,
         { allowApproveAction: true }
@@ -6385,7 +6437,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (txn) {
         const wh = parseStoreWarehouseMeta(txn);
         const isGrn = txn.txnType === 'GRN';
-        const nextBucket = isGrn ? 'REJECTION' : wh.warehouseBucket;
+        const nextBucket = isGrn ? 'REJECTION' : 'RAW';
         const nextLine = mergeStoreWarehouseMeta(txn.lineItemsText || '', {
           ...wh,
           warehouseBucket: nextBucket,
@@ -6413,7 +6465,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     if (item.category === 'SUBCONTRACT') {
-      const ch = outsourceChallans.find((c) => c.id === item.id);
+      const ch = visibleRawOutsourceChallans.find((c) => c.id === item.id);
       if (!ch) return;
       const meta = parseOutsourceScoMeta(ch);
       const nextRemark = mergeOutsourceScoMeta(`Rejected: ${cleanReason}`, { ...meta, approvalState: 'REJECTED' });
@@ -6430,6 +6482,48 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (item.category === 'QC_SERIAL' || item.category === 'GRN_IQC') {
       const qc = rawQcRecordsRef.current.find((q) => q.id === item.id);
       if (!qc) return;
+      if (item.category === 'QC_SERIAL') {
+        let serialIdHint = '';
+        let serialNoHint = qc.batchNo || qc.refDocNo || '';
+        try {
+          const parsed = JSON.parse(qc.detailsJson || '{}') as Record<string, unknown>;
+          if (parsed.serialId) serialIdHint = String(parsed.serialId);
+          if (parsed.serialNo) serialNoHint = String(parsed.serialNo);
+        } catch {
+          // ignore
+        }
+        const linkedSerial = visibleRawValveSerials.find(
+          (vs) =>
+            (serialIdHint && vs.id === serialIdHint) ||
+            (serialNoHint && vs.serialNo.toLowerCase() === serialNoHint.trim().toLowerCase())
+        );
+        const resolved = resolveSf7QcRejectionUpdate({
+          qc,
+          serial: linkedSerial,
+          actorName: actor,
+          timestamp: stamp,
+          cleanReason,
+        });
+        await saveRecord(
+          FIRESTORE_COLLECTIONS.QC_RECORDS,
+          qc.id,
+          resolved.qcPatch as unknown as Record<string, unknown>,
+          'Quality & NDT',
+          qc.reportNo,
+          { allowApproveAction: true }
+        );
+        if (linkedSerial && resolved.serialPatch) {
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.VALVE_SERIALS,
+            linkedSerial.id,
+            { ...linkedSerial, ...resolved.serialPatch } as unknown as Record<string, unknown>,
+            'Quality & NDT',
+            linkedSerial.serialNo,
+            { allowApproveAction: true }
+          );
+        }
+        return;
+      }
       let nextDetails = qc.detailsJson || '{}';
       try {
         const d = JSON.parse(nextDetails) as Record<string, unknown>;
@@ -6442,15 +6536,59 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await saveRecord(
         FIRESTORE_COLLECTIONS.QC_RECORDS,
         qc.id,
-        { result: 'FAIL', rejectedQty: Number(qc.inspectedQty || 0), acceptedQty: 0, detailsJson: nextDetails, remarks: `Rejected: ${cleanReason}`.slice(0, 400) },
+        {
+          result: 'FAIL',
+          subStatus: 'REJECTED',
+          decision: 'REJECT',
+          rejectedQty: Number(qc.inspectedQty || 0),
+          acceptedQty: 0,
+          detailsJson: nextDetails,
+          remarks: `Rejected: ${cleanReason}`.slice(0, 400),
+        },
         'Quality & NDT',
         qc.reportNo,
         { allowApproveAction: true }
       );
+      const refDocKey = (qc.refDocNo || '').trim().toLowerCase();
+      if (refDocKey) {
+        const linkedGrn = rawStoreTxnsRef.current.find(
+          (t) =>
+            t.txnType === 'GRN' &&
+            (t.docNo.toLowerCase() === refDocKey ||
+              parseStoreWarehouseMeta(t).grnScNo.toLowerCase() === refDocKey) &&
+            (t.status === 'PENDING' || parseStoreWarehouseMeta(t).warehouseBucket === 'QUARANTINE')
+        );
+        if (linkedGrn) {
+          const grnWh = parseStoreWarehouseMeta(linkedGrn);
+          const nextGrnLine = mergeStoreWarehouseMeta(linkedGrn.lineItemsText || '', {
+            ...grnWh,
+            warehouseBucket: 'REJECTION',
+            approvalState: 'REJECTED',
+            approvedBy: actor,
+            approvedAt: stamp,
+            rejectedReason: cleanReason,
+          });
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.STORE_TRANSACTIONS,
+            linkedGrn.id,
+            {
+              status: 'REJECTED',
+              rejectedQty: Number(linkedGrn.qty || 0),
+              acceptedQty: 0,
+              location: 'REJECTION',
+              lineItemsText: nextGrnLine,
+              remark: `Rejected by ${actor}: ${cleanReason}`.slice(0, 390),
+            },
+            'Store',
+            linkedGrn.docNo,
+            { allowApproveAction: true }
+          );
+        }
+      }
       return;
     }
     if (item.category === 'SALES_INVOICE') {
-      const inv = financeVouchers.find((v) => v.id === item.id);
+      const inv = visibleRawFinanceVouchers.find((v) => v.id === item.id);
       if (!inv) return;
       const meta = parseInvoiceGovernanceMeta(inv);
       const nextCrates = mergeInvoiceGovernanceMeta(inv.packingCratesJson || '[]', {
@@ -6500,19 +6638,26 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       for (const g of groups) {
         const allowed = COLLECTION_ALLOWED_KEYS[g.col];
         for (const entry of g.entries) {
-          const payload: Record<string, unknown> = {
-            memberUids: activeMemberUids,
-            createdBy: user.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
+          const targetRef = doc(wsCol(db, g.col), entry.docId);
+          const existingSnap = await getDoc(targetRef);
+          const payload: Record<string, unknown> = existingSnap.exists()
+            ? {
+                memberUids: activeMemberUids,
+                updatedAt: serverTimestamp(),
+              }
+            : {
+                memberUids: activeMemberUids,
+                createdBy: user.uid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              };
           for (const [k, v] of Object.entries(entry.data)) {
             if (v === undefined) continue;
             if (!allowed || allowed.has(k)) {
               payload[k] = v;
             }
           }
-          await setDoc(doc(wsCol(db, g.col), entry.docId), payload, { merge: true });
+          await setDoc(targetRef, payload, { merge: true });
           written += 1;
         }
       }

@@ -220,6 +220,46 @@ object SerialSf7AndTraceEngine {
         return SerialGateCheckResult(allowed = blockers.isEmpty(), blockers = blockers)
     }
 
+    data class Sf7StagedTransition(
+        val serialId: String = "",
+        val priorSfCode: String,
+        val pendingSfCode: String,
+        val priorWarehouse: WarehouseBucket,
+        val pendingWarehouse: WarehouseBucket,
+        val pendingHydroResult: String = "",
+        val pendingNdtStatus: String = "",
+        val pendingFinalResult: String = "",
+        val pendingPackingNo: String = "",
+        val priorHydroResult: String = "",
+        val priorNdtStatus: String = "",
+        val priorFinalResult: String = "",
+        val priorPackingNo: String = ""
+    )
+
+    data class Sf7QcApprovalPatch(
+        val result: String,
+        val acceptedQty: Double,
+        val rejectedQty: Double,
+        val decision: String,
+        val subStatus: String,
+        val detailsJson: String,
+        val remarks: String
+    )
+
+    data class Sf7SerialApprovalPatch(
+        val hydroResult: String,
+        val ndtStatus: String,
+        val finalResult: String,
+        val packingNo: String,
+        val inspectorName: String,
+        val remark: String
+    )
+
+    data class Sf7ApprovalResolution(
+        val qcPatch: Sf7QcApprovalPatch,
+        val serialPatch: Sf7SerialApprovalPatch?
+    )
+
     fun buildPerSerialQcRecordPayload(
         serial: ValveSerialRecord,
         stageDef: Sf7StageDef,
@@ -235,10 +275,14 @@ object SerialSf7AndTraceEngine {
         calibrationValidTill: String = "",
         tpiStampNo: String = "",
         defectReason: String = "",
-        approvalState: String = ApprovalStateValues.APPROVED
+        approvalState: String = ApprovalStateValues.APPROVED,
+        stagedTransition: Sf7StagedTransition? = null
     ): QcRecord {
-        val details = JSONObject()
+        val isStagedPending = approvalState == ApprovalStateValues.PENDING_APPROVAL && stagedTransition != null
+        val persistedResult = if (isStagedPending) "PENDING" else result
+        val detailsObj = JSONObject()
             .put("serialNo", serial.serialNo)
+            .put("serialId", stagedTransition?.serialId?.ifBlank { serial.id } ?: serial.id)
             .put("stageBit", stageDef.sfCode)
             .put("stageIndex", stageDef.bitIndex + 1)
             .put("approvalState", approvalState)
@@ -250,7 +294,24 @@ object SerialSf7AndTraceEngine {
             .put("defectReason", defectReason)
             .put("salesOrderRef", salesOrderRef)
             .put("mrpRef", mrpRef)
-            .toString()
+        if (stagedTransition != null) {
+            detailsObj
+                .put("pendingResult", result)
+                .put("pendingSfCode", stagedTransition.pendingSfCode)
+                .put("pendingWarehouse", stagedTransition.pendingWarehouse.id)
+                .put("priorSfCode", stagedTransition.priorSfCode)
+                .put("priorWarehouse", stagedTransition.priorWarehouse.id)
+                .put("pendingHydroResult", stagedTransition.pendingHydroResult)
+                .put("pendingNdtStatus", stagedTransition.pendingNdtStatus)
+                .put("pendingFinalResult", stagedTransition.pendingFinalResult)
+                .put("pendingPackingNo", stagedTransition.pendingPackingNo)
+                .put("priorHydroResult", stagedTransition.priorHydroResult)
+                .put("priorNdtStatus", stagedTransition.priorNdtStatus)
+                .put("priorFinalResult", stagedTransition.priorFinalResult)
+                .put("priorPackingNo", stagedTransition.priorPackingNo)
+                .put("pendingInspectorName", inspectorName)
+        }
+        val details = detailsObj.toString()
 
         val defectSuffix = if (defectReason.isNotBlank()) " | Defect: $defectReason" else ""
         return QcRecord(
@@ -269,10 +330,10 @@ object SerialSf7AndTraceEngine {
             pneumaticPressureBar = if (serial.airTestBar > 0.0) serial.airTestBar else 6.0,
             holdTimeSec = if (serial.holdTimeSec > 0) serial.holdTimeSec else 60,
             inspectedQty = 1.0,
-            acceptedQty = if (result == "PASS") 1.0 else 0.0,
-            rejectedQty = if (result == "FAIL") 1.0 else 0.0,
+            acceptedQty = if (persistedResult == "PASS") 1.0 else 0.0,
+            rejectedQty = if (persistedResult == "FAIL") 1.0 else 0.0,
             inspectorName = inspectorName,
-            result = result,
+            result = persistedResult,
             remarks = "${stageDef.shortLabel} | Serial: ${serial.serialNo}$defectSuffix".take(480),
             qcModule = stageDef.qcCategory,
             subStatus = approvalState,
@@ -282,12 +343,166 @@ object SerialSf7AndTraceEngine {
             machineName = "API 598 Lab / QA Bay",
             operatorName = inspectorName,
             samplingQty = 1.0,
-            decision = when (result) {
+            decision = when (persistedResult) {
                 "PASS" -> "ACCEPT"
                 "FAIL" -> "REJECT"
                 else -> "HOLD"
             },
             detailsJson = details
+        )
+    }
+
+    fun resolveSf7QcApprovalUpdate(
+        qc: QcRecord,
+        serial: ValveSerialRecord?,
+        actorName: String,
+        timestamp: String,
+        reason: String = ""
+    ): Sf7ApprovalResolution {
+        val details = runCatching { JSONObject(qc.detailsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+        val rawPendingResult = details.optString("pendingResult", "").ifBlank { qc.result }.trim().uppercase(Locale.US)
+        val nextResult = when (rawPendingResult) {
+            "FAIL" -> "FAIL"
+            "HOLD" -> "HOLD"
+            else -> "PASS"
+        }
+        val qty = if (qc.inspectedQty > 0.0) qc.inspectedQty else 1.0
+        val acceptedQty = if (nextResult == "PASS") (if (qc.acceptedQty > 0.0) qc.acceptedQty else qty) else 0.0
+        val rejectedQty = if (nextResult == "FAIL") qty else 0.0
+
+        details.put("approvalState", ApprovalStateValues.APPROVED)
+        details.put("approvedBy", actorName)
+        details.put("approvedAt", timestamp)
+        details.put("rejectedReason", "")
+
+        val suffix = "Approved by $actorName${if (reason.isNotBlank()) ": $reason" else ""}"
+        val nextRemarks = (if (qc.remarks.isNotBlank()) "${qc.remarks} | $suffix" else suffix).take(400)
+
+        val serialPatch = if (
+            serial != null &&
+            (details.optString("pendingSfCode").isNotBlank() ||
+                details.optString("stageBit").isNotBlank() ||
+                details.optString("pendingWarehouse").isNotBlank())
+        ) {
+            val curSf7 = EnterpriseUpgradeEngine.inferSf7FromSerial(serial)
+            val stageIdxZero = ((details.optInt("stageIndex", 1)) - 1).coerceIn(0, 6)
+            val stageDef = SF7_STAGE_DEFS.getOrElse(stageIdxZero) { SF7_STAGE_DEFS[1] }
+            val curDone = completedStagesFromSfCode(curSf7.sfCode)
+            val fallbackSf = if (nextResult == "PASS") sfCodeFromCompletedCount(max(curDone, stageDef.bitIndex + 1)) else curSf7.sfCode
+            val nextSfCode = details.optString("pendingSfCode").takeIf { it.isNotBlank() }?.let {
+                EnterpriseUpgradeEngine.normalizeSf7Code(it)
+            } ?: fallbackSf
+            val fallbackWh = when (nextResult) {
+                "FAIL" -> WarehouseBucket.REJECTION
+                "PASS" -> stageDef.defaultWarehouseAfter
+                else -> curSf7.warehouse
+            }
+            val pendingWhRaw = details.optString("pendingWarehouse").trim()
+            val nextWh = if (pendingWhRaw.isNotBlank() && WarehouseBucket.entries.any { it.id.equals(pendingWhRaw, ignoreCase = true) }) {
+                WarehouseBucket.fromId(pendingWhRaw)
+            } else {
+                fallbackWh
+            }
+            val mergedRemark = EnterpriseUpgradeEngine.mergeSf7Meta(
+                existingRemark = serial.remark,
+                meta = SerialSf7Meta(
+                    sfCode = nextSfCode,
+                    warehouse = nextWh,
+                    salesOrderRef = details.optString("salesOrderRef").ifBlank { serial.soNo }.ifBlank { curSf7.salesOrderRef },
+                    mrpRef = details.optString("mrpRef").ifBlank { curSf7.mrpRef }
+                )
+            )
+            val nextHydro = if (details.has("pendingHydroResult")) details.optString("pendingHydroResult") else serial.hydroResult
+            val nextNdt = if (details.has("pendingNdtStatus")) details.optString("pendingNdtStatus") else serial.ndtStatus
+            val nextFinal = if (details.has("pendingFinalResult")) details.optString("pendingFinalResult") else serial.finalResult
+            val nextPacking = if (details.has("pendingPackingNo")) details.optString("pendingPackingNo") else serial.packingNo
+            val inspector = details.optString("pendingInspectorName").ifBlank { actorName }
+            Sf7SerialApprovalPatch(
+                hydroResult = nextHydro,
+                ndtStatus = nextNdt,
+                finalResult = nextFinal,
+                packingNo = nextPacking,
+                inspectorName = inspector,
+                remark = mergedRemark
+            )
+        } else {
+            null
+        }
+
+        return Sf7ApprovalResolution(
+            qcPatch = Sf7QcApprovalPatch(
+                result = nextResult,
+                acceptedQty = acceptedQty,
+                rejectedQty = rejectedQty,
+                decision = when (nextResult) {
+                    "PASS" -> "ACCEPT"
+                    "FAIL" -> "REJECT"
+                    else -> "HOLD"
+                },
+                subStatus = ApprovalStateValues.APPROVED,
+                detailsJson = details.toString(),
+                remarks = nextRemarks
+            ),
+            serialPatch = serialPatch
+        )
+    }
+
+    fun resolveSf7QcRejectionUpdate(
+        qc: QcRecord,
+        serial: ValveSerialRecord?,
+        actorName: String,
+        timestamp: String,
+        cleanReason: String
+    ): Sf7ApprovalResolution {
+        val details = runCatching { JSONObject(qc.detailsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+        val qty = if (qc.inspectedQty > 0.0) qc.inspectedQty else 1.0
+        details.put("approvalState", ApprovalStateValues.REJECTED)
+        details.put("approvedBy", actorName)
+        details.put("approvedAt", timestamp)
+        details.put("rejectedReason", cleanReason)
+
+        val serialPatch = if (serial != null) {
+            val curSf7 = EnterpriseUpgradeEngine.inferSf7FromSerial(serial)
+            val stageIndex = details.optInt("stageIndex", 0)
+            val priorSfCode = details.optString("priorSfCode").takeIf { it.isNotBlank() }?.let {
+                EnterpriseUpgradeEngine.normalizeSf7Code(it)
+            } ?: curSf7.sfCode
+            val mergedRemark = EnterpriseUpgradeEngine.mergeSf7Meta(
+                existingRemark = serial.remark,
+                meta = SerialSf7Meta(
+                    sfCode = priorSfCode,
+                    warehouse = WarehouseBucket.REJECTION,
+                    salesOrderRef = details.optString("salesOrderRef").ifBlank { serial.soNo }.ifBlank { curSf7.salesOrderRef },
+                    mrpRef = details.optString("mrpRef").ifBlank { curSf7.mrpRef }
+                )
+            )
+            val priorHydro = if (details.has("priorHydroResult")) details.optString("priorHydroResult") else serial.hydroResult
+            val priorNdt = if (details.has("priorNdtStatus")) details.optString("priorNdtStatus") else serial.ndtStatus
+            val priorFinal = if (details.has("priorFinalResult")) details.optString("priorFinalResult") else serial.finalResult
+            val priorPacking = if (details.has("priorPackingNo")) details.optString("priorPackingNo") else serial.packingNo
+            Sf7SerialApprovalPatch(
+                hydroResult = if (stageIndex == 2) "FAIL" else priorHydro,
+                ndtStatus = priorNdt,
+                finalResult = if (stageIndex >= 6) "FAIL" else priorFinal,
+                packingNo = priorPacking,
+                inspectorName = actorName,
+                remark = mergedRemark
+            )
+        } else {
+            null
+        }
+
+        return Sf7ApprovalResolution(
+            qcPatch = Sf7QcApprovalPatch(
+                result = "FAIL",
+                acceptedQty = 0.0,
+                rejectedQty = qty,
+                decision = "REJECT",
+                subStatus = ApprovalStateValues.REJECTED,
+                detailsJson = details.toString(),
+                remarks = "Rejected by $actorName: $cleanReason".take(400)
+            ),
+            serialPatch = serialPatch
         )
     }
 

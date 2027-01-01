@@ -265,4 +265,124 @@ class EnterpriseUpgradeEnginesTest {
         assertEquals(0.0, rootLine.openPoQty, 0.001)
         assertEquals(5.0, rootLine.netShortageQty, 0.001)
     }
+
+    @Test
+    fun sf7MakerCheckerStagingAndApprovalCommitPreservesAsmMetadataAndRejectsToQuarantine() {
+        val serial = ValveSerialRecord(
+            id = "vs_1",
+            serialNo = "GV-26-001",
+            prcNo = "PRC/26-27/001",
+            soNo = "SO/26-27/001",
+            customerName = "Apex Petrochem",
+            productName = "2\" 800# Gate Valve",
+            valveType = "GATE",
+            sizeRating = "2\" #800",
+            materialGrade = "ASTM A105",
+            bodyHeatNo = "BH-101",
+            hydroResult = "PASS",
+            ndtStatus = "PASS",
+            finalResult = "PASS",
+            packingNo = "",
+            remark = "@ASM::{\"b\":\"BH-101\"}\n@SF7::1111110|WIP|SO/26-27/001|MRP-1"
+        )
+        val stage7 = SerialSf7AndTraceEngine.SF7_STAGE_DEFS[6]
+        val stagedQc = SerialSf7AndTraceEngine.buildPerSerialQcRecordPayload(
+            serial = serial,
+            stageDef = stage7,
+            inspectorName = "Maker QA",
+            inspectionDate = "2026-12-26",
+            reportNo = "QC-SF7-PRC001-001",
+            salesOrderRef = "SO/26-27/001",
+            mrpRef = "MRP-1",
+            result = "PASS",
+            approvalState = ApprovalStateValues.PENDING_APPROVAL,
+            stagedTransition = SerialSf7AndTraceEngine.Sf7StagedTransition(
+                serialId = serial.id,
+                priorSfCode = "1111110",
+                pendingSfCode = "1111111",
+                priorWarehouse = WarehouseBucket.WIP,
+                pendingWarehouse = WarehouseBucket.FG,
+                pendingHydroResult = "PASS",
+                pendingNdtStatus = "PASS",
+                pendingFinalResult = "PASS",
+                pendingPackingNo = "FG-PRC/26-27/001",
+                priorHydroResult = "PASS",
+                priorNdtStatus = "PASS",
+                priorFinalResult = "PASS",
+                priorPackingNo = ""
+            )
+        )
+        // Pending Maker submission stays HOLD/PENDING so downstream dispatch cannot bypass Checker approval
+        assertEquals("PENDING", stagedQc.result)
+        assertEquals(ApprovalStateValues.PENDING_APPROVAL, stagedQc.subStatus)
+        assertEquals(0.0, stagedQc.acceptedQty, 0.001)
+
+        val approved = SerialSf7AndTraceEngine.resolveSf7QcApprovalUpdate(
+            qc = stagedQc,
+            serial = serial,
+            actorName = "Chief Approver",
+            timestamp = "26-12-2026 14:30"
+        )
+        assertEquals("PASS", approved.qcPatch.result)
+        assertEquals(ApprovalStateValues.APPROVED, approved.qcPatch.subStatus)
+        assertEquals(1.0, approved.qcPatch.acceptedQty, 0.001)
+        assertNotNull(approved.serialPatch)
+        assertEquals("FG-PRC/26-27/001", approved.serialPatch?.packingNo)
+        assertTrue(approved.serialPatch?.remark.orEmpty().contains("@ASM::"))
+        val approvedMeta = EnterpriseUpgradeEngine.inferSf7FromSerial(
+            serial.copy(
+                packingNo = approved.serialPatch?.packingNo.orEmpty(),
+                remark = approved.serialPatch?.remark.orEmpty()
+            )
+        )
+        assertEquals("1111111", approvedMeta.sfCode)
+        assertEquals(WarehouseBucket.FG, approvedMeta.warehouse)
+
+        val rejected = SerialSf7AndTraceEngine.resolveSf7QcRejectionUpdate(
+            qc = stagedQc,
+            serial = serial,
+            actorName = "Chief Approver",
+            timestamp = "26-12-2026 14:35",
+            cleanReason = "Paint peel"
+        )
+        assertEquals("FAIL", rejected.qcPatch.result)
+        assertEquals(ApprovalStateValues.REJECTED, rejected.qcPatch.subStatus)
+        assertEquals(1.0, rejected.qcPatch.rejectedQty, 0.001)
+        assertEquals(0.0, rejected.qcPatch.acceptedQty, 0.001)
+        assertNotNull(rejected.serialPatch)
+        assertEquals("", rejected.serialPatch?.packingNo)
+        assertEquals("FAIL", rejected.serialPatch?.finalResult)
+        val rejectedMeta = EnterpriseUpgradeEngine.inferSf7FromSerial(
+            serial.copy(remark = rejected.serialPatch?.remark.orEmpty())
+        )
+        assertEquals("1111110", rejectedMeta.sfCode)
+        assertEquals(WarehouseBucket.REJECTION, rejectedMeta.warehouse)
+    }
+
+    @Test
+    fun stockVerificationGovernanceMetaAndValveCategoryNormalizationComplyWithRules() {
+        val whText = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(
+            "",
+            StoreWarehouseMeta(
+                warehouseBucket = WarehouseBucket.RAW,
+                approvalState = ApprovalStateValues.PENDING_APPROVAL
+            )
+        )
+        val txn = StoreTxnRecord(
+            txnType = "STOCK_VERIFICATION",
+            docNo = "SV/26-27/001",
+            itemName = "ASTM A105 Round Bar",
+            lineItemsText = whText,
+            status = "PENDING",
+            qty = 45.0
+        )
+        val parsedWh = EnterpriseUpgradeEngine.parseStoreWarehouseMeta(txn)
+        assertEquals(WarehouseBucket.RAW, parsedWh.warehouseBucket)
+        assertEquals(ApprovalStateValues.PENDING_APPROVAL, parsedWh.approvalState)
+        assertEquals(1, com.example.data.StoreCatalog.parseStoreLineItems(txn).size)
+
+        assertEquals("CAST", com.example.data.AiActionExecutor.normalizePrcValveCategory("Cast Steel", "", "6\" Globe Valve"))
+        assertEquals("FORGED", com.example.data.AiActionExecutor.normalizePrcValveCategory("Valve", "", "2\" Gate Valve"))
+    }
 }
+

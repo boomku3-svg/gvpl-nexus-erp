@@ -306,7 +306,6 @@ ipcMain.handle('gvpl:fetch-json', async (event, url) => {
   return { ok: false, status: 0, error: lastError };
 });
 
-<<<<<<< HEAD
 const activeDownloads = new Map();
 
 function getUpdatesDownloadDir() {
@@ -483,6 +482,7 @@ async function streamRouteWithResume({
 }
 
 ipcMain.on('gvpl:download-start', async (event, payload) => {
+  if (!isTrustedIpcEvent(event)) return;
   const { downloadId, url, apiAssetUrl, fileName, expectedSha256, expectedSizeBytes } = payload || {};
   if (!downloadId || typeof downloadId !== 'string') return;
   if (typeof url !== 'string' || !isAllowedGithubUpdateUrl(url)) {
@@ -665,7 +665,8 @@ ipcMain.on('gvpl:download-start', async (event, payload) => {
   }
 });
 
-ipcMain.on('gvpl:download-cancel', (_event, downloadId) => {
+ipcMain.on('gvpl:download-cancel', (event, downloadId) => {
+  if (!isTrustedIpcEvent(event)) return;
   const st = activeDownloads.get(downloadId);
   if (st) {
     st.cancelled = true;
@@ -676,7 +677,10 @@ ipcMain.on('gvpl:download-cancel', (_event, downloadId) => {
   }
 });
 
-ipcMain.handle('gvpl:download-launch', async (_event, filePath) => {
+ipcMain.handle('gvpl:download-launch', async (event, filePath) => {
+  if (!isTrustedIpcEvent(event)) {
+    return { ok: false, error: 'Blocked untrusted IPC origin.' };
+  }
   try {
     const resolved = path.resolve(String(filePath || ''));
     const allowedDir = path.resolve(getUpdatesDownloadDir());
@@ -696,7 +700,10 @@ ipcMain.handle('gvpl:download-launch', async (_event, filePath) => {
   }
 });
 
-ipcMain.handle('gvpl:download-reveal', async (_event, filePath) => {
+ipcMain.handle('gvpl:download-reveal', async (event, filePath) => {
+  if (!isTrustedIpcEvent(event)) {
+    return { ok: false, error: 'Blocked untrusted IPC origin.' };
+  }
   try {
     const resolved = path.resolve(String(filePath || ''));
     const allowedDir = path.resolve(getUpdatesDownloadDir());
@@ -784,7 +791,6 @@ ipcMain.handle('gvpl:gst:lookup', async (event, params) => {
     }
   }
   return { ok: false, status: lastStatus, error: lastError };
->>>>>>> e5e672d (fix(parity,security,ci): align Firestore rules/enums, Android AI hub, Electron IPC, SFTP clarity, tests, and release manifests)
 });
 
 function isAllowedAiStreamUrl(rawUrl) {
@@ -1165,7 +1171,8 @@ app.whenReady().then(() => {
 let presenceOfflineTarget = null;
 let presenceFlushingOnQuit = false;
 
-ipcMain.on('gvpl:presence-offline-target', (_event, target) => {
+ipcMain.on('gvpl:presence-offline-target', (event, target) => {
+  if (!isTrustedIpcEvent(event)) return;
   presenceOfflineTarget = target && typeof target === 'object' && target.projectId && target.idToken && target.sessionDocId
     ? target
     : null;

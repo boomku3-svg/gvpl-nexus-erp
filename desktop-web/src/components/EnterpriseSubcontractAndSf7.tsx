@@ -573,6 +573,7 @@ export const Sf7BatchHeatmapModal: React.FC<Sf7BatchHeatmapModalProps> = ({
         actorName: actor,
         nowStamp: new Date().toISOString().slice(0, 16),
       });
+      const isPendingApproval = appr.approvalState === 'PENDING_APPROVAL';
       const existingReportSet = new Set(allQcRecords.map((q) => q.reportNo));
       let qcSeq = allQcRecords.length + 1;
 
@@ -587,8 +588,22 @@ export const Sf7BatchHeatmapModal: React.FC<Sf7BatchHeatmapModalProps> = ({
             : result === 'PASS'
               ? targetStage.defaultWarehouseAfter
               : curSf7.warehouse;
+        const nextHydro = targetBitIndex === 1 ? (result === 'HOLD' ? 'PENDING' : result) : s.hydroResult;
+        const nextNdt =
+          targetBitIndex === 2 && result === 'PASS' && (s.ndtStatus === 'PENDING' || !s.ndtStatus)
+            ? 'PASS'
+            : s.ndtStatus;
+        const nextFinal =
+          targetBitIndex >= 5 && (result === 'PASS' || result === 'FAIL')
+            ? result
+            : s.finalResult;
+        const nextPacking =
+          targetBitIndex === 6 && result === 'PASS'
+            ? s.packingNo || `FG-${prc.prcNo}`
+            : s.packingNo;
+        const salesOrderRef = s.soNo || curSf7.salesOrderRef || prc.soNo;
 
-        if (targetStage.requiresQcDocPerSerial) {
+        if (targetStage.requiresQcDocPerSerial || isPendingApproval) {
           let reportNo = `QC-SF7-${prc.prcNo.replace(/[^A-Z0-9]/gi, '').slice(-6)}-${String(qcSeq).padStart(3, '0')}`;
           while (existingReportSet.has(reportNo)) {
             qcSeq++;
@@ -603,7 +618,7 @@ export const Sf7BatchHeatmapModal: React.FC<Sf7BatchHeatmapModalProps> = ({
             inspectorName: actor,
             inspectionDate: today,
             reportNo,
-            salesOrderRef: s.soNo || curSf7.salesOrderRef || prc.soNo,
+            salesOrderRef,
             mrpRef: curSf7.mrpRef,
             result,
             paintDftMicrons: Number(paintDft) || 0,
@@ -614,7 +629,24 @@ export const Sf7BatchHeatmapModal: React.FC<Sf7BatchHeatmapModalProps> = ({
             defectReason: [defectReason.trim(), overrideReason.trim() ? `Override: ${overrideReason.trim()}` : '']
               .filter(Boolean)
               .join(' | '),
-            approvalState: appr.approvalState === 'PENDING_APPROVAL' ? 'PENDING_APPROVAL' : 'APPROVED',
+            approvalState: isPendingApproval ? 'PENDING_APPROVAL' : 'APPROVED',
+            stagedTransition: isPendingApproval
+              ? {
+                  serialId: s.id,
+                  priorSfCode: curSf7.sfCode,
+                  pendingSfCode: nextSfCode,
+                  priorWarehouse: curSf7.warehouse,
+                  pendingWarehouse: nextWarehouse,
+                  pendingHydroResult: nextHydro,
+                  pendingNdtStatus: nextNdt,
+                  pendingFinalResult: nextFinal,
+                  pendingPackingNo: nextPacking,
+                  priorHydroResult: s.hydroResult,
+                  priorNdtStatus: s.ndtStatus,
+                  priorFinalResult: s.finalResult,
+                  priorPackingNo: s.packingNo,
+                }
+              : undefined,
           });
           await saveRecord(
             FIRESTORE_COLLECTIONS.QC_RECORDS,
@@ -625,45 +657,40 @@ export const Sf7BatchHeatmapModal: React.FC<Sf7BatchHeatmapModalProps> = ({
           );
         }
 
-        // Preserve existing @ASM:: metadata when updating @SF7::
-        const updatedRemark = mergeSf7Meta(s.remark || '', {
-          sfCode: nextSfCode,
-          warehouse: nextWarehouse,
-          salesOrderRef: s.soNo || curSf7.salesOrderRef || prc.soNo,
-          mrpRef: curSf7.mrpRef,
-        });
+        if (!isPendingApproval) {
+          // Preserve existing @ASM:: metadata when updating @SF7::
+          const updatedRemark = mergeSf7Meta(s.remark || '', {
+            sfCode: nextSfCode,
+            warehouse: nextWarehouse,
+            salesOrderRef,
+            mrpRef: curSf7.mrpRef,
+          });
 
-        const nextSerial: ValveSerialRecord = {
-          ...s,
-          hydroResult: targetBitIndex === 1 ? (result === 'HOLD' ? 'PENDING' : result) : s.hydroResult,
-          ndtStatus:
-            targetBitIndex === 2 && result === 'PASS' && (s.ndtStatus === 'PENDING' || !s.ndtStatus)
-              ? 'PASS'
-              : s.ndtStatus,
-          finalResult:
-            targetBitIndex >= 5 && (result === 'PASS' || result === 'FAIL')
-              ? result
-              : s.finalResult,
-          packingNo:
-            targetBitIndex === 6 && result === 'PASS'
-              ? s.packingNo || `FG-${prc.prcNo}`
-              : s.packingNo,
-          inspectorName: actor,
-          remark: updatedRemark,
-        };
+          const nextSerial: ValveSerialRecord = {
+            ...s,
+            hydroResult: nextHydro,
+            ndtStatus: nextNdt,
+            finalResult: nextFinal,
+            packingNo: nextPacking,
+            inspectorName: actor,
+            remark: updatedRemark,
+          };
 
-        await saveRecord(
-          FIRESTORE_COLLECTIONS.VALVE_SERIALS,
-          s.id,
-          nextSerial as unknown as Record<string, unknown>,
-          'SF7 Serial Stage',
-          s.serialNo
-        );
+          await saveRecord(
+            FIRESTORE_COLLECTIONS.VALVE_SERIALS,
+            s.id,
+            nextSerial as unknown as Record<string, unknown>,
+            'SF7 Serial Stage',
+            s.serialNo
+          );
+        }
       }
 
       notify(
-        `Updated ${selectedSerials.length} valve serial(s) at ${targetStage.shortLabel} (${targetStage.sfCode}) -> ${result}.`,
-        'success'
+        isPendingApproval
+          ? `Submitted ${selectedSerials.length} valve serial(s) at ${targetStage.shortLabel} (${targetStage.sfCode}) to Approvals Inbox (Pending Checker Approval).`
+          : `Updated ${selectedSerials.length} valve serial(s) at ${targetStage.shortLabel} (${targetStage.sfCode}) -> ${result}.`,
+        isPendingApproval ? 'info' : 'success'
       );
       onClose();
     } catch (e) {

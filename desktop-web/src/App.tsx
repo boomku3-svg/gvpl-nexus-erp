@@ -98,7 +98,7 @@ function prefetchDestinationChunk(id: string): void {
   prefetchedRoutes.add(id);
   const loaders: Record<string, () => Promise<unknown>> = {
     DASHBOARD: () => import('./views/DashboardAndChatViews'),
-    SMART_ALERTS: () => import('./views/DashboardAndChatViews'),
+    ALERTS_CENTER: () => import('./views/DashboardAndChatViews'),
     TEAM_CHAT: () => import('./views/DashboardAndChatViews'),
     AI_ASSISTANT: () => import('./views/AiWorkspaceViews'),
     AI_SETTINGS: () => import('./views/AiWorkspaceViews'),
@@ -110,16 +110,17 @@ function prefetchDestinationChunk(id: string): void {
     STORE: () => import('./views/StoreView'),
     PRODUCTION: () => import('./views/ProductionView'),
     OUTSOURCE: () => import('./views/ProductionView'),
-    QUALITY: () => import('./views/ManufacturingAndQualityViews'),
+    QUALITY_NDT: () => import('./views/ManufacturingAndQualityViews'),
     MAINTENANCE: () => import('./views/MaintenanceSuiteView'),
     SALES: () => import('./views/SalesSuiteView'),
     PACKING_DISPATCH: () => import('./views/PackingDispatchView'),
-    ACCOUNTS: () => import('./views/AccountsBillingView'),
+    ACCOUNTS_BILLING: () => import('./views/AccountsBillingView'),
     NPD: () => import('./views/NpdView'),
     REPORTS: () => import('./views/ReportHubView'),
     COMPLETED_ARCHIVE: () => import('./views/CompletedArchiveView'),
-    SETTINGS: () => import('./views/OperationsToolsAndSettingsViews'),
-    TOOLS: () => import('./views/OperationsToolsAndSettingsViews'),
+    OPERATIONS_LOG: () => import('./views/OperationsToolsAndSettingsViews'),
+    APP_SETTINGS: () => import('./views/OperationsToolsAndSettingsViews'),
+    ENGINEERING_TOOLS: () => import('./views/OperationsToolsAndSettingsViews'),
   };
   const load = loaders[id];
   if (load) void load().catch(() => prefetchedRoutes.delete(id));

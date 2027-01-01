@@ -15549,7 +15549,7 @@ class ErpViewModel(
                     customerName = ln.customerName.ifBlank { "GVPL Stock Order" },
                     soNo = ln.salesOrderRef,
                     productName = ln.itemName,
-                    valveCategory = matched?.category?.ifBlank { "Valve" } ?: "Valve",
+                    valveCategory = if (matched?.category?.contains("cast", ignoreCase = true) == true) "CAST" else "FORGED",
                     mfgRoute = if (ln.executionType == "SUBCONTRACT") "SUBCONTRACT" else "IN_HOUSE",
                     prcType = if (ln.demandCategory == "DEPENDENT") "SUB_ASSEMBLY" else "STANDARD",
                     batchNo = "B-$prcNo",
@@ -15766,13 +15766,26 @@ class ErpViewModel(
                             txn.lineItemsText,
                             wh.copy(warehouseBucket = nextBucket, approvalState = ApprovalStateValues.APPROVED, approvedBy = actor, approvedAt = stamp, rejectedReason = "")
                         )
+                        val nextStatus = if (isGrn) "COMPLETED" else "ISSUED"
+                        val nextAccepted = if (isGrn) (if (txn.acceptedQty > 0.0) txn.acceptedQty else txn.qty) else txn.acceptedQty
                         val patch = mutableMapOf<String, Any>(
-                            "status" to if (isGrn) "COMPLETED" else "ISSUED",
+                            "status" to nextStatus,
                             "location" to nextBucket.id,
                             "lineItemsText" to nextLine
                         )
-                        if (isGrn) patch["acceptedQty"] = if (txn.acceptedQty > 0.0) txn.acceptedQty else txn.qty
+                        if (isGrn) patch["acceptedQty"] = nextAccepted
                         repository.updateFields("store_transactions", txn.id, patch)
+                        val updatedTxn = txn.copy(
+                            status = nextStatus,
+                            location = nextBucket.id,
+                            acceptedQty = nextAccepted,
+                            lineItemsText = nextLine
+                        )
+                        val nextTxns = upsertOptimistic(allStoreTxns.value, txn.id, updatedTxn) { it.id }
+                        syncItemOperationalCounters(
+                            storeTxnsOverride = nextTxns,
+                            reconcileStockItemNames = extractAffectedItemsFromStoreTxn(updatedTxn)
+                        )
                     } else if (item.category == "GRN_IQC") {
                         val qc = allQcRecords.value.firstOrNull { it.id == item.id } ?: return@launch
                         val nextDetails = runCatching {
@@ -15782,7 +15795,28 @@ class ErpViewModel(
                                 put("approvedAt", stamp)
                             }.toString()
                         }.getOrDefault(qc.detailsJson)
-                        repository.updateFields("qc_records", qc.id, mapOf("result" to "PASS", "acceptedQty" to (if (qc.acceptedQty > 0.0) qc.acceptedQty else qc.inspectedQty), "detailsJson" to nextDetails))
+                        val nextAccepted = if (qc.acceptedQty > 0.0) qc.acceptedQty else qc.inspectedQty
+                        repository.updateFields(
+                            "qc_records",
+                            qc.id,
+                            mapOf(
+                                "result" to "PASS",
+                                "subStatus" to ApprovalStateValues.APPROVED,
+                                "decision" to "ACCEPT",
+                                "acceptedQty" to nextAccepted,
+                                "detailsJson" to nextDetails
+                            )
+                        )
+                        val updatedQc = qc.copy(
+                            result = "PASS",
+                            subStatus = ApprovalStateValues.APPROVED,
+                            decision = "ACCEPT",
+                            acceptedQty = nextAccepted,
+                            detailsJson = nextDetails
+                        )
+                        val nextQcs = upsertOptimistic(allQcRecords.value, qc.id, updatedQc) { it.id }
+                        val affected = setOfNotNull(qc.productName.trim().lowercase().takeIf { it.isNotBlank() })
+                        syncItemOperationalCounters(qcRecordsOverride = nextQcs, reconcileStockItemNames = affected)
                     }
                 }
                 "SUBCONTRACT" -> {
@@ -15793,14 +15827,54 @@ class ErpViewModel(
                 }
                 "QC_SERIAL" -> {
                     val qc = allQcRecords.value.firstOrNull { it.id == item.id } ?: return@launch
-                    val nextDetails = runCatching {
-                        JSONObject(qc.detailsJson.ifBlank { "{}" }).apply {
-                            put("approvalState", ApprovalStateValues.APPROVED)
-                            put("approvedBy", actor)
-                            put("approvedAt", stamp)
-                        }.toString()
-                    }.getOrDefault(qc.detailsJson)
-                    repository.updateFields("qc_records", qc.id, mapOf("result" to "PASS", "acceptedQty" to (if (qc.acceptedQty > 0.0) qc.acceptedQty else qc.inspectedQty), "detailsJson" to nextDetails))
+                    val qDetails = runCatching { JSONObject(qc.detailsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+                    val serialIdHint = qDetails.optString("serialId").trim()
+                    val serialNoHint = qDetails.optString("serialNo").ifBlank { qc.batchNo }.ifBlank { qc.refDocNo }.trim()
+                    val linkedSerial = allValveSerials.value.firstOrNull {
+                        (serialIdHint.isNotBlank() && it.id == serialIdHint) ||
+                            (serialNoHint.isNotBlank() && it.serialNo.equals(serialNoHint, ignoreCase = true))
+                    }
+                    val resolved = SerialSf7AndTraceEngine.resolveSf7QcApprovalUpdate(qc, linkedSerial, actor, stamp, reason)
+                    repository.updateFields(
+                        "qc_records",
+                        qc.id,
+                        mapOf(
+                            "result" to resolved.qcPatch.result,
+                            "acceptedQty" to resolved.qcPatch.acceptedQty,
+                            "rejectedQty" to resolved.qcPatch.rejectedQty,
+                            "decision" to resolved.qcPatch.decision,
+                            "subStatus" to resolved.qcPatch.subStatus,
+                            "detailsJson" to resolved.qcPatch.detailsJson,
+                            "remarks" to resolved.qcPatch.remarks
+                        )
+                    )
+                    if (linkedSerial != null && resolved.serialPatch != null) {
+                        val sp = resolved.serialPatch
+                        repository.updateFields(
+                            "valve_serials",
+                            linkedSerial.id,
+                            mapOf(
+                                "hydroResult" to sp.hydroResult,
+                                "ndtStatus" to sp.ndtStatus,
+                                "finalResult" to sp.finalResult,
+                                "packingNo" to sp.packingNo,
+                                "inspectorName" to sp.inspectorName,
+                                "remark" to sp.remark
+                            )
+                        )
+                    }
+                    val updatedQc = qc.copy(
+                        result = resolved.qcPatch.result,
+                        acceptedQty = resolved.qcPatch.acceptedQty,
+                        rejectedQty = resolved.qcPatch.rejectedQty,
+                        decision = resolved.qcPatch.decision,
+                        subStatus = resolved.qcPatch.subStatus,
+                        detailsJson = resolved.qcPatch.detailsJson,
+                        remarks = resolved.qcPatch.remarks
+                    )
+                    val nextQcs = upsertOptimistic(allQcRecords.value, qc.id, updatedQc) { it.id }
+                    val affected = setOfNotNull(qc.productName.trim().lowercase().takeIf { it.isNotBlank() })
+                    syncItemOperationalCounters(qcRecordsOverride = nextQcs, reconcileStockItemNames = affected)
                 }
                 "SALES_INVOICE" -> {
                     val inv = allFinanceVouchers.value.firstOrNull { it.id == item.id } ?: return@launch
@@ -15809,7 +15883,8 @@ class ErpViewModel(
                         inv.packingCratesJson,
                         meta.copy(approvalState = ApprovalStateValues.APPROVED, approvedBy = actor, approvedAt = stamp, rejectedReason = "")
                     )
-                    repository.updateFields("finance_vouchers", inv.id, mapOf("status" to if (inv.status == "DRAFT") "PENDING" else inv.status, "packingCratesJson" to nextCrates))
+                    val safeStatus = if (inv.status in setOf("UNPAID", "PARTIAL", "PAID", "CANCELLED")) inv.status else "UNPAID"
+                    repository.updateFields("finance_vouchers", inv.id, mapOf("status" to safeStatus, "packingCratesJson" to nextCrates))
                 }
             }
             showMessage("Approved ${item.docNo}.")
@@ -15884,22 +15959,38 @@ class ErpViewModel(
                     if (txn != null) {
                         val wh = EnterpriseUpgradeEngine.parseStoreWarehouseMeta(txn)
                         val isGrn = txn.txnType == "GRN"
-                        val nextBucket = if (isGrn) WarehouseBucket.REJECTION else wh.warehouseBucket
+                        val nextBucket = if (isGrn) WarehouseBucket.REJECTION else WarehouseBucket.RAW
                         val nextLine = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(
                             txn.lineItemsText,
                             wh.copy(warehouseBucket = nextBucket, approvalState = ApprovalStateValues.REJECTED, approvedBy = actor, approvedAt = stamp, rejectedReason = cleanReason)
                         )
+                        val nextRemark = "Rejected: $cleanReason".take(390)
                         val patch = mutableMapOf<String, Any>(
                             "status" to "REJECTED",
                             "location" to nextBucket.id,
                             "lineItemsText" to nextLine,
-                            "remark" to "Rejected: $cleanReason".take(390)
+                            "remark" to nextRemark
                         )
+                        val nextRejQty = if (isGrn) txn.qty else txn.rejectedQty
+                        val nextAccQty = if (isGrn) 0.0 else txn.acceptedQty
                         if (isGrn) {
-                            patch["rejectedQty"] = txn.qty
+                            patch["rejectedQty"] = nextRejQty
                             patch["acceptedQty"] = 0.0
                         }
                         repository.updateFields("store_transactions", txn.id, patch)
+                        val updatedTxn = txn.copy(
+                            status = "REJECTED",
+                            location = nextBucket.id,
+                            rejectedQty = nextRejQty,
+                            acceptedQty = nextAccQty,
+                            lineItemsText = nextLine,
+                            remark = nextRemark
+                        )
+                        val nextTxns = upsertOptimistic(allStoreTxns.value, txn.id, updatedTxn) { it.id }
+                        syncItemOperationalCounters(
+                            storeTxnsOverride = nextTxns,
+                            reconcileStockItemNames = extractAffectedItemsFromStoreTxn(updatedTxn)
+                        )
                     } else if (item.category == "GRN_IQC") {
                         val qc = allQcRecords.value.firstOrNull { it.id == item.id } ?: return@launch
                         val nextDetails = runCatching {
@@ -15908,7 +15999,76 @@ class ErpViewModel(
                                 put("rejectedReason", cleanReason)
                             }.toString()
                         }.getOrDefault(qc.detailsJson)
-                        repository.updateFields("qc_records", qc.id, mapOf("result" to "FAIL", "acceptedQty" to 0.0, "rejectedQty" to qc.inspectedQty, "detailsJson" to nextDetails, "remarks" to "Rejected: $cleanReason".take(400)))
+                        val nextRemarks = "Rejected: $cleanReason".take(400)
+                        repository.updateFields(
+                            "qc_records",
+                            qc.id,
+                            mapOf(
+                                "result" to "FAIL",
+                                "subStatus" to ApprovalStateValues.REJECTED,
+                                "decision" to "REJECT",
+                                "acceptedQty" to 0.0,
+                                "rejectedQty" to qc.inspectedQty,
+                                "detailsJson" to nextDetails,
+                                "remarks" to nextRemarks
+                            )
+                        )
+                        val updatedQc = qc.copy(
+                            result = "FAIL",
+                            subStatus = ApprovalStateValues.REJECTED,
+                            decision = "REJECT",
+                            acceptedQty = 0.0,
+                            rejectedQty = qc.inspectedQty,
+                            detailsJson = nextDetails,
+                            remarks = nextRemarks
+                        )
+                        val nextQcs = upsertOptimistic(allQcRecords.value, qc.id, updatedQc) { it.id }
+                        var nextTxnsOverride: List<StoreTxnRecord>? = null
+                        val affected = mutableSetOf<String>()
+                        qc.productName.trim().lowercase().takeIf { it.isNotBlank() }?.let { affected += it }
+                        if (qc.refDocNo.isNotBlank()) {
+                            val linkedGrn = allStoreTxns.value.firstOrNull { t ->
+                                t.txnType == "GRN" &&
+                                    (t.docNo.equals(qc.refDocNo, true) ||
+                                        EnterpriseUpgradeEngine.parseStoreWarehouseMeta(t).grnScNo.equals(qc.refDocNo, true)) &&
+                                    (t.status == "PENDING" ||
+                                        EnterpriseUpgradeEngine.parseStoreWarehouseMeta(t).warehouseBucket == WarehouseBucket.QUARANTINE)
+                            }
+                            if (linkedGrn != null) {
+                                val grnWh = EnterpriseUpgradeEngine.parseStoreWarehouseMeta(linkedGrn)
+                                val nextGrnLine = EnterpriseUpgradeEngine.mergeStoreWarehouseMeta(
+                                    linkedGrn.lineItemsText,
+                                    grnWh.copy(warehouseBucket = WarehouseBucket.REJECTION, approvalState = ApprovalStateValues.REJECTED, approvedBy = actor, approvedAt = stamp, rejectedReason = cleanReason)
+                                )
+                                repository.updateFields(
+                                    "store_transactions",
+                                    linkedGrn.id,
+                                    mapOf(
+                                        "status" to "REJECTED",
+                                        "location" to WarehouseBucket.REJECTION.id,
+                                        "rejectedQty" to linkedGrn.qty,
+                                        "acceptedQty" to 0.0,
+                                        "lineItemsText" to nextGrnLine,
+                                        "remark" to nextRemarks
+                                    )
+                                )
+                                val updatedGrn = linkedGrn.copy(
+                                    status = "REJECTED",
+                                    location = WarehouseBucket.REJECTION.id,
+                                    rejectedQty = linkedGrn.qty,
+                                    acceptedQty = 0.0,
+                                    lineItemsText = nextGrnLine,
+                                    remark = nextRemarks
+                                )
+                                nextTxnsOverride = upsertOptimistic(allStoreTxns.value, linkedGrn.id, updatedGrn) { it.id }
+                                affected += extractAffectedItemsFromStoreTxn(updatedGrn)
+                            }
+                        }
+                        syncItemOperationalCounters(
+                            storeTxnsOverride = nextTxnsOverride,
+                            qcRecordsOverride = nextQcs,
+                            reconcileStockItemNames = affected
+                        )
                     }
                 }
                 "SUBCONTRACT" -> {
@@ -15919,13 +16079,54 @@ class ErpViewModel(
                 }
                 "QC_SERIAL" -> {
                     val qc = allQcRecords.value.firstOrNull { it.id == item.id } ?: return@launch
-                    val nextDetails = runCatching {
-                        JSONObject(qc.detailsJson.ifBlank { "{}" }).apply {
-                            put("approvalState", ApprovalStateValues.REJECTED)
-                            put("rejectedReason", cleanReason)
-                        }.toString()
-                    }.getOrDefault(qc.detailsJson)
-                    repository.updateFields("qc_records", qc.id, mapOf("result" to "FAIL", "acceptedQty" to 0.0, "rejectedQty" to qc.inspectedQty, "detailsJson" to nextDetails, "remarks" to "Rejected: $cleanReason".take(400)))
+                    val qDetails = runCatching { JSONObject(qc.detailsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+                    val serialIdHint = qDetails.optString("serialId").trim()
+                    val serialNoHint = qDetails.optString("serialNo").ifBlank { qc.batchNo }.ifBlank { qc.refDocNo }.trim()
+                    val linkedSerial = allValveSerials.value.firstOrNull {
+                        (serialIdHint.isNotBlank() && it.id == serialIdHint) ||
+                            (serialNoHint.isNotBlank() && it.serialNo.equals(serialNoHint, ignoreCase = true))
+                    }
+                    val resolved = SerialSf7AndTraceEngine.resolveSf7QcRejectionUpdate(qc, linkedSerial, actor, stamp, cleanReason)
+                    repository.updateFields(
+                        "qc_records",
+                        qc.id,
+                        mapOf(
+                            "result" to resolved.qcPatch.result,
+                            "acceptedQty" to resolved.qcPatch.acceptedQty,
+                            "rejectedQty" to resolved.qcPatch.rejectedQty,
+                            "decision" to resolved.qcPatch.decision,
+                            "subStatus" to resolved.qcPatch.subStatus,
+                            "detailsJson" to resolved.qcPatch.detailsJson,
+                            "remarks" to resolved.qcPatch.remarks
+                        )
+                    )
+                    if (linkedSerial != null && resolved.serialPatch != null) {
+                        val sp = resolved.serialPatch
+                        repository.updateFields(
+                            "valve_serials",
+                            linkedSerial.id,
+                            mapOf(
+                                "hydroResult" to sp.hydroResult,
+                                "ndtStatus" to sp.ndtStatus,
+                                "finalResult" to sp.finalResult,
+                                "packingNo" to sp.packingNo,
+                                "inspectorName" to sp.inspectorName,
+                                "remark" to sp.remark
+                            )
+                        )
+                    }
+                    val updatedQc = qc.copy(
+                        result = resolved.qcPatch.result,
+                        acceptedQty = resolved.qcPatch.acceptedQty,
+                        rejectedQty = resolved.qcPatch.rejectedQty,
+                        decision = resolved.qcPatch.decision,
+                        subStatus = resolved.qcPatch.subStatus,
+                        detailsJson = resolved.qcPatch.detailsJson,
+                        remarks = resolved.qcPatch.remarks
+                    )
+                    val nextQcs = upsertOptimistic(allQcRecords.value, qc.id, updatedQc) { it.id }
+                    val affected = setOfNotNull(qc.productName.trim().lowercase().takeIf { it.isNotBlank() })
+                    syncItemOperationalCounters(qcRecordsOverride = nextQcs, reconcileStockItemNames = affected)
                 }
                 "SALES_INVOICE" -> {
                     val inv = allFinanceVouchers.value.firstOrNull { it.id == item.id } ?: return@launch
@@ -16164,10 +16365,13 @@ class ErpViewModel(
                 actorName = actor,
                 nowStamp = nowDisplayStamp()
             )
+            val isPendingApproval = appr.approvalState == ApprovalStateValues.PENDING_APPROVAL
             val stageDef = SerialSf7AndTraceEngine.SF7_STAGE_DEFS.getOrElse(targetBitIndex) { SerialSf7AndTraceEngine.SF7_STAGE_DEFS[1] }
             val existingReports = allQcRecords.value.map { it.reportNo }.toMutableSet()
             var qcSeq = allQcRecords.value.size + 1
             val prcSuffix = prc.prcNo.filter { it.isLetterOrDigit() }.takeLast(6).ifBlank { "PRC" }
+            val createdQcs = mutableListOf<QcRecord>()
+            val affectedProducts = mutableSetOf<String>()
 
             serials.forEach { s ->
                 val curSf7 = EnterpriseUpgradeEngine.inferSf7FromSerial(s)
@@ -16179,8 +16383,13 @@ class ErpViewModel(
                     "PASS" -> stageDef.defaultWarehouseAfter
                     else -> curSf7.warehouse
                 }
+                val nextHydro = if (targetBitIndex == 1) (if (result == "HOLD") "PENDING" else result) else s.hydroResult
+                val nextNdt = if (targetBitIndex == 2 && result == "PASS" && (s.ndtStatus == "PENDING" || s.ndtStatus.isBlank())) "PASS" else s.ndtStatus
+                val nextFinal = if (targetBitIndex >= 5 && (result == "PASS" || result == "FAIL")) result else s.finalResult
+                val nextPacking = if (targetBitIndex == 6 && result == "PASS") s.packingNo.ifBlank { "FG-${prc.prcNo}" } else s.packingNo
+                val salesOrderRef = s.soNo.ifBlank { curSf7.salesOrderRef }.ifBlank { prc.soNo }
 
-                if (stageDef.requiresQcDocPerSerial) {
+                if (stageDef.requiresQcDocPerSerial || isPendingApproval) {
                     var repNo = "QC-SF7-$prcSuffix-${qcSeq.toString().padStart(3, '0')}"
                     while (repNo in existingReports) {
                         qcSeq++
@@ -16192,13 +16401,30 @@ class ErpViewModel(
                         defectReason.trim().takeIf { it.isNotBlank() },
                         overrideReason.trim().takeIf { it.isNotBlank() }?.let { "Override: $it" }
                     ).joinToString(" | ")
+                    val staged = if (isPendingApproval) {
+                        SerialSf7AndTraceEngine.Sf7StagedTransition(
+                            serialId = s.id,
+                            priorSfCode = curSf7.sfCode,
+                            pendingSfCode = nextSfCode,
+                            priorWarehouse = curSf7.warehouse,
+                            pendingWarehouse = nextWh,
+                            pendingHydroResult = nextHydro,
+                            pendingNdtStatus = nextNdt,
+                            pendingFinalResult = nextFinal,
+                            pendingPackingNo = nextPacking,
+                            priorHydroResult = s.hydroResult,
+                            priorNdtStatus = s.ndtStatus,
+                            priorFinalResult = s.finalResult,
+                            priorPackingNo = s.packingNo
+                        )
+                    } else null
                     val qcRec = SerialSf7AndTraceEngine.buildPerSerialQcRecordPayload(
                         serial = s,
                         stageDef = stageDef,
                         inspectorName = actor,
                         inspectionDate = todayIso,
                         reportNo = repNo,
-                        salesOrderRef = s.soNo.ifBlank { curSf7.salesOrderRef }.ifBlank { prc.soNo },
+                        salesOrderRef = salesOrderRef,
                         mrpRef = curSf7.mrpRef,
                         result = result,
                         paintDftMicrons = paintDftMicrons,
@@ -16207,38 +16433,54 @@ class ErpViewModel(
                         calibrationValidTill = gaugeValidTill.trim(),
                         tpiStampNo = tpiStampNo.trim(),
                         defectReason = combinedReason,
-                        approvalState = if (appr.approvalState == ApprovalStateValues.PENDING_APPROVAL) ApprovalStateValues.PENDING_APPROVAL else ApprovalStateValues.APPROVED
+                        approvalState = if (isPendingApproval) ApprovalStateValues.PENDING_APPROVAL else ApprovalStateValues.APPROVED,
+                        stagedTransition = staged
                     )
-                    repository.saveDocument("qc_records", null, { u, m -> qcRec.toCreateMap(u, m) }, emptyMap())
+                    val saveQcRes = repository.saveDocument("qc_records", null, { u, m -> qcRec.toCreateMap(u, m) }, emptyMap())
+                    saveQcRes.getOrNull()?.let { savedQcId ->
+                        createdQcs += qcRec.copy(id = savedQcId)
+                    }
+                    qcRec.productName.trim().lowercase().takeIf { it.isNotBlank() }?.let { affectedProducts += it }
                 }
 
-                val nextRemark = EnterpriseUpgradeEngine.mergeSf7Meta(
-                    existingRemark = s.remark,
-                    meta = SerialSf7Meta(
-                        sfCode = nextSfCode,
-                        warehouse = nextWh,
-                        salesOrderRef = s.soNo.ifBlank { curSf7.salesOrderRef }.ifBlank { prc.soNo },
-                        mrpRef = curSf7.mrpRef
+                if (!isPendingApproval) {
+                    val nextRemark = EnterpriseUpgradeEngine.mergeSf7Meta(
+                        existingRemark = s.remark,
+                        meta = SerialSf7Meta(
+                            sfCode = nextSfCode,
+                            warehouse = nextWh,
+                            salesOrderRef = salesOrderRef,
+                            mrpRef = curSf7.mrpRef
+                        )
                     )
-                )
-                val nextHydro = if (targetBitIndex == 1) (if (result == "HOLD") "PENDING" else result) else s.hydroResult
-                val nextNdt = if (targetBitIndex == 2 && result == "PASS" && (s.ndtStatus == "PENDING" || s.ndtStatus.isBlank())) "PASS" else s.ndtStatus
-                val nextFinal = if (targetBitIndex >= 5 && (result == "PASS" || result == "FAIL")) result else s.finalResult
-                val nextPacking = if (targetBitIndex == 6 && result == "PASS") s.packingNo.ifBlank { "FG-${prc.prcNo}" } else s.packingNo
-                repository.updateFields(
-                    "valve_serials",
-                    s.id,
-                    mapOf(
-                        "hydroResult" to nextHydro,
-                        "ndtStatus" to nextNdt,
-                        "finalResult" to nextFinal,
-                        "packingNo" to nextPacking,
-                        "inspectorName" to actor,
-                        "remark" to nextRemark
+                    repository.updateFields(
+                        "valve_serials",
+                        s.id,
+                        mapOf(
+                            "hydroResult" to nextHydro,
+                            "ndtStatus" to nextNdt,
+                            "finalResult" to nextFinal,
+                            "packingNo" to nextPacking,
+                            "inspectorName" to actor,
+                            "remark" to nextRemark
+                        )
                     )
+                }
+            }
+            if (createdQcs.isNotEmpty()) {
+                val nextQcs = (createdQcs + allQcRecords.value).distinctBy { it.id }
+                syncItemOperationalCounters(
+                    qcRecordsOverride = nextQcs,
+                    reconcileStockItemNames = affectedProducts
                 )
             }
-            showMessage("Updated ${serials.size} serial(s) at ${stageDef.shortLabel} (${stageDef.sfCode}) -> $result.")
+            showMessage(
+                if (isPendingApproval) {
+                    "Submitted ${serials.size} serial(s) at ${stageDef.shortLabel} (${stageDef.sfCode}) to Approvals Inbox (Pending Checker Approval)."
+                } else {
+                    "Updated ${serials.size} serial(s) at ${stageDef.shortLabel} (${stageDef.sfCode}) -> $result."
+                }
+            )
         }
     }
 

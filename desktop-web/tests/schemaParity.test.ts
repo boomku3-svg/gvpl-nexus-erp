@@ -23,7 +23,7 @@ function findRepoRoot() {
 const REPO_ROOT = findRepoRoot();
 const rulesText = fs.readFileSync(path.join(REPO_ROOT, 'firestore.rules'), 'utf8');
 const erpContextText = fs.readFileSync(path.join(REPO_ROOT, 'desktop-web/src/context/ErpContext.tsx'), 'utf8');
-const storageTransferText = fs.readFileSync(path.join(REPO_ROOT, 'desktop-web/src/lib/storageTransfer.ts'), 'utf8');
+const storageTransferText = fs.readFileSync(path.join(REPO_ROOT, 'desktop-web/src/lib/storageTransferHelpers.ts'), 'utf8');
 const erpModelsText =
   fs.readFileSync(path.join(REPO_ROOT, 'app/src/main/java/com/example/data/ErpModels.kt'), 'utf8') +
   '\n' +
@@ -33,7 +33,7 @@ const erpModelsText =
 
 function parseWorkspaceCollectionKeys(): string[] {
   const m = storageTransferText.match(/WORKSPACE_COLLECTIONS[^=]*=\s*\[([\s\S]*?)\];/);
-  assert.ok(m, 'WORKSPACE_COLLECTIONS must exist in storageTransfer.ts');
+  assert.ok(m, 'WORKSPACE_COLLECTIONS must exist in storageTransferHelpers.ts');
   return [...m[1].matchAll(/key:\s*'([^']+)'/g)].map((x) => x[1]);
 }
 

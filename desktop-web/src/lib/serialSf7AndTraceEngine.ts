@@ -201,6 +201,22 @@ export function evaluateSerialStageGate(params: {
   return { allowed: blockers.length === 0, blockers };
 }
 
+export interface Sf7StagedTransition {
+  serialId?: string;
+  priorSfCode: string;
+  pendingSfCode: string;
+  priorWarehouse: WarehouseBucket;
+  pendingWarehouse: WarehouseBucket;
+  pendingHydroResult: string;
+  pendingNdtStatus: string;
+  pendingFinalResult: string;
+  pendingPackingNo: string;
+  priorHydroResult: string;
+  priorNdtStatus: string;
+  priorFinalResult: string;
+  priorPackingNo: string;
+}
+
 export function buildPerSerialQcRecordPayload(params: {
   serial: ValveSerialRecord;
   stageDef: Sf7StageDef;
@@ -217,7 +233,10 @@ export function buildPerSerialQcRecordPayload(params: {
   tpiStampNo?: string;
   defectReason?: string;
   approvalState: 'PENDING_APPROVAL' | 'APPROVED';
+  stagedTransition?: Sf7StagedTransition;
 }): Omit<QcRecord, 'id' | 'memberUids' | 'createdBy'> {
+  const isStagedPending = params.approvalState === 'PENDING_APPROVAL' && Boolean(params.stagedTransition);
+  const persistedResult: 'PENDING' | 'PASS' | 'FAIL' | 'HOLD' = isStagedPending ? 'PENDING' : params.result;
   return {
     reportNo: params.reportNo,
     inspectionDate: params.inspectionDate,
@@ -234,10 +253,10 @@ export function buildPerSerialQcRecordPayload(params: {
     pneumaticPressureBar: params.serial.airTestBar || 6,
     holdTimeSec: params.serial.holdTimeSec || 60,
     inspectedQty: 1,
-    acceptedQty: params.result === 'PASS' ? 1 : 0,
-    rejectedQty: params.result === 'FAIL' ? 1 : 0,
+    acceptedQty: persistedResult === 'PASS' ? 1 : 0,
+    rejectedQty: persistedResult === 'FAIL' ? 1 : 0,
     inspectorName: params.inspectorName,
-    result: params.result,
+    result: persistedResult,
     remarks: `${params.stageDef.shortLabel} | Serial: ${params.serial.serialNo}${params.defectReason ? ` | Defect: ${params.defectReason}` : ''}`.slice(0, 480),
     qcModule: params.stageDef.qcCategory,
     subStatus: params.approvalState,
@@ -248,9 +267,10 @@ export function buildPerSerialQcRecordPayload(params: {
     operatorName: params.inspectorName,
     inspectionTime: '',
     samplingQty: 1,
-    decision: params.result === 'PASS' ? 'ACCEPT' : params.result === 'FAIL' ? 'REJECT' : 'HOLD',
+    decision: persistedResult === 'PASS' ? 'ACCEPT' : persistedResult === 'FAIL' ? 'REJECT' : 'HOLD',
     detailsJson: JSON.stringify({
       serialNo: params.serial.serialNo,
+      serialId: params.stagedTransition?.serialId || params.serial.id,
       stageBit: params.stageDef.sfCode,
       stageIndex: params.stageDef.bitIndex + 1,
       approvalState: params.approvalState,
@@ -262,7 +282,204 @@ export function buildPerSerialQcRecordPayload(params: {
       defectReason: params.defectReason || '',
       salesOrderRef: params.salesOrderRef,
       mrpRef: params.mrpRef,
+      ...(params.stagedTransition
+        ? {
+            pendingResult: params.result,
+            pendingSfCode: params.stagedTransition.pendingSfCode,
+            pendingWarehouse: params.stagedTransition.pendingWarehouse,
+            priorSfCode: params.stagedTransition.priorSfCode,
+            priorWarehouse: params.stagedTransition.priorWarehouse,
+            pendingHydroResult: params.stagedTransition.pendingHydroResult,
+            pendingNdtStatus: params.stagedTransition.pendingNdtStatus,
+            pendingFinalResult: params.stagedTransition.pendingFinalResult,
+            pendingPackingNo: params.stagedTransition.pendingPackingNo,
+            priorHydroResult: params.stagedTransition.priorHydroResult,
+            priorNdtStatus: params.stagedTransition.priorNdtStatus,
+            priorFinalResult: params.stagedTransition.priorFinalResult,
+            priorPackingNo: params.stagedTransition.priorPackingNo,
+            pendingInspectorName: params.inspectorName,
+          }
+        : {}),
     }),
+  };
+}
+
+export interface Sf7ApprovalResolution {
+  qcPatch: {
+    result: 'PASS' | 'FAIL' | 'HOLD';
+    acceptedQty: number;
+    rejectedQty: number;
+    decision: string;
+    subStatus: string;
+    detailsJson: string;
+    remarks: string;
+  };
+  serialPatch: {
+    hydroResult: string;
+    ndtStatus: string;
+    finalResult: string;
+    packingNo: string;
+    inspectorName: string;
+    remark: string;
+  } | null;
+}
+
+const VALID_WAREHOUSE_BUCKETS: ReadonlySet<string> = new Set([
+  'QUARANTINE',
+  'RAW',
+  'WIP',
+  'SUBCONTRACT_VENDOR',
+  'SFG',
+  'FG',
+  'DISPATCHED',
+  'REJECTION',
+]);
+
+function normalizeBucket(raw: unknown, fallback: WarehouseBucket): WarehouseBucket {
+  const s = String(raw || '').trim().toUpperCase();
+  return VALID_WAREHOUSE_BUCKETS.has(s) ? (s as WarehouseBucket) : fallback;
+}
+
+export function resolveSf7QcApprovalUpdate(params: {
+  qc: QcRecord;
+  serial?: ValveSerialRecord | null;
+  actorName: string;
+  timestamp: string;
+  reason?: string;
+}): Sf7ApprovalResolution {
+  let details: Record<string, unknown> = {};
+  try {
+    details = JSON.parse(params.qc.detailsJson || '{}') as Record<string, unknown>;
+  } catch {
+    details = {};
+  }
+  const rawPendingResult = String(details.pendingResult || params.qc.result || 'PASS').trim().toUpperCase();
+  const nextResult: 'PASS' | 'FAIL' | 'HOLD' =
+    rawPendingResult === 'FAIL' ? 'FAIL' : rawPendingResult === 'HOLD' ? 'HOLD' : 'PASS';
+  const qty = Number(params.qc.inspectedQty || 1) || 1;
+  const acceptedQty = nextResult === 'PASS' ? Number(params.qc.acceptedQty || qty) : 0;
+  const rejectedQty = nextResult === 'FAIL' ? qty : 0;
+
+  details.approvalState = 'APPROVED';
+  details.approvedBy = params.actorName;
+  details.approvedAt = params.timestamp;
+  details.rejectedReason = '';
+
+  const nextDetailsJson = JSON.stringify(details);
+  const noteSuffix = `Approved by ${params.actorName}${params.reason ? `: ${params.reason}` : ''}`;
+  const nextRemarks = `${params.qc.remarks ? `${params.qc.remarks} | ` : ''}${noteSuffix}`.slice(0, 400);
+
+  let serialPatch: Sf7ApprovalResolution['serialPatch'] = null;
+  const serial = params.serial;
+  if (serial && (details.pendingSfCode || details.stageBit || details.pendingWarehouse)) {
+    const curSf7 = inferSf7FromSerial(serial);
+    const stageIdxZero = Math.max(0, Math.min(6, (Number(details.stageIndex || 0) || 1) - 1));
+    const stageDef = SF7_STAGE_DEFS[stageIdxZero] || SF7_STAGE_DEFS[1];
+    const curDone = completedStagesFromSfCode(curSf7.sfCode);
+    const fallbackSf =
+      nextResult === 'PASS'
+        ? sfCodeFromCompletedCount(Math.max(curDone, stageDef.bitIndex + 1))
+        : curSf7.sfCode;
+    const nextSfCode = details.pendingSfCode ? normalizeSf7Code(String(details.pendingSfCode)) : fallbackSf;
+    const fallbackWh: WarehouseBucket =
+      nextResult === 'FAIL'
+        ? 'REJECTION'
+        : nextResult === 'PASS'
+          ? stageDef.defaultWarehouseAfter
+          : curSf7.warehouse;
+    const nextWarehouse = normalizeBucket(details.pendingWarehouse, fallbackWh);
+    const mergedRemark = mergeSf7Meta(serial.remark || '', {
+      sfCode: nextSfCode,
+      warehouse: nextWarehouse,
+      salesOrderRef: String(details.salesOrderRef || '') || serial.soNo || curSf7.salesOrderRef,
+      mrpRef: String(details.mrpRef || '') || curSf7.mrpRef,
+    });
+    const nextHydro = details.pendingHydroResult !== undefined ? String(details.pendingHydroResult || '') : serial.hydroResult;
+    const nextNdt = details.pendingNdtStatus !== undefined ? String(details.pendingNdtStatus || '') : serial.ndtStatus;
+    const nextFinal = details.pendingFinalResult !== undefined ? String(details.pendingFinalResult || '') : serial.finalResult;
+    const nextPacking = details.pendingPackingNo !== undefined ? String(details.pendingPackingNo || '') : serial.packingNo;
+    serialPatch = {
+      hydroResult: nextHydro,
+      ndtStatus: nextNdt,
+      finalResult: nextFinal,
+      packingNo: nextPacking,
+      inspectorName: String(details.pendingInspectorName || '') || params.actorName,
+      remark: mergedRemark,
+    };
+  }
+
+  return {
+    qcPatch: {
+      result: nextResult,
+      acceptedQty,
+      rejectedQty,
+      decision: nextResult === 'PASS' ? 'ACCEPT' : nextResult === 'FAIL' ? 'REJECT' : 'HOLD',
+      subStatus: 'APPROVED',
+      detailsJson: nextDetailsJson,
+      remarks: nextRemarks,
+    },
+    serialPatch,
+  };
+}
+
+export function resolveSf7QcRejectionUpdate(params: {
+  qc: QcRecord;
+  serial?: ValveSerialRecord | null;
+  actorName: string;
+  timestamp: string;
+  cleanReason: string;
+}): Sf7ApprovalResolution {
+  let details: Record<string, unknown> = {};
+  try {
+    details = JSON.parse(params.qc.detailsJson || '{}') as Record<string, unknown>;
+  } catch {
+    details = {};
+  }
+  const qty = Number(params.qc.inspectedQty || 1) || 1;
+  details.approvalState = 'REJECTED';
+  details.approvedBy = params.actorName;
+  details.approvedAt = params.timestamp;
+  details.rejectedReason = params.cleanReason;
+
+  let serialPatch: Sf7ApprovalResolution['serialPatch'] = null;
+  const serial = params.serial;
+  if (serial) {
+    const curSf7 = inferSf7FromSerial(serial);
+    const stageIndex = Number(details.stageIndex || 0) || 0;
+    const priorSfCode = details.priorSfCode ? normalizeSf7Code(String(details.priorSfCode)) : curSf7.sfCode;
+    // Failed QC inspection moves serial cleanly to REJECTION rather than advancing to FG.
+    const nextWarehouse: WarehouseBucket = 'REJECTION';
+    const mergedRemark = mergeSf7Meta(serial.remark || '', {
+      sfCode: priorSfCode,
+      warehouse: nextWarehouse,
+      salesOrderRef: String(details.salesOrderRef || '') || serial.soNo || curSf7.salesOrderRef,
+      mrpRef: String(details.mrpRef || '') || curSf7.mrpRef,
+    });
+    const priorHydro = details.priorHydroResult !== undefined ? String(details.priorHydroResult || '') : serial.hydroResult;
+    const priorNdt = details.priorNdtStatus !== undefined ? String(details.priorNdtStatus || '') : serial.ndtStatus;
+    const priorFinal = details.priorFinalResult !== undefined ? String(details.priorFinalResult || '') : serial.finalResult;
+    const priorPacking = details.priorPackingNo !== undefined ? String(details.priorPackingNo || '') : serial.packingNo;
+    serialPatch = {
+      hydroResult: stageIndex === 2 ? 'FAIL' : priorHydro,
+      ndtStatus: priorNdt,
+      finalResult: stageIndex >= 6 ? 'FAIL' : priorFinal,
+      packingNo: stageIndex >= 7 ? priorPacking : priorPacking,
+      inspectorName: params.actorName,
+      remark: mergedRemark,
+    };
+  }
+
+  return {
+    qcPatch: {
+      result: 'FAIL',
+      acceptedQty: 0,
+      rejectedQty: qty,
+      decision: 'REJECT',
+      subStatus: 'REJECTED',
+      detailsJson: JSON.stringify(details),
+      remarks: `Rejected by ${params.actorName}: ${params.cleanReason}`.slice(0, 400),
+    },
+    serialPatch,
   };
 }
 
