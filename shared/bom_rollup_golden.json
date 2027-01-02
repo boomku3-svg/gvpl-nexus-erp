@@ -1,0 +1,332 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "multi_level_gate_valve_scrap_and_routing",
+      "description": "3-level industrial gate valve with nested scrap compounding, mass UOM g->kg conversion, half-up cost rounding, and inside+subcontract routing.",
+      "rootItemName": "6\" 150# GATE VALVE",
+      "rootQty": 3,
+      "maxDepth": 6,
+      "items": [
+        { "id": "fg_gv", "itemCode": "FG-GV-6", "itemName": "6\" 150# GATE VALVE", "itemType": "FINISH_GOODS", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "sfg_body", "itemCode": "SFG-BODY-6", "itemName": "Body Sub-Assembly", "itemType": "SEMI_FINISH", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "sfg_bonnet", "itemCode": "SFG-BON-6", "itemName": "Bonnet Sub-Assembly", "itemType": "SEMI_FINISH", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "rm_body", "itemCode": "RM-WCB-6", "itemName": "WCB Body Casting", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 1240.0, "weightKg": 15.425 },
+        { "id": "rm_seat", "itemCode": "RM-SEAT-6", "itemName": "Seat Ring SS316", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 310.125, "weightKg": 0.45 },
+        { "id": "rm_bonnet", "itemCode": "RM-BON-6", "itemName": "Bonnet Casting", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 760.0, "weightKg": 8.2 },
+        { "id": "rm_stud", "itemCode": "RM-STUD-16", "itemName": "M16 Stud Bolt", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 18.75, "weightKg": 0 }
+      ],
+      "bomDefinitions": [
+        {
+          "id": "bom_fg_gv",
+          "parentItemId": "fg_gv",
+          "parentItemCode": "FG-GV-6",
+          "parentItemName": "6\" 150# GATE VALVE",
+          "drawingNo": "DWG-GV-01",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"SFG-BODY-6\",\"partName\":\"Body Sub-Assembly\",\"componentType\":\"SEMI_FINISH\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"Assembly\",\"childBomId\":\"bom_sfg_body\",\"scrapAllowancePct\":2},{\"partCode\":\"SFG-BON-6\",\"partName\":\"Bonnet Sub-Assembly\",\"componentType\":\"SEMI_FINISH\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"Assembly\",\"childBomId\":\"bom_sfg_bonnet\"}]",
+          "workbenchJson": "{\"multiLevelHeader\":{\"bomNumber\":\"BOM-GV-01\",\"bomType\":\"MAIN_VALVE\",\"leadTimeDays\":10},\"routingSteps\":[{\"seq\":1,\"processNo\":\"OP-10\",\"processName\":\"Hydrostatic Testing\",\"workCenter\":\"Test Bay\",\"executionType\":\"INSIDE\",\"requiresQcInspection\":true,\"leadTimeDays\":1,\"processCost\":95.0}]}"
+        },
+        {
+          "id": "bom_sfg_body",
+          "parentItemId": "sfg_body",
+          "parentItemCode": "SFG-BODY-6",
+          "parentItemName": "Body Sub-Assembly",
+          "drawingNo": "DWG-BD-01",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"RM-WCB-6\",\"partName\":\"WCB Body Casting\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":1240.0,\"stageUsed\":\"Machining\",\"scrapAllowancePct\":5},{\"partCode\":\"RM-SEAT-6\",\"partName\":\"Seat Ring SS316\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":2,\"uom\":\"NOS\",\"unitCost\":310.125,\"stageUsed\":\"Machining\"}]",
+          "workbenchJson": "{\"multiLevelHeader\":{\"bomNumber\":\"BOM-BD-01\",\"bomType\":\"SUB_ASSEMBLY\",\"leadTimeDays\":5},\"routingSteps\":[{\"seq\":1,\"processNo\":\"OP-01\",\"processName\":\"CNC Boring\",\"workCenter\":\"CNC Shop\",\"executionType\":\"INSIDE\",\"requiresQcInspection\":false,\"leadTimeDays\":2,\"processCost\":150.25},{\"seq\":2,\"processNo\":\"OP-02\",\"processName\":\"Heat Treatment\",\"workCenter\":\"Vendor HT\",\"executionType\":\"SUBCONTRACT\",\"requiresQcInspection\":true,\"leadTimeDays\":3,\"processCost\":85.5}]}"
+        },
+        {
+          "id": "bom_sfg_bonnet",
+          "parentItemId": "sfg_bonnet",
+          "parentItemCode": "SFG-BON-6",
+          "parentItemName": "Bonnet Sub-Assembly",
+          "drawingNo": "DWG-BN-01",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"RM-BON-6\",\"partName\":\"Bonnet Casting\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":760.0,\"stageUsed\":\"Machining\"},{\"partCode\":\"RM-STUD-16\",\"partName\":\"M16 Stud Bolt\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":8,\"uom\":\"NOS\",\"unitCost\":18.75,\"stageUsed\":\"Assembly\",\"unitWeightKg\":125,\"weightUom\":\"G\"}]",
+          "workbenchJson": "{\"multiLevelHeader\":{\"bomNumber\":\"BOM-BN-01\",\"bomType\":\"SUB_ASSEMBLY\",\"leadTimeDays\":4},\"routingSteps\":[]}"
+        }
+      ],
+      "expected": {
+        "hasCycle": false,
+        "cyclePaths": [],
+        "isDepthTruncated": false,
+        "materialCost": 8612.09,
+        "insideProcessCost": 744.77,
+        "subcontractProcessCost": 261.63,
+        "totalProcessCost": 1006.4,
+        "totalCost": 9618.48,
+        "unitCost": 3206.16,
+        "netWeightKg": 76.575,
+        "grossWeightKg": 79.915,
+        "unitNetWeightKg": 25.525,
+        "unitGrossWeightKg": 26.638,
+        "flattenedCount": 4,
+        "routingGroupCount": 2
+      }
+    },
+    {
+      "id": "diamond_shared_fastener_no_false_cycle",
+      "description": "Shared hardware component used under two parallel sub-assemblies must expand both branches without false cycle flags.",
+      "rootItemName": "8\" BALL VALVE",
+      "rootQty": 2,
+      "maxDepth": 6,
+      "items": [
+        { "id": "fg_bv", "itemCode": "FG-BV-8", "itemName": "8\" BALL VALVE", "itemType": "FINISH_GOODS", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "sfg_lf", "itemCode": "SFG-LF", "itemName": "Left Flange Assy", "itemType": "SEMI_FINISH", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "sfg_rf", "itemCode": "SFG-RF", "itemName": "Right Flange Assy", "itemType": "SEMI_FINISH", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "rm_nut", "itemCode": "RM-NUT-12", "itemName": "M12 Hex Nut", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 10.0, "weightKg": 0.025 }
+      ],
+      "bomDefinitions": [
+        {
+          "id": "bom_bv",
+          "parentItemId": "fg_bv",
+          "parentItemCode": "FG-BV-8",
+          "parentItemName": "8\" BALL VALVE",
+          "drawingNo": "DWG-BV-08",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"SFG-LF\",\"partName\":\"Left Flange Assy\",\"componentType\":\"SEMI_FINISH\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"Assembly\",\"childBomId\":\"bom_lf\"},{\"partCode\":\"SFG-RF\",\"partName\":\"Right Flange Assy\",\"componentType\":\"SEMI_FINISH\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"Assembly\",\"childBomId\":\"bom_rf\"}]",
+          "workbenchJson": ""
+        },
+        {
+          "id": "bom_lf",
+          "parentItemId": "sfg_lf",
+          "parentItemCode": "SFG-LF",
+          "parentItemName": "Left Flange Assy",
+          "drawingNo": "DWG-LF-08",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"RM-NUT-12\",\"partName\":\"M12 Hex Nut\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":4,\"uom\":\"NOS\",\"unitCost\":10,\"stageUsed\":\"Assembly\"}]",
+          "workbenchJson": ""
+        },
+        {
+          "id": "bom_rf",
+          "parentItemId": "sfg_rf",
+          "parentItemCode": "SFG-RF",
+          "parentItemName": "Right Flange Assy",
+          "drawingNo": "DWG-RF-08",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"RM-NUT-12\",\"partName\":\"M12 Hex Nut\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":6,\"uom\":\"NOS\",\"unitCost\":10,\"stageUsed\":\"Assembly\"}]",
+          "workbenchJson": ""
+        }
+      ],
+      "expected": {
+        "hasCycle": false,
+        "cyclePaths": [],
+        "isDepthTruncated": false,
+        "materialCost": 200.0,
+        "insideProcessCost": 0.0,
+        "subcontractProcessCost": 0.0,
+        "totalProcessCost": 0.0,
+        "totalCost": 200.0,
+        "unitCost": 100.0,
+        "netWeightKg": 0.5,
+        "grossWeightKg": 0.5,
+        "unitNetWeightKg": 0.25,
+        "unitGrossWeightKg": 0.25,
+        "flattenedCount": 1,
+        "routingGroupCount": 0,
+        "flattenedAssertions": [
+          { "itemName": "M12 Hex Nut", "occurrenceCount": 2, "totalNetQty": 20.0, "totalEffectiveQty": 20.0, "totalMaterialCost": 200.0 }
+        ]
+      }
+    },
+    {
+      "id": "cycle_loop_a_to_b_to_a",
+      "description": "True cyclic BOM A -> B -> A must stop recursion cleanly, record exact cyclePath, and preserve valid sibling rollups.",
+      "rootItemName": "Valve A",
+      "rootQty": 1,
+      "maxDepth": 6,
+      "items": [
+        { "id": "va", "itemCode": "VA", "itemName": "Valve A", "itemType": "FINISH_GOODS", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "sb", "itemCode": "SB", "itemName": "Sub-Assembly B", "itemType": "SEMI_FINISH", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "gk", "itemCode": "GK", "itemName": "Gasket", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 50.0, "weightKg": 0.25 }
+      ],
+      "bomDefinitions": [
+        {
+          "id": "bom_va",
+          "parentItemId": "va",
+          "parentItemCode": "VA",
+          "parentItemName": "Valve A",
+          "drawingNo": "DWG-VA",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"SB\",\"partName\":\"Sub-Assembly B\",\"componentType\":\"SEMI_FINISH\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"Assembly\",\"childBomId\":\"bom_sb\"},{\"partCode\":\"GK\",\"partName\":\"Gasket\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":50,\"stageUsed\":\"Assembly\"}]",
+          "workbenchJson": ""
+        },
+        {
+          "id": "bom_sb",
+          "parentItemId": "sb",
+          "parentItemCode": "SB",
+          "parentItemName": "Sub-Assembly B",
+          "drawingNo": "DWG-SB",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"VA\",\"partName\":\"Valve A\",\"componentType\":\"FINISH_GOODS\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"Assembly\",\"childBomId\":\"bom_va\"}]",
+          "workbenchJson": ""
+        }
+      ],
+      "expected": {
+        "hasCycle": true,
+        "cyclePaths": [["Valve A", "Sub-Assembly B", "Valve A"]],
+        "isDepthTruncated": false,
+        "materialCost": 50.0,
+        "insideProcessCost": 0.0,
+        "subcontractProcessCost": 0.0,
+        "totalProcessCost": 0.0,
+        "totalCost": 50.0,
+        "unitCost": 50.0,
+        "netWeightKg": 0.25,
+        "grossWeightKg": 0.25,
+        "unitNetWeightKg": 0.25,
+        "unitGrossWeightKg": 0.25,
+        "flattenedCount": 1,
+        "routingGroupCount": 0
+      }
+    },
+    {
+      "id": "depth_cap_truncation",
+      "description": "Depth cap = 3 stops recursion at L3, marks isDepthTruncated=true, and uses L3 Item Master fallback.",
+      "rootItemName": "Node L0",
+      "rootQty": 1,
+      "maxDepth": 3,
+      "items": [
+        { "id": "l0", "itemCode": "L0", "itemName": "Node L0", "itemType": "FINISH_GOODS", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "l1", "itemCode": "L1", "itemName": "Node L1", "itemType": "SEMI_FINISH", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "l2", "itemCode": "L2", "itemName": "Node L2", "itemType": "SEMI_FINISH", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "l3", "itemCode": "L3", "itemName": "Node L3", "itemType": "SEMI_FINISH", "uom": "NOS", "price": 400.0, "weightKg": 2.5 },
+        { "id": "l4", "itemCode": "L4", "itemName": "Node L4", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 999.0, "weightKg": 9.0 }
+      ],
+      "bomDefinitions": [
+        {
+          "id": "b_l0", "parentItemId": "l0", "parentItemCode": "L0", "parentItemName": "Node L0", "drawingNo": "D0", "drawingRev": "R0", "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"L1\",\"partName\":\"Node L1\",\"componentType\":\"SEMI_FINISH\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"S\",\"childBomId\":\"b_l1\"}]", "workbenchJson": ""
+        },
+        {
+          "id": "b_l1", "parentItemId": "l1", "parentItemCode": "L1", "parentItemName": "Node L1", "drawingNo": "D1", "drawingRev": "R0", "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"L2\",\"partName\":\"Node L2\",\"componentType\":\"SEMI_FINISH\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"S\",\"childBomId\":\"b_l2\"}]", "workbenchJson": ""
+        },
+        {
+          "id": "b_l2", "parentItemId": "l2", "parentItemCode": "L2", "parentItemName": "Node L2", "drawingNo": "D2", "drawingRev": "R0", "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"L3\",\"partName\":\"Node L3\",\"componentType\":\"SEMI_FINISH\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"S\",\"childBomId\":\"b_l3\"}]", "workbenchJson": ""
+        },
+        {
+          "id": "b_l3", "parentItemId": "l3", "parentItemCode": "L3", "parentItemName": "Node L3", "drawingNo": "D3", "drawingRev": "R0", "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"L4\",\"partName\":\"Node L4\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":999,\"stageUsed\":\"S\"}]", "workbenchJson": ""
+        }
+      ],
+      "expected": {
+        "hasCycle": false,
+        "cyclePaths": [],
+        "isDepthTruncated": true,
+        "materialCost": 400.0,
+        "insideProcessCost": 0.0,
+        "subcontractProcessCost": 0.0,
+        "totalProcessCost": 0.0,
+        "totalCost": 400.0,
+        "unitCost": 400.0,
+        "netWeightKg": 2.5,
+        "grossWeightKg": 2.5,
+        "unitNetWeightKg": 2.5,
+        "unitGrossWeightKg": 2.5,
+        "flattenedCount": 1,
+        "routingGroupCount": 0,
+        "requiredWarningCodes": ["DEPTH_CAP_REACHED"]
+      }
+    },
+    {
+      "id": "mass_uom_conversions_and_missing_warnings",
+      "description": "Validates G, LB, MT, and KG weight conversions and missing cost/weight diagnostics.",
+      "rootItemName": "Assy UOM",
+      "rootQty": 1,
+      "maxDepth": 6,
+      "items": [
+        { "id": "fg_u", "itemCode": "FG-U", "itemName": "Assy UOM", "itemType": "FINISH_GOODS", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "p_g", "itemCode": "PG", "itemName": "Part G", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 10.0, "weightKg": 0 },
+        { "id": "p_lb", "itemCode": "PLB", "itemName": "Part LB", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 20.0, "weightKg": 0 },
+        { "id": "p_mt", "itemCode": "PMT", "itemName": "Part MT", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 100.0, "weightKg": 0 },
+        { "id": "p_zero", "itemCode": "P0", "itemName": "Part Zero", "itemType": "CONSUMABLE", "uom": "NOS", "price": 0, "weightKg": 0 }
+      ],
+      "bomDefinitions": [
+        {
+          "id": "bom_u",
+          "parentItemId": "fg_u",
+          "parentItemCode": "FG-U",
+          "parentItemName": "Assy UOM",
+          "drawingNo": "DWG-U",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"PG\",\"partName\":\"Part G\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":10,\"stageUsed\":\"S\",\"unitWeightKg\":250,\"weightUom\":\"G\"},{\"partCode\":\"PLB\",\"partName\":\"Part LB\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":2,\"uom\":\"NOS\",\"unitCost\":20,\"stageUsed\":\"S\",\"unitWeightKg\":1,\"weightUom\":\"LB\"},{\"partCode\":\"PMT\",\"partName\":\"Part MT\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":100,\"stageUsed\":\"S\",\"unitWeightKg\":0.002,\"weightUom\":\"MT\"},{\"partCode\":\"P0\",\"partName\":\"Part Zero\",\"componentType\":\"CONSUMABLE\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0,\"stageUsed\":\"S\"}]",
+          "workbenchJson": ""
+        }
+      ],
+      "expected": {
+        "hasCycle": false,
+        "cyclePaths": [],
+        "isDepthTruncated": false,
+        "materialCost": 150.0,
+        "insideProcessCost": 0.0,
+        "subcontractProcessCost": 0.0,
+        "totalProcessCost": 0.0,
+        "totalCost": 150.0,
+        "unitCost": 150.0,
+        "netWeightKg": 3.157,
+        "grossWeightKg": 3.157,
+        "unitNetWeightKg": 3.157,
+        "unitGrossWeightKg": 3.157,
+        "flattenedCount": 4,
+        "routingGroupCount": 0,
+        "requiredWarningCodes": ["MISSING_COST", "MISSING_WEIGHT"]
+      }
+    },
+    {
+      "id": "half_up_decimal_boundary_precision",
+      "description": "Tests exact decimal arithmetic (0.1 + 0.2) and HALF_UP boundary rounding across cost and weight.",
+      "rootItemName": "Precision Valve",
+      "rootQty": 1,
+      "maxDepth": 6,
+      "items": [
+        { "id": "fg_p", "itemCode": "FG-P", "itemName": "Precision Valve", "itemType": "FINISH_GOODS", "uom": "NOS", "price": 0, "weightKg": 0 },
+        { "id": "p_shim", "itemCode": "SHIM", "itemName": "Shim", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 0.005, "weightKg": 0.3335 },
+        { "id": "p_wash", "itemCode": "WASH", "itemName": "Washer", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 0.1, "weightKg": 0.1 },
+        { "id": "p_pin", "itemCode": "PIN", "itemName": "Pin", "itemType": "RAW_MATERIAL", "uom": "NOS", "price": 0.2, "weightKg": 0.2 }
+      ],
+      "bomDefinitions": [
+        {
+          "id": "bom_p",
+          "parentItemId": "fg_p",
+          "parentItemCode": "FG-P",
+          "parentItemName": "Precision Valve",
+          "drawingNo": "DWG-P",
+          "drawingRev": "R0",
+          "status": "ACTIVE",
+          "bomLinesJson": "[{\"partCode\":\"SHIM\",\"partName\":\"Shim\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":3,\"uom\":\"NOS\",\"unitCost\":0.005,\"stageUsed\":\"S\",\"unitWeightKg\":0.3335},{\"partCode\":\"WASH\",\"partName\":\"Washer\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0.1,\"stageUsed\":\"S\",\"unitWeightKg\":0.1},{\"partCode\":\"PIN\",\"partName\":\"Pin\",\"componentType\":\"RAW_MATERIAL\",\"qtyPerValve\":1,\"uom\":\"NOS\",\"unitCost\":0.2,\"stageUsed\":\"S\",\"unitWeightKg\":0.2}]",
+          "workbenchJson": ""
+        }
+      ],
+      "expected": {
+        "hasCycle": false,
+        "cyclePaths": [],
+        "isDepthTruncated": false,
+        "materialCost": 0.32,
+        "insideProcessCost": 0.0,
+        "subcontractProcessCost": 0.0,
+        "totalProcessCost": 0.0,
+        "totalCost": 0.32,
+        "unitCost": 0.32,
+        "netWeightKg": 1.301,
+        "grossWeightKg": 1.301,
+        "unitNetWeightKg": 1.301,
+        "unitGrossWeightKg": 1.301,
+        "flattenedCount": 3,
+        "routingGroupCount": 0
+      }
+    }
+  ]
+}

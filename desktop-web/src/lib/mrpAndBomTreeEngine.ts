@@ -7,40 +7,37 @@ import type {
 } from '../types/erp';
 import { parsePurchaseLineItems } from '../data/purchaseCatalog';
 import { parseSalesLines } from './salesHelpers';
-import { parseItemWorkbench } from './itemWorkbench';
-import { parseBomLines, type BomLine } from './phase3Engines';
+import {
+  evaluateMultiLevelBomRollup,
+  extractEngineeringBoms,
+  extractRoutingStepsFromBom,
+  findBomForTarget,
+  isMrpRunBomDoc,
+  parseMultiLevelHeaderMeta,
+  type BomRollupNode,
+  type MultiLevelBomHeaderMeta,
+  type MultiLevelBomStep,
+} from './bomRollupEngine';
 import {
   computeSevenWarehouseLedger,
-  parseItemPolicyMeta,
   parsePurchaseGovernanceMeta,
   parseSalesGovernanceMeta,
   type ApprovalState,
 } from './enterpriseUpgradeEngine';
 
+export {
+  extractEngineeringBoms,
+  extractRoutingStepsFromBom,
+  findBomForTarget,
+  isMrpRunBomDoc,
+  parseMultiLevelHeaderMeta,
+  type MultiLevelBomHeaderMeta,
+  type MultiLevelBomStep,
+};
+
 // ---------------------------------------------------------------------------
 // 1. MULTI-LEVEL SUB-ASSEMBLY BOM TREE & PROCESS ROUTING ENGINE
 // ---------------------------------------------------------------------------
-
-export interface MultiLevelBomHeaderMeta {
-  bomNumber: string;
-  bomType: 'MAIN_VALVE' | 'SUB_ASSEMBLY' | 'MACHINING';
-  effectiveFromDate: string;
-  effectiveToDate: string;
-  gadRef: string;
-  qapRef: string;
-  leadTimeDays: number;
-}
-
-export interface MultiLevelBomStep {
-  seq: number;
-  processNo: string;
-  processName: string;
-  workCenter: string;
-  executionType: 'INSIDE' | 'SUBCONTRACT';
-  requiresQcInspection: boolean;
-  leadTimeDays: number;
-  processCost: number;
-}
 
 export interface BomTreeNode {
   nodeId: string;
@@ -62,105 +59,26 @@ export interface BomTreeNode {
   children: BomTreeNode[];
 }
 
-export function isMrpRunBomDoc(bom: Pick<BomDefinitionRecord, 'drawingRev'>): boolean {
-  return String(bom.drawingRev || '').trim().toUpperCase() === 'MRP_RUN';
-}
-
-export function extractEngineeringBoms(boms: BomDefinitionRecord[]): BomDefinitionRecord[] {
-  return boms.filter((b) => !isMrpRunBomDoc(b));
-}
-
-export function parseMultiLevelHeaderMeta(bom: BomDefinitionRecord | null): MultiLevelBomHeaderMeta {
-  const defaults: MultiLevelBomHeaderMeta = {
-    bomNumber: bom ? `BOM-${bom.drawingNo || bom.parentItemCode || '001'}` : 'BOM-NEW',
-    bomType: 'MAIN_VALVE',
-    effectiveFromDate: bom?.revisionDate || '',
-    effectiveToDate: '',
-    gadRef: bom?.drawingNo || '',
-    qapRef: '',
-    leadTimeDays: 7,
+function toLegacyBomTreeNode(n: BomRollupNode): BomTreeNode {
+  return {
+    nodeId: n.nodeId,
+    level: n.level,
+    itemName: n.itemName,
+    partCode: n.partCode,
+    componentType: n.componentType,
+    procurementType: n.procurementType,
+    qtyPerParent: n.effectiveQtyPerParent,
+    cumulativeQty: n.cumulativeEffectiveQty,
+    uom: n.uom,
+    unitCost: n.unitCost,
+    stageUsed: n.stageUsed,
+    executionType: n.executionType,
+    childBomId: n.childBomId,
+    childBomNo: n.childBomNo,
+    leadTimeDays: n.leadTimeDays,
+    isCycle: n.isCycle,
+    children: n.children.map(toLegacyBomTreeNode),
   };
-  if (!bom?.workbenchJson) return defaults;
-  try {
-    const parsed = JSON.parse(bom.workbenchJson) as Record<string, unknown>;
-    const hdr = (parsed.multiLevelHeader || {}) as Record<string, unknown>;
-    return {
-      bomNumber: String(hdr.bomNumber || defaults.bomNumber),
-      bomType: (hdr.bomType as MultiLevelBomHeaderMeta['bomType']) || 'MAIN_VALVE',
-      effectiveFromDate: String(hdr.effectiveFromDate || defaults.effectiveFromDate),
-      effectiveToDate: String(hdr.effectiveToDate || ''),
-      gadRef: String(hdr.gadRef || defaults.gadRef),
-      qapRef: String(hdr.qapRef || ''),
-      leadTimeDays: Math.max(1, Number(hdr.leadTimeDays ?? 7) || 7),
-    };
-  } catch {
-    return defaults;
-  }
-}
-
-export function extractRoutingStepsFromBom(bom: BomDefinitionRecord | null, item: ItemRecord | null): MultiLevelBomStep[] {
-  if (!bom?.workbenchJson) return [];
-  try {
-    const wb = parseItemWorkbench(bom.workbenchJson, item, bom);
-    const raw = JSON.parse(bom.workbenchJson) as Record<string, unknown>;
-    const rawSteps = Array.isArray(raw.routingSteps) ? (raw.routingSteps as Array<Record<string, unknown>>) : [];
-    if (rawSteps.length > 0) {
-      return rawSteps.map((s, idx) => ({
-        seq: Number(s.seq || idx + 1),
-        processNo: String(s.processNo || `OP-${String(idx + 1).padStart(2, '0')}`),
-        processName: String(s.processName || ''),
-        workCenter: String(s.workCenter || 'Machine Shop'),
-        executionType: s.executionType === 'SUBCONTRACT' ? 'SUBCONTRACT' : 'INSIDE',
-        requiresQcInspection: Boolean(s.requiresQcInspection),
-        leadTimeDays: Math.max(1, Number(s.leadTimeDays || 1)),
-        processCost: Math.max(0, Number(s.processCost || 0)),
-      }));
-    }
-    return wb.processes.map((p, idx) => {
-      const det = wb.processDetails.find((d) => d.processName === p.processName);
-      const isSub = /forging|heat|electropolish|phosphating|radiography|shot/i.test(p.processName);
-      return {
-        seq: p.seq || idx + 1,
-        processNo: p.processNo || `OP-${String(idx + 1).padStart(2, '0')}`,
-        processName: p.processName,
-        workCenter: isSub ? 'Approved Subcontractor' : 'In-House Machine Shop',
-        executionType: isSub ? 'SUBCONTRACT' : 'INSIDE',
-        requiresQcInspection: /inspection|testing|mpi|ut|dp|pmi|radiography/i.test(p.processName),
-        leadTimeDays: 2,
-        processCost: Number(det?.processCost || 0),
-      };
-    });
-  } catch {
-    return [];
-  }
-}
-
-export function findBomForTarget(
-  targetName: string,
-  targetCode: string,
-  items: ItemRecord[],
-  boms: BomDefinitionRecord[],
-  preferredChildBomId = ''
-): BomDefinitionRecord | null {
-  const engBoms = extractEngineeringBoms(boms).filter((b) => b.status !== 'OBSOLETE');
-  if (preferredChildBomId) {
-    const exact = engBoms.find((b) => b.id === preferredChildBomId);
-    if (exact) return exact;
-  }
-  const nLow = targetName.trim().toLowerCase();
-  const cLow = targetCode.trim().toLowerCase();
-  const matchedItem = items.find(
-    (i) => i.itemName.trim().toLowerCase() === nLow || (cLow && i.itemCode.trim().toLowerCase() === cLow)
-  );
-  if (matchedItem) {
-    const byId = engBoms.find((b) => b.parentItemId === matchedItem.id);
-    if (byId) return byId;
-  }
-  return (
-    engBoms.find((b) => b.parentItemName.trim().toLowerCase() === nLow) ||
-    (cLow ? engBoms.find((b) => b.parentItemCode.trim().toLowerCase() === cLow) : null) ||
-    null
-  );
 }
 
 export function buildMultiLevelBomTree(params: {
@@ -169,80 +87,13 @@ export function buildMultiLevelBomTree(params: {
   items: ItemRecord[];
   bomDefinitions: BomDefinitionRecord[];
 }): BomTreeNode {
-  const rootQty = Math.max(1, Number(params.rootQty || 1));
-  const engBoms = extractEngineeringBoms(params.bomDefinitions);
-  const visited = new Set<string>();
-
-  const buildNode = (
-    name: string,
-    code: string,
-    level: number,
-    qtyPerParent: number,
-    cumQty: number,
-    stageUsed: string,
-    preferredBomId: string,
-    ancestorPath: Set<string>
-  ): BomTreeNode => {
-    const normKey = name.trim().toLowerCase();
-    const item = params.items.find(
-      (i) => i.itemName.trim().toLowerCase() === normKey || (code && i.itemCode.trim().toLowerCase() === code.trim().toLowerCase())
-    );
-    const policy = item ? parseItemPolicyMeta(item) : null;
-    const bom = findBomForTarget(name, code, params.items, engBoms, preferredBomId);
-    const hdr = parseMultiLevelHeaderMeta(bom);
-    const steps = extractRoutingStepsFromBom(bom, item || null);
-    const hasSub = steps.some((s) => s.executionType === 'SUBCONTRACT');
-    const isCycle = ancestorPath.has(normKey);
-    const nextPath = new Set(ancestorPath);
-    nextPath.add(normKey);
-
-    let children: BomTreeNode[] = [];
-    if (bom && !isCycle && level < 6) {
-      const lines = parseBomLines(bom.bomLinesJson);
-      let rawExtended: Array<Record<string, unknown>> = [];
-      try {
-        const parsed = JSON.parse(bom.bomLinesJson || '[]');
-        if (Array.isArray(parsed)) rawExtended = parsed;
-      } catch {
-        // ignore
-      }
-      children = lines.map((ln: BomLine, idx: number) => {
-        const ext = rawExtended[idx] || {};
-        const childBomId = String(ext.childBomId || '');
-        const cCum = cumQty * ln.qtyPerValve;
-        return buildNode(ln.partName, ln.partCode, level + 1, ln.qtyPerValve, cCum, ln.stageUsed, childBomId, nextPath);
-      });
-    } else if (item && item.bomSummary && !isCycle && level < 6 && !visited.has(`${level}:${normKey}`)) {
-      visited.add(`${level}:${normKey}`);
-    }
-
-    const procurementType =
-      children.length > 0 ? 'MANUFACTURE' : policy?.procurementType || (item?.itemType === 'RAW_MATERIAL' ? 'PURCHASE' : 'MANUFACTURE');
-    const execType: BomTreeNode['executionType'] =
-      procurementType === 'PURCHASE' ? 'PURCHASE' : hasSub ? 'SUBCONTRACT' : 'INSIDE';
-
-    return {
-      nodeId: `${level}_${normKey}_${preferredBomId || hdr.bomNumber || stageUsed}`,
-      level,
-      itemName: item?.itemName || name,
-      partCode: item?.itemCode || code || '-',
-      componentType: item?.itemType || (level === 0 ? 'FINISH_GOODS' : 'RAW_MATERIAL'),
-      procurementType,
-      qtyPerParent,
-      cumulativeQty: cumQty,
-      uom: item?.uom || 'NOS',
-      unitCost: Number(item?.price || 0),
-      stageUsed,
-      executionType: execType,
-      childBomId: bom?.id || '',
-      childBomNo: bom ? hdr.bomNumber : '',
-      leadTimeDays: policy?.leadTimeDays || hdr.leadTimeDays || 7,
-      isCycle,
-      children,
-    };
-  };
-
-  return buildNode(params.rootItemName, '', 0, 1, rootQty, 'Final Assembly', '', new Set());
+  const report = evaluateMultiLevelBomRollup({
+    rootItemName: params.rootItemName,
+    rootQty: Math.max(1, Number(params.rootQty || 1)),
+    items: params.items,
+    bomDefinitions: params.bomDefinitions,
+  });
+  return toLegacyBomTreeNode(report.root);
 }
 
 // ---------------------------------------------------------------------------

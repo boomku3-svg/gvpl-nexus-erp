@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.BomDefinitionRecord
+import com.example.data.BomRollupEngine
 import com.example.data.ItemRecord
 import com.example.data.ItemValidation
 import com.example.data.MrpAndBomTreeEngine
@@ -140,6 +141,14 @@ fun ValveBomSectionContent(
 
         filtered.forEach { bom ->
             val lines = remember(bom.bomLinesJson) { Phase3Engines.parseBomLines(bom.bomLinesJson) }
+            val rollup = remember(bom, items, boms) {
+                BomRollupEngine.evaluateMultiLevelBomRollup(
+                    rootItemName = bom.parentItemName,
+                    rootQty = 1.0,
+                    items = items,
+                    bomDefinitions = boms
+                )
+            }
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -155,16 +164,24 @@ fun ValveBomSectionContent(
                                 )
                             }
                         }
-                        Surface(
-                            color = if (bom.status == "ACTIVE") extras.successBg else extras.warningBg,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(bom.status, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (rollup.hasCycle) {
+                                Surface(color = extras.dangerBg, shape = RoundedCornerShape(6.dp)) {
+                                    Text("CYCLE", modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), color = extras.dangerInk, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Surface(
+                                color = if (bom.status == "ACTIVE") extras.successBg else extras.warningBg,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(bom.status, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
+                    val displayRollupCost = if (rollup.totalCost > 0.0) rollup.totalCost else bom.totalEstCost
                     Text(
-                        "${lines.size} Component(s) | Est. Unit Cost: INR ${String.format(Locale.US, "%,.2f", bom.totalEstCost)}",
+                        "${lines.size} Component(s) | Roll-Up: INR ${String.format(Locale.US, "%,.2f", displayRollupCost)} | Wt: ${String.format(Locale.US, "%.3f", rollup.netWeightKg)} kg",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary
@@ -172,7 +189,7 @@ fun ValveBomSectionContent(
 
                     lines.take(4).forEach { ln ->
                         Text(
-                            "- ${ln.partName} (${ln.materialGrade.ifBlank { ln.componentType }}): ${ln.qtyPerValve} ${ln.uom} @ INR ${String.format(Locale.US, "%.2f", ln.unitCost)} [${ln.stageUsed}]",
+                            "- ${ln.partName} (${ln.materialGrade.ifBlank { ln.componentType }}): ${ln.qtyPerValve} ${ln.uom} @ INR ${String.format(Locale.US, "%.2f", ln.unitCost)}${if (ln.scrapAllowancePct > 0.0) " (+${ln.scrapAllowancePct}% scrap)" else ""}",
                             style = MaterialTheme.typography.bodySmall,
                             color = extras.textMeta
                         )
@@ -360,6 +377,8 @@ private fun BomEditorDialog(
     var newGrade by remember { mutableStateOf("") }
     var newQty by remember { mutableStateOf("1") }
     var newCost by remember { mutableStateOf("") }
+    var newScrapPct by remember { mutableStateOf("0") }
+    var newUnitWeight by remember { mutableStateOf("") }
     var newStage by remember { mutableStateOf("Assembly") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -426,7 +445,11 @@ private fun BomEditorDialog(
                 }
                 lines.forEachIndexed { idx, ln ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("${idx + 1}. ${ln.partName} (${ln.qtyPerValve} ${ln.uom} @ INR ${ln.unitCost})", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Text(
+                            "${idx + 1}. ${ln.partName} (${ln.qtyPerValve} ${ln.uom} @ INR ${ln.unitCost}${if (ln.scrapAllowancePct > 0.0) ", +${ln.scrapAllowancePct}% scrap" else ""}${if (ln.unitWeightKg > 0.0) ", ${String.format(Locale.US, "%.3f", ln.unitWeightKg)} kg" else ""})",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
                         IconButton(onClick = { lines.removeAt(idx); errorMsg = null }) {
                             Icon(Icons.Default.Delete, contentDescription = "Remove Line ${ln.partName}", tint = t.dangerInk, modifier = Modifier.size(18.dp))
                         }
@@ -444,9 +467,11 @@ private fun BomEditorDialog(
                                     newPartName = itm.itemName
                                     newGrade = itm.materialGrade
                                     newCost = if (itm.price > 0.0) itm.price.toString() else ""
+                                    newUnitWeight = if (itm.weightKg > 0.0) itm.weightKg.toString() else ""
                                     errorMsg = null
                                 },
-                                label = { Text(itm.itemName, maxLines = 1) }
+                                label = { Text(itm.itemName, maxLines = 1) },
+                                modifier = Modifier.heightIn(min = 48.dp)
                             )
                         }
                     }
@@ -456,6 +481,10 @@ private fun BomEditorDialog(
                     OutlinedTextField(value = newGrade, onValueChange = { newGrade = it }, label = { Text("Grade") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = newQty, onValueChange = { newQty = it; errorMsg = null }, label = { Text("Qty") }, singleLine = true, modifier = Modifier.weight(0.6f))
                     OutlinedTextField(value = newCost, onValueChange = { newCost = it; errorMsg = null }, label = { Text("Rate") }, singleLine = true, modifier = Modifier.weight(0.8f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = newScrapPct, onValueChange = { newScrapPct = it; errorMsg = null }, label = { Text("Scrap %") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = newUnitWeight, onValueChange = { newUnitWeight = it; errorMsg = null }, label = { Text("Unit Wt (kg)") }, singleLine = true, modifier = Modifier.weight(1f))
                 }
                 val childCandidates = remember(existingBoms, initial) {
                     existingBoms.filter { it.id != initial?.id && it.status != "OBSOLETE" }
@@ -475,11 +504,15 @@ private fun BomEditorDialog(
                         val part = newPartName.trim()
                         val qty = newQty.trim().toDoubleOrNull()
                         val rate = newCost.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull() ?: 0.0
+                        val scrap = newScrapPct.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull() ?: 0.0
+                        val unitWt = newUnitWeight.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull() ?: 0.0
                         when {
                             part.isBlank() -> errorMsg = "Enter a Part Name before adding."
                             lines.any { it.partName.equals(part, true) } -> errorMsg = "\"$part\" is already added to this BOM."
                             qty == null || !qty.isFinite() || qty <= 0.0 -> errorMsg = "Qty per Valve must be a positive number."
                             !rate.isFinite() || rate < 0.0 -> errorMsg = "Rate cannot be negative."
+                            !scrap.isFinite() || scrap < 0.0 || scrap > 100.0 -> errorMsg = "Scrap Allowance (%) must be between 0 and 100."
+                            !unitWt.isFinite() || unitWt < 0.0 -> errorMsg = "Unit Weight (kg) cannot be negative."
                             else -> {
                                 val matched = items.firstOrNull { it.itemName.equals(part, true) }
                                 lines.add(
@@ -492,7 +525,11 @@ private fun BomEditorDialog(
                                         uom = matched?.uom?.ifBlank { "NOS" } ?: "NOS",
                                         unitCost = rate,
                                         stageUsed = newStage,
-                                        childBomId = newChildBomId
+                                        remark = "",
+                                        childBomId = newChildBomId,
+                                        scrapAllowancePct = scrap,
+                                        unitWeightKg = unitWt,
+                                        weightUom = "KG"
                                     )
                                 )
                                 newPartName = ""
@@ -500,6 +537,8 @@ private fun BomEditorDialog(
                                 newGrade = ""
                                 newQty = "1"
                                 newCost = ""
+                                newScrapPct = "0"
+                                newUnitWeight = ""
                                 errorMsg = null
                             }
                         }

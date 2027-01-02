@@ -427,6 +427,14 @@ export function validateValveBom(params: {
     if (!Number.isFinite(ln.unitCost) || ln.unitCost < 0) {
       hardErrors.push(`Line "${ln.partName || `#${idx + 1}`}": Unit Cost cannot be negative.`);
     }
+    const scrap = ln.scrapAllowancePct ?? 0;
+    if (!Number.isFinite(scrap) || scrap < 0 || scrap > 100) {
+      hardErrors.push(`Line "${ln.partName || `#${idx + 1}`}": Scrap Allowance (%) must be between 0 and 100.`);
+    }
+    const wt = ln.unitWeightKg ?? 0;
+    if (!Number.isFinite(wt) || wt < 0) {
+      hardErrors.push(`Line "${ln.partName || `#${idx + 1}`}": Unit Weight cannot be negative.`);
+    }
   });
 
   if (!cleanCode) softWarnings.push('Valve Item Code is blank.');
@@ -435,10 +443,12 @@ export function validateValveBom(params: {
   if (cleanStatus === 'DRAFT') softWarnings.push('BOM is marked DRAFT — verify before releasing to production.');
   if (cleanStatus === 'OBSOLETE') softWarnings.push('BOM is OBSOLETE — Store RM auto-issue will be blocked.');
 
-  const totalEstCost = lines.reduce(
-    (sum, l) => sum + Math.max(0, Number(l.qtyPerValve) || 0) * Math.max(0, Number(l.unitCost) || 0),
-    0
-  );
+  const totalEstCost = lines.reduce((sum, l) => {
+    const q = Math.max(0, Number(l.qtyPerValve) || 0);
+    const c = Math.max(0, Number(l.unitCost) || 0);
+    const s = Math.min(100, Math.max(0, Number(l.scrapAllowancePct) || 0));
+    return sum + q * (1 + s / 100) * c;
+  }, 0);
 
   return {
     normalized: {

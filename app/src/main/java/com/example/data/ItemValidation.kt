@@ -365,6 +365,12 @@ object ItemValidation {
             if (!ln.unitCost.isFinite() || ln.unitCost < 0.0) {
                 errors += "Line \"${ln.partName.ifBlank { "#${idx + 1}" }}\": Unit Cost cannot be negative."
             }
+            if (!ln.scrapAllowancePct.isFinite() || ln.scrapAllowancePct < 0.0 || ln.scrapAllowancePct > 100.0) {
+                errors += "Line \"${ln.partName.ifBlank { "#${idx + 1}" }}\": Scrap Allowance (%) must be between 0 and 100."
+            }
+            if (!ln.unitWeightKg.isFinite() || ln.unitWeightKg < 0.0) {
+                errors += "Line \"${ln.partName.ifBlank { "#${idx + 1}" }}\": Unit Weight cannot be negative."
+            }
         }
 
         if (parentCode.isBlank()) warnings += "Valve Item Code is blank."
@@ -373,7 +379,12 @@ object ItemValidation {
         if (status == "DRAFT") warnings += "BOM is marked DRAFT — verify before releasing to production."
         if (status == "OBSOLETE") warnings += "BOM is OBSOLETE — Store RM auto-issue will be blocked."
 
-        val estCost = lines.sumOf { max(0.0, it.qtyPerValve) * max(0.0, it.unitCost) }
+        val estCost = lines.sumOf {
+            val q = max(0.0, it.qtyPerValve)
+            val c = max(0.0, it.unitCost)
+            val s = it.scrapAllowancePct.coerceIn(0.0, 100.0)
+            q * (1.0 + s / 100.0) * c
+        }
         val normalized = raw.copy(
             parentItemCode = parentCode,
             parentItemName = parentName,

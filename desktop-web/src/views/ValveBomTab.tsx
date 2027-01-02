@@ -14,11 +14,14 @@ import {
   type MultiLevelBomHeaderMeta,
   type MultiLevelBomStep,
 } from '../lib/mrpAndBomTreeEngine';
+import { evaluateMultiLevelBomRollup } from '../lib/bomRollupEngine';
+import { FixedDecimal } from '../lib/fixedDecimal';
 import { Modal } from '../components/UiPrimitives';
 import { EnterpriseBomTreeModal } from '../components/EnterpriseBomTreeModal';
 import { ItemDetailWorkbenchModal } from './ItemDetailWorkbenchModal';
 
 const fmt = (n: number) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmt3 = (n: number) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 
 export const ValveBomTab: React.FC = () => {
   const {
@@ -64,6 +67,8 @@ export const ValveBomTab: React.FC = () => {
   const [newGrade, setNewGrade] = useState('');
   const [newQty, setNewQty] = useState('1');
   const [newCost, setNewCost] = useState('');
+  const [newScrapPct, setNewScrapPct] = useState('0');
+  const [newUnitWeight, setNewUnitWeight] = useState('');
   const [headerMeta, setHeaderMeta] = useState<MultiLevelBomHeaderMeta>(() => parseMultiLevelHeaderMeta(null));
   const [routingSteps, setRoutingSteps] = useState<MultiLevelBomStep[]>([]);
   const [newStepName, setNewStepName] = useState('');
@@ -119,6 +124,8 @@ export const ValveBomTab: React.FC = () => {
     setNewGrade('');
     setNewQty('1');
     setNewCost('');
+    setNewScrapPct('0');
+    setNewUnitWeight('');
     setNewStepName('');
     setNewStepWc('In-House Machine Shop');
     setNewStepExec('INSIDE');
@@ -360,6 +367,12 @@ export const ValveBomTab: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {filtered.map((bom) => {
           const bomLines = parseBomLines(bom.bomLinesJson);
+          const rollup = evaluateMultiLevelBomRollup({
+            rootItemName: bom.parentItemName,
+            rootQty: 1,
+            items,
+            bomDefinitions,
+          });
           return (
             <div key={bom.id} className="p-4 rounded-xl border border-[var(--gvpl-border)] bg-[var(--gvpl-card)] space-y-2">
               <div className="flex items-start justify-between gap-2">
@@ -369,18 +382,29 @@ export const ValveBomTab: React.FC = () => {
                     {bom.drawingNo || '-'} ({bom.drawingRev}) | Code: {bom.parentItemCode || '-'}
                   </div>
                 </div>
-                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${bom.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
-                  {bom.status}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {rollup.hasCycle && (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white">CYCLE</span>
+                  )}
+                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${bom.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                    {bom.status}
+                  </span>
+                </div>
               </div>
-              <div className="text-xs font-semibold text-[var(--gvpl-accent)]">
-                {bomLines.length} Components | Est. Unit Cost: INR {fmt(bom.totalEstCost)}
+              <div className="text-xs font-semibold text-[var(--gvpl-accent)] font-mono tabular-nums">
+                {bomLines.length} Components | Roll-Up: INR {fmt(rollup.totalCost > 0 ? rollup.totalCost : bom.totalEstCost)} | Net Wt: {fmt3(rollup.netWeightKg)} kg
+                {rollup.grossWeightKg !== rollup.netWeightKg ? ` (${fmt3(rollup.grossWeightKg)} kg gross)` : ''}
               </div>
               <div className="rounded border border-[var(--gvpl-border)] divide-y divide-[var(--gvpl-border)] text-[11px]">
                 {bomLines.slice(0, 5).map((ln, idx) => (
-                  <div key={idx} className="px-2.5 py-1 flex items-center justify-between">
-                    <span>{ln.partName} <span className="text-slate-400">({ln.materialGrade || ln.componentType})</span></span>
-                    <span className="font-mono">{ln.qtyPerValve} {ln.uom} | INR {fmt(ln.unitCost)}</span>
+                  <div key={idx} className="px-2.5 py-1 flex items-center justify-between gap-2">
+                    <span>
+                      {ln.partName} <span className="text-slate-400">({ln.materialGrade || ln.componentType})</span>
+                      {Number(ln.scrapAllowancePct || 0) > 0 ? (
+                        <span className="ml-1 text-amber-600 font-mono">+{ln.scrapAllowancePct}% scrap</span>
+                      ) : null}
+                    </span>
+                    <span className="font-mono tabular-nums">{ln.qtyPerValve} {ln.uom} | INR {fmt(ln.unitCost)}</span>
                   </div>
                 ))}
               </div>
@@ -462,15 +486,31 @@ export const ValveBomTab: React.FC = () => {
             <div><label className="font-semibold">Revision</label><input value={drawingRev} onChange={(e) => { setDrawingRev(e.target.value); setEditorError(null); }} className="w-full mt-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
           </div>
           <div className="space-y-1.5">
-            <div className="font-bold">BOM Component Lines ({lines.length}) — Est. Cost: INR {fmt(lines.reduce((s, l) => s + l.qtyPerValve * l.unitCost, 0))}</div>
+            <div className="font-bold font-mono tabular-nums">
+              BOM Component Lines ({lines.length}) — Direct Est. Cost: INR{' '}
+              {fmt(
+                lines
+                  .reduce((sum, l) => {
+                    const eff = FixedDecimal.from(l.qtyPerValve).mul(
+                      FixedDecimal.ONE.add(FixedDecimal.from(l.scrapAllowancePct || 0).div(100, 12))
+                    );
+                    return sum.add(eff.mul(FixedDecimal.from(l.unitCost || 0)));
+                  }, FixedDecimal.ZERO)
+                  .toNumber(2)
+              )}
+            </div>
             <div className="border rounded divide-y">
               {lines.length === 0 && (
                 <div className="px-3 py-3 text-[11px] text-slate-400">No components added yet. Pick from Item Master below or type a part name.</div>
               )}
               {lines.map((ln, idx) => (
                 <div key={idx} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                  <span>{idx + 1}. <b>{ln.partName}</b> ({ln.materialGrade || ln.componentType}) — {ln.qtyPerValve} {ln.uom} @ INR {fmt(ln.unitCost)}</span>
-                  <button type="button" onClick={() => setLines(lines.filter((_, i) => i !== idx))} className="text-rose-600"><Trash2 className="w-3.5 h-3.5" /></button>
+                  <span>
+                    {idx + 1}. <b>{ln.partName}</b> ({ln.materialGrade || ln.componentType}) — {ln.qtyPerValve} {ln.uom} @ INR {fmt(ln.unitCost)}
+                    {Number(ln.scrapAllowancePct || 0) > 0 ? ` (+${ln.scrapAllowancePct}% scrap)` : ''}
+                    {Number(ln.unitWeightKg || 0) > 0 ? ` | ${fmt3(Number(ln.unitWeightKg))} ${ln.weightUom || 'KG'}` : ''}
+                  </span>
+                  <button type="button" aria-label={`Remove ${ln.partName}`} onClick={() => setLines(lines.filter((_, i) => i !== idx))} className="text-rose-600 p-1"><Trash2 className="w-3.5 h-3.5" /></button>
                 </div>
               ))}
             </div>
@@ -479,7 +519,7 @@ export const ValveBomTab: React.FC = () => {
                 <option key={i.id} value={i.itemName} />
               ))}
             </datalist>
-            <div className="grid grid-cols-5 gap-2 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-7 gap-2 pt-1">
               <input
                 list="bom-part-list"
                 placeholder="Part Name (pick or type)"
@@ -491,14 +531,17 @@ export const ValveBomTab: React.FC = () => {
                   if (matched) {
                     setNewGrade(matched.materialGrade || '');
                     setNewCost(matched.price > 0 ? String(matched.price) : '');
+                    setNewUnitWeight(matched.weightKg > 0 ? String(matched.weightKg) : '');
                   }
                   setEditorError(null);
                 }}
                 className="col-span-2 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
               <input placeholder="Grade" value={newGrade} onChange={(e) => setNewGrade(e.target.value)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
-              <input placeholder="Qty" value={newQty} onChange={(e) => { setNewQty(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
-              <input placeholder="Rate INR" value={newCost} onChange={(e) => { setNewCost(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              <input placeholder="Qty" value={newQty} onChange={(e) => { setNewQty(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums" />
+              <input placeholder="Rate INR" value={newCost} onChange={(e) => { setNewCost(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums" />
+              <input placeholder="Scrap %" title="Scrap Allowance %" value={newScrapPct} onChange={(e) => { setNewScrapPct(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums" />
+              <input placeholder="Wt kg" title="Unit Weight (kg)" value={newUnitWeight} onChange={(e) => { setNewUnitWeight(e.target.value); setEditorError(null); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums" />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
               <select
@@ -521,6 +564,8 @@ export const ValveBomTab: React.FC = () => {
                   const part = newPart.trim();
                   const qty = Number(newQty.trim());
                   const cost = newCost.trim() === '' ? 0 : Number(newCost.trim());
+                  const scrap = newScrapPct.trim() === '' ? 0 : Number(newScrapPct.trim());
+                  const unitWt = newUnitWeight.trim() === '' ? 0 : Number(newUnitWeight.trim());
                   if (!part) {
                     setEditorError('Enter a Part Name before adding.');
                     return;
@@ -535,6 +580,14 @@ export const ValveBomTab: React.FC = () => {
                   }
                   if (!Number.isFinite(cost) || cost < 0) {
                     setEditorError('Rate cannot be negative.');
+                    return;
+                  }
+                  if (!Number.isFinite(scrap) || scrap < 0 || scrap > 100) {
+                    setEditorError('Scrap Allowance (%) must be between 0 and 100.');
+                    return;
+                  }
+                  if (!Number.isFinite(unitWt) || unitWt < 0) {
+                    setEditorError('Unit Weight (kg) cannot be negative.');
                     return;
                   }
                   const matched = items.find((i) => i.itemName.trim().toLowerCase() === part.toLowerCase());
@@ -558,6 +611,9 @@ export const ValveBomTab: React.FC = () => {
                       stageUsed: 'Assembly',
                       remark: '',
                       childBomId: newChildBomId || undefined,
+                      scrapAllowancePct: scrap,
+                      unitWeightKg: unitWt,
+                      weightUom: 'KG',
                     },
                   ]);
                   setNewPart('');
@@ -565,6 +621,8 @@ export const ValveBomTab: React.FC = () => {
                   setNewGrade('');
                   setNewQty('1');
                   setNewCost('');
+                  setNewScrapPct('0');
+                  setNewUnitWeight('');
                   setEditorError(null);
                 }}
                 className="px-2.5 py-1 rounded border border-blue-400 text-blue-700 font-semibold"

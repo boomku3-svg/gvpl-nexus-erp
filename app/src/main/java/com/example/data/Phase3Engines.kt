@@ -40,9 +40,18 @@ object Phase3Engines {
         val unitCost: Double = 0.0,
         val stageUsed: String = "Cutting",
         val remark: String = "",
-        val childBomId: String = ""
+        val childBomId: String = "",
+        val scrapAllowancePct: Double = 0.0,
+        val unitWeightKg: Double = 0.0,
+        val weightUom: String = "KG"
     ) {
-        val lineCost: Double get() = qtyPerValve * unitCost
+        val lineCost: Double
+            get() {
+                val safeQty = qtyPerValve.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+                val safeCost = unitCost.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+                val safeScrap = scrapAllowancePct.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0
+                return safeQty * (1.0 + safeScrap / 100.0) * safeCost
+            }
     }
 
     data class BomExplosionRow(
@@ -617,7 +626,10 @@ object Phase3Engines {
                     unitCost = o.optDouble("unitCost", 0.0).takeIf { it.isFinite() } ?: 0.0,
                     stageUsed = o.optString("stageUsed", "Cutting"),
                     remark = o.optString("remark"),
-                    childBomId = o.optString("childBomId", "")
+                    childBomId = o.optString("childBomId", ""),
+                    scrapAllowancePct = o.optDouble("scrapAllowancePct", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                    unitWeightKg = o.optDouble("unitWeightKg", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                    weightUom = o.optString("weightUom", "KG").ifBlank { "KG" }.uppercase(Locale.US)
                 )
             }.filter { it.partName.isNotBlank() }
         } catch (_: Exception) {
@@ -639,6 +651,11 @@ object Phase3Engines {
                 put("stageUsed", ln.stageUsed)
                 put("remark", ln.remark)
                 if (ln.childBomId.isNotBlank()) put("childBomId", ln.childBomId)
+                if (ln.scrapAllowancePct != 0.0) put("scrapAllowancePct", ln.scrapAllowancePct)
+                if (ln.unitWeightKg != 0.0) put("unitWeightKg", ln.unitWeightKg)
+                if (ln.weightUom.isNotBlank() && !ln.weightUom.equals("KG", ignoreCase = true)) {
+                    put("weightUom", ln.weightUom.trim().uppercase(Locale.US))
+                }
             })
         }
         return arr.toString()

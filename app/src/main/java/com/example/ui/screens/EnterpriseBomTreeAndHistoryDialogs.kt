@@ -33,10 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BomDefinitionRecord
-import com.example.data.BomTreeNode
+import com.example.data.BomRollupEngine
 import com.example.data.ItemRecord
 import com.example.data.MrpAndBomTreeEngine
-import com.example.data.MultiLevelBomStep
 import com.example.data.PartyRecord
 import com.example.data.ProductionCatalog
 import com.example.data.PurchaseDocRecord
@@ -51,14 +50,6 @@ import com.example.ui.theme.GvplRoyalBlue
 import com.example.ui.theme.LocalGvplTheme
 import com.example.ui.theme.MonoCodeStyle
 import java.util.Locale
-import kotlin.math.max
-
-private data class BomRoutingGroup(
-    val bomNo: String,
-    val itemName: String,
-    val level: Int,
-    val steps: List<MultiLevelBomStep>
-)
 
 @Composable
 fun MultiLevelBomTreeDialog(
@@ -70,10 +61,11 @@ fun MultiLevelBomTreeDialog(
     val t = LocalGvplTheme.current
     var tab by remember { mutableStateOf("ITEM_TREE") }
     var rootQtyText by remember { mutableStateOf("1") }
-    val rootQty = max(1.0, rootQtyText.toDoubleOrNull() ?: 1.0)
+    val parsedRootQty = rootQtyText.toDoubleOrNull()
+    val rootQty = if (parsedRootQty != null && parsedRootQty.isFinite() && parsedRootQty > 0.0) parsedRootQty else 1.0
 
-    val tree = remember(rootItemName, rootQty, items, bomDefinitions) {
-        MrpAndBomTreeEngine.buildMultiLevelBomTree(
+    val report = remember(rootItemName, rootQty, items, bomDefinitions) {
+        BomRollupEngine.evaluateMultiLevelBomRollup(
             rootItemName = rootItemName,
             rootQty = rootQty,
             items = items,
@@ -81,42 +73,11 @@ fun MultiLevelBomTreeDialog(
         )
     }
 
-    val flatNodes = remember(tree) {
-        val list = mutableListOf<BomTreeNode>()
-        fun walk(n: BomTreeNode) {
-            list += n
-            n.children.forEach(::walk)
-        }
-        walk(tree)
-        list
-    }
-    val hasCycle = remember(flatNodes) { flatNodes.any { it.isCycle } }
-    val totalEstCost = remember(flatNodes) {
-        flatNodes.filter { it.children.isEmpty() }.sumOf { it.cumulativeQty * it.unitCost }
-    }
-    val routingGroups = remember(flatNodes, items, bomDefinitions) {
-        val engBoms = MrpAndBomTreeEngine.extractEngineeringBoms(bomDefinitions)
-        val seen = mutableSetOf<String>()
-        val groups = mutableListOf<BomRoutingGroup>()
-        flatNodes.forEach { n ->
-            if (n.childBomId.isNotBlank() || n.level == 0) {
-                val key = n.childBomId.ifBlank { n.itemName }
-                if (seen.add(key)) {
-                    val matchedItem = items.firstOrNull { it.itemName.equals(n.itemName, true) }
-                    val bom = MrpAndBomTreeEngine.findBomForTarget(n.itemName, n.partCode, items, engBoms, n.childBomId)
-                    val steps = MrpAndBomTreeEngine.extractRoutingStepsFromBom(bom, matchedItem, items)
-                    if (steps.isNotEmpty()) {
-                        groups += BomRoutingGroup(
-                            bomNo = n.childBomNo.ifBlank { bom?.drawingNo ?: n.partCode },
-                            itemName = n.itemName,
-                            level = n.level,
-                            steps = steps
-                        )
-                    }
-                }
-            }
-        }
-        groups
+    val flatNodes = report.flatNodes
+    val flattenedMaterials = report.flattenedMaterials
+    val routingGroups = report.routingGroups
+    val nonCriticalWarnings = remember(report.warnings) {
+        report.warnings.filter { it.code != "BOM_CYCLE" && it.code != "DEPTH_CAP_REACHED" }
     }
 
     AlertDialog(
@@ -134,12 +95,20 @@ fun MultiLevelBomTreeDialog(
                     FilterChip(
                         selected = tab == "ITEM_TREE",
                         onClick = { tab = "ITEM_TREE" },
-                        label = { Text("Item Tree (${flatNodes.size})") }
+                        label = { Text("Tree (${flatNodes.size})") },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                    FilterChip(
+                        selected = tab == "FLATTENED_RM",
+                        onClick = { tab = "FLATTENED_RM" },
+                        label = { Text("Materials (${flattenedMaterials.size})") },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                     FilterChip(
                         selected = tab == "ROUTING",
                         onClick = { tab = "ROUTING" },
-                        label = { Text("Routing (${routingGroups.sumOf { it.steps.size }})") }
+                        label = { Text("Routing (${routingGroups.sumOf { it.steps.size }})") },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
                 Row(
@@ -153,26 +122,73 @@ fun MultiLevelBomTreeDialog(
                         modifier = Modifier.weight(0.55f)
                     )
                     MetricPill(
-                        label = "Roll-Up Cost",
-                        value = "INR ${String.format(Locale.US, "%,.2f", totalEstCost)}",
+                        label = "Total Roll-Up",
+                        value = "INR ${String.format(Locale.US, "%,.2f", report.totalCost)}",
                         modifier = Modifier.weight(1f)
                     )
                 }
-                if (hasCycle) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    MetricPill(
+                        label = "Material",
+                        value = "INR ${String.format(Locale.US, "%,.2f", report.materialCost)}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricPill(
+                        label = "Routing",
+                        value = "INR ${String.format(Locale.US, "%,.2f", report.totalProcessCost)}",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    MetricPill(
+                        label = "Net Weight",
+                        value = "${String.format(Locale.US, "%.3f", report.netWeightKg)} kg",
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricPill(
+                        label = "Gross (w/ Scrap)",
+                        value = "${String.format(Locale.US, "%.3f", report.grossWeightKg)} kg",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (report.hasCycle) {
                     Surface(color = t.dangerBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Circular BOM dependency detected. Break the loop before releasing MRP:",
+                                color = t.dangerInk,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            report.cyclePaths.forEach { cp ->
+                                Text(cp.joinToString(" -> "), color = t.dangerInk, style = MonoCodeStyle)
+                            }
+                        }
+                    }
+                }
+                if (report.isDepthTruncated) {
+                    Surface(color = t.warningBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "Circular BOM dependency detected. Break the loop before releasing MRP.",
-                            color = t.dangerInk,
+                            "Max BOM depth (${report.maxDepth}) reached. Truncated nodes fall back to Item Master cost & weight.",
+                            color = t.warningInk,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(8.dp)
                         )
                     }
+                }
+                if (nonCriticalWarnings.isNotEmpty()) {
+                    Text(
+                        "${nonCriticalWarnings.size} engineering note(s): ${nonCriticalWarnings.take(2).joinToString(" | ") { it.message }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = t.textSecondary
+                    )
                 }
 
                 if (tab == "ITEM_TREE") {
                     flatNodes.forEach { n ->
                         val bg = when {
                             n.isCycle -> t.dangerBg
+                            n.isDepthTruncated -> t.warningBg
                             n.level == 0 -> t.accentContainer
                             else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                         }
@@ -186,7 +202,7 @@ fun MultiLevelBomTreeDialog(
                             Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(
-                                        "L${n.level} • ${n.itemName}",
+                                        "L${n.level} • ${n.itemName}${if (n.isCycle) " [CYCLE]" else if (n.isDepthTruncated) " [DEPTH CAP]" else ""}",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
@@ -195,16 +211,55 @@ fun MultiLevelBomTreeDialog(
                                         n.executionType,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = t.accentPrimary
+                                        color = if (n.isCycle) t.dangerInk else t.accentPrimary
                                     )
                                 }
                                 Text(
-                                    "Qty: ${ErpFormatters.qty(n.cumulativeQty)} ${n.uom} (${n.qtyPerParent}/parent) | Stage: ${n.stageUsed} | LT: ${n.leadTimeDays}d",
+                                    "Qty: ${ErpFormatters.qty(n.cumulativeEffectiveQty)} ${n.uom} (${n.qtyPerParent}/parent${if (n.scrapAllowancePct > 0.0) ", +${n.scrapAllowancePct}% scrap" else ""}) | LT: ${n.leadTimeDays}d",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = t.textSecondary
+                                )
+                                Text(
+                                    "Cost: INR ${String.format(Locale.US, "%,.2f", n.rolledUpTotalCost)} | Wt: ${String.format(Locale.US, "%.3f", n.rolledUpNetWeightKg)} kg net (${String.format(Locale.US, "%.3f", n.rolledUpGrossWeightKg)} kg gross)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = t.textSecondary
                                 )
                                 if (n.childBomNo.isNotBlank()) {
                                     Text("Child BOM: ${n.childBomNo}", style = MonoCodeStyle, color = t.accentPrimary)
+                                }
+                            }
+                        }
+                    }
+                } else if (tab == "FLATTENED_RM") {
+                    if (flattenedMaterials.isEmpty()) {
+                        Text("No non-cyclic leaf materials rolled up.", style = MaterialTheme.typography.bodySmall, color = t.textSecondary)
+                    } else {
+                        flattenedMaterials.forEach { row ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(
+                                            "${row.itemName}${if (row.occurrenceCount > 1) " (x${row.occurrenceCount})" else ""}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            "${ErpFormatters.qty(row.totalEffectiveQty)} ${row.uom}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = t.accentPrimary
+                                        )
+                                    }
+                                    Text(
+                                        "Mat Cost: INR ${String.format(Locale.US, "%,.2f", row.totalMaterialCost)} | Gross Wt: ${String.format(Locale.US, "%.3f", row.totalGrossWeightKg)} kg",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = t.textSecondary
+                                    )
                                 }
                             }
                         }
@@ -225,7 +280,7 @@ fun MultiLevelBomTreeDialog(
                             ) {
                                 Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        "L${grp.level} — ${grp.itemName} (${grp.bomNo})",
+                                        "L${grp.level} — ${grp.itemName} (${grp.bomNo}) • Qty ${ErpFormatters.qty(grp.cumulativeEffectiveQty)} • INR ${String.format(Locale.US, "%,.2f", grp.totalProcessCost)}",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold
                                     )

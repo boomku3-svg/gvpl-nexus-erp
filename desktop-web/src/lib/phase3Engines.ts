@@ -32,6 +32,9 @@ export interface BomLine {
   stageUsed: string;
   remark: string;
   childBomId?: string;
+  scrapAllowancePct?: number;
+  unitWeightKg?: number;
+  weightUom?: string;
 }
 
 export interface BomExplosionRow {
@@ -675,6 +678,15 @@ export function parseBomLines(json?: string): BomLine[] {
         stageUsed: String(o?.stageUsed || 'Cutting'),
         remark: String(o?.remark || ''),
         childBomId: o?.childBomId ? String(o.childBomId) : '',
+        scrapAllowancePct:
+          Number.isFinite(Number(o?.scrapAllowancePct)) && o?.scrapAllowancePct !== undefined
+            ? Number(o.scrapAllowancePct)
+            : 0,
+        unitWeightKg:
+          Number.isFinite(Number(o?.unitWeightKg)) && o?.unitWeightKg !== undefined
+            ? Number(o.unitWeightKg)
+            : 0,
+        weightUom: String(o?.weightUom || 'KG').trim().toUpperCase() || 'KG',
       }))
       .filter((l) => l.partName.trim().length > 0);
   } catch {
@@ -683,7 +695,34 @@ export function parseBomLines(json?: string): BomLine[] {
 }
 
 export function serializeBomLines(lines: BomLine[]): string {
-  return JSON.stringify(lines.filter((l) => l.partName.trim().length > 0));
+  return JSON.stringify(
+    lines
+      .filter((l) => l.partName.trim().length > 0)
+      .map((l) => {
+        const out: Record<string, unknown> = {
+          partCode: l.partCode,
+          partName: l.partName,
+          componentType: l.componentType,
+          materialGrade: l.materialGrade,
+          qtyPerValve: l.qtyPerValve,
+          uom: l.uom,
+          unitCost: l.unitCost,
+          stageUsed: l.stageUsed,
+          remark: l.remark,
+        };
+        if (l.childBomId) out.childBomId = l.childBomId;
+        if (Number.isFinite(Number(l.scrapAllowancePct)) && Number(l.scrapAllowancePct || 0) !== 0) {
+          out.scrapAllowancePct = Number(l.scrapAllowancePct);
+        }
+        if (Number.isFinite(Number(l.unitWeightKg)) && Number(l.unitWeightKg || 0) !== 0) {
+          out.unitWeightKg = Number(l.unitWeightKg);
+        }
+        if (l.weightUom && l.weightUom.trim().toUpperCase() !== 'KG') {
+          out.weightUom = l.weightUom.trim().toUpperCase();
+        }
+        return out;
+      })
+  );
 }
 
 export function explodeBomForPrc(bom: BomDefinitionRecord, prcQty: number, items: ItemRecord[]): BomExplosionRow[] {

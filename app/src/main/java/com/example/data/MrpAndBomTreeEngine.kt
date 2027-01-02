@@ -244,91 +244,39 @@ object MrpAndBomTreeEngine {
             ?: if (cLow.isNotBlank()) engBoms.firstOrNull { it.parentItemCode.trim().lowercase(Locale.US) == cLow } else null
     }
 
+    private fun toLegacyBomTreeNode(n: BomRollupNode): BomTreeNode = BomTreeNode(
+        nodeId = n.nodeId,
+        level = n.level,
+        itemName = n.itemName,
+        partCode = n.partCode,
+        componentType = n.componentType,
+        procurementType = n.procurementType,
+        qtyPerParent = n.effectiveQtyPerParent,
+        cumulativeQty = n.cumulativeEffectiveQty,
+        uom = n.uom,
+        unitCost = n.unitCost,
+        stageUsed = n.stageUsed,
+        executionType = n.executionType,
+        childBomId = n.childBomId,
+        childBomNo = n.childBomNo,
+        leadTimeDays = n.leadTimeDays,
+        isCycle = n.isCycle,
+        children = n.children.map(::toLegacyBomTreeNode)
+    )
+
     fun buildMultiLevelBomTree(
         rootItemName: String,
         rootQty: Double = 1.0,
         items: List<ItemRecord>,
         bomDefinitions: List<BomDefinitionRecord>
     ): BomTreeNode {
-        val engBoms = extractEngineeringBoms(bomDefinitions)
-        var nodeSeq = 0
-
-        fun buildNode(
-            name: String,
-            code: String,
-            level: Int,
-            qtyPerParent: Double,
-            cumQty: Double,
-            stageUsed: String,
-            preferredBomId: String,
-            ancestorPath: Set<String>
-        ): BomTreeNode {
-            val normKey = name.trim().lowercase(Locale.US)
-            val item = items.firstOrNull {
-                it.itemName.trim().lowercase(Locale.US) == normKey ||
-                    (code.isNotBlank() && it.itemCode.trim().lowercase(Locale.US) == code.trim().lowercase(Locale.US))
-            }
-            val policy = item?.let { EnterpriseUpgradeEngine.parseItemPolicyMeta(it) }
-            val bom = findBomForTarget(name, code, items, engBoms, preferredBomId)
-            val hdr = parseMultiLevelHeaderMeta(bom)
-            val steps = extractRoutingStepsFromBom(bom, item, items)
-            val hasSub = steps.any { it.executionType == "SUBCONTRACT" }
-            val isCycle = normKey in ancestorPath
-            val nextPath = ancestorPath + normKey
-
-            val children = if (bom != null && !isCycle && level < 6) {
-                val lines = Phase3Engines.parseBomLines(bom.bomLinesJson)
-                val rawArr = runCatching { JSONArray(bom.bomLinesJson.ifBlank { "[]" }) }.getOrNull()
-                lines.mapIndexed { idx, ln ->
-                    val childBomId = rawArr?.optJSONObject(idx)?.optString("childBomId", "").orEmpty()
-                    buildNode(
-                        name = ln.partName,
-                        code = ln.partCode,
-                        level = level + 1,
-                        qtyPerParent = ln.qtyPerValve,
-                        cumQty = cumQty * ln.qtyPerValve,
-                        stageUsed = ln.stageUsed,
-                        preferredBomId = childBomId,
-                        ancestorPath = nextPath
-                    )
-                }
-            } else emptyList()
-
-            val procType = when {
-                children.isNotEmpty() -> "MANUFACTURE"
-                policy != null -> policy.procurementType
-                item?.itemType == "RAW_MATERIAL" -> "PURCHASE"
-                else -> "MANUFACTURE"
-            }
-            val execType = when {
-                procType == "PURCHASE" -> "PURCHASE"
-                hasSub -> "SUBCONTRACT"
-                else -> "INSIDE"
-            }
-
-            nodeSeq++
-            return BomTreeNode(
-                nodeId = "${level}_${normKey}_$nodeSeq",
-                level = level,
-                itemName = item?.itemName ?: name,
-                partCode = item?.itemCode?.ifBlank { code } ?: code.ifBlank { "-" },
-                componentType = item?.itemType ?: if (level == 0) "FINISH_GOODS" else "RAW_MATERIAL",
-                procurementType = procType,
-                qtyPerParent = qtyPerParent,
-                cumulativeQty = cumQty,
-                uom = item?.uom?.ifBlank { "NOS" } ?: "NOS",
-                unitCost = item?.price ?: 0.0,
-                stageUsed = stageUsed,
-                executionType = execType,
-                childBomId = bom?.id.orEmpty(),
-                childBomNo = if (bom != null) hdr.bomNumber else "",
-                leadTimeDays = policy?.leadTimeDays ?: hdr.leadTimeDays,
-                isCycle = isCycle,
-                children = children
-            )
-        }
-
-        return buildNode(rootItemName, "", 0, 1.0, max(1.0, rootQty), "Final Assembly", "", emptySet())
+        val report = BomRollupEngine.evaluateMultiLevelBomRollup(
+            rootItemName = rootItemName,
+            rootQty = max(1.0, rootQty),
+            items = items,
+            bomDefinitions = bomDefinitions
+        )
+        return toLegacyBomTreeNode(report.root)
     }
 
     // --- 2. BACKWARD-SCHEDULED ORDER-WISE MRP ENGINE ---
